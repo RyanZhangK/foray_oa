@@ -157,24 +157,33 @@ def test_application_yaml_points_base_package_at_official_root():
     assert "base-package: cn.foray.oa" not in yaml_text
 
 
-def test_local_profile_does_not_shadow_production_datasource():
-    """local 档是骨架期的临时开关，生产配置里不能出现这份 autoconfigure 黑名单。"""
+def test_local_profile_keeps_no_autoconfigure_blacklist():
+    """阶段 1 数据接线后，local 档不再靠 autoconfigure 黑名单摘掉 Redis / 定时任务 / 多租户。
+
+    骨架期那条黑名单让整条数据链路都是死的（登录取不到 token、租户拦截器不生效），
+    本轮已按需求清除；这里把它钉死，防止有人图省事再把 exclude 加回来。
+    """
     local = (ROOT / "foray-server" / "src" / "main" / "resources" / "application-local.yaml").read_text(
         encoding="utf-8"
     )
     base = (ROOT / "foray-server" / "src" / "main" / "resources" / "application.yaml").read_text(
         encoding="utf-8"
     )
-    assert "autoconfigure" in local
-    assert "autoconfigure" not in base
-    # 骨架期关掉的都是「需要外部实例」的配置，不是业务能力
-    assert "YudaoXxlJobAutoConfiguration" in local
+    assert "autoconfigure:" not in local
+    assert "autoconfigure:" not in base
+    # 数据源形状仍由 application.yaml 提供（dynamic-datasource 需要 dynamic.datasource.master 这一层）
+    assert "dynamic:" in base and "master:" in base
+    assert "FORAY_DB_PASSWORD" in base, "口令必须走环境变量占位，不能硬编码"
 
 
-def test_wx_placeholders_are_not_real_credentials():
-    """wx 占位 appId 是为了让 WxMpService 能实例化，绝不能是真实值。"""
+def test_wx_client_config_has_no_real_credentials():
+    """wx 客户端配置是为了让 WxMpService 能实例化，仓库里绝不能出现真实 appId / secret。"""
+    base = (ROOT / "foray-server" / "src" / "main" / "resources" / "application.yaml").read_text(
+        encoding="utf-8"
+    )
     local = (ROOT / "foray-server" / "src" / "main" / "resources" / "application-local.yaml").read_text(
         encoding="utf-8"
     )
-    assert "foray-skeleton-placeholder" in local
-    assert not re.search(r"wx[0-9a-f]{16}", local), "local 档不能出现真实微信 appId"
+    assert "foray-skeleton-placeholder" not in base + local
+    assert "FORAY_WX_MP_APP_ID" in base
+    assert not re.search(r"wx[0-9a-f]{16}", base + local), "仓库内不能出现真实微信 appId"

@@ -76,6 +76,21 @@
             </exclusions>
         </dependency>
 
+        <!-- 数据访问与缓存：yudao 的 mybatis / redis starter 在业务模块里是 compile 依赖，
+             但直接引 yudao-module-*-server 成品包时容易在传递链上丢失（阶段 1 首次接线时
+             就出现过 DynamicDataSourceAutoConfiguration 找不到 dynamic 数据源的情况）。
+             这里显式再引一次，保证 DataSource / RedisTemplate / Redisson 一定在 classpath 上。
+             版本由 yudao-dependencies BOM 管理。
+        -->
+        <dependency>
+            <groupId>cn.iocoder.cloud</groupId>
+            <artifactId>yudao-spring-boot-starter-mybatis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>cn.iocoder.cloud</groupId>
+            <artifactId>yudao-spring-boot-starter-redis</artifactId>
+        </dependency>
+
         <!-- 社交/微信客户端：yudao-module-system-server 的 SocialClientServiceImpl 强制注入
              WxMpService / WxMaService（无 @ConditionalOn），而这两个 bean 由 binarywang 的
              wx-java-*-spring-boot-starter 提供（官方 yudao-module-system-server 的 pom 里也是

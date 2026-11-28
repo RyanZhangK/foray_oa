@@ -12,3 +12,8 @@ target/
 
 # 只读参照物（官方仓库克隆、本地 JDK/Maven、隔离的 m2）
 .ref/
+
+# 本地容器凭据：只提交 docker/foray.env.example 模板
+docker/foray.env
+# Spring Boot 缺少 logging.file.name 时产生的误命名日志
+LOG_FILE_IS_UNDEFINED

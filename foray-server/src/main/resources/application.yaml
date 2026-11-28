@@ -1,10 +1,27 @@
-# Foray OA 单体服务（阶段 1 骨架）
+# Foray OA 单体服务（阶段 1）
 #
-# 说明：阶段 1 只建骨架，尚未接 MySQL / Redis 实例，故这里不写 datasource 与 redis 连接
-# （避免无意义的启动期连接失败）。真实的连接配置在阶段 1 后半段接 yudao 数据源时补。
+# 配置分层约定（本工程硬约束，见 docs/stage1-data.md）：
+#   1. 本文件只放「与机器无关」的公共结构：数据源形状、连接池参数、Redis / XXL-Job / 多租户 / 微信的开关，
+#      以及所有对外连接的口令占位。口令一律写成 ${ENV:默认值}，仓库里不出现真实凭据。
+#   2. 本机差异（端口、库名、地址、调试日志级别）放 application-local.yaml。
+#   3. 严禁再用 spring.autoconfigure.exclude 摘除 yudao 的 Redis / 定时任务 / 多租户自动配置：
+#      骨架期用过这一招，结果是整条数据链路都是死的（登录取不到 token、租户拦截器不生效）。
 spring:
   application:
     name: foray-oa
+  cloud:
+    # 单体聚合的关键：yudao 的 system/infra 模块内部大量通过 Feign 互调（校验 token、查角色、
+    # 写访问日志），走的是服务名 system-server / infra-server + 负载均衡。
+    # 官方部署是多个进程 + Nacos 注册；本工程是模块化单体，没有注册中心（plan.md 3.1 硬约束），
+    # 所以把这两个服务名直接指回自己。RPC 路径前缀由 yudao 侧固定为 /rpc-api/{system|infra}，
+    # 对应 foray-server 里 RpcControllerConfig 暴露的映射。
+    openfeign:
+      client:
+        config:
+          system-server:
+            url: http://127.0.0.1:${server.port}
+          infra-server:
+            url: http://127.0.0.1:${server.port}
   profiles:
     active: local
   main:
@@ -12,6 +29,78 @@ spring:
     # 打开覆盖才不撞 bean 名（首次启动报过 infra-server.FeignClientSpecification 重复）。
     allow-bean-definition-overriding: true
     allow-circular-references: true
+  servlet:
+    multipart:
+      max-file-size: 16MB # 单个文件大小，采购附件走这条
+      max-request-size: 32MB
+
+  # Jackson：与官方单体同口径，日期一律用时间戳传输，前端不用再处理时区字符串。
+  jackson:
+    serialization:
+      write-dates-as-timestamps: true
+      write-date-timestamps-as-nanoseconds: false
+      write-durations-as-timestamps: true
+    fail-on-empty-beans: false
+
+  # 缓存走 Redis（yudao 的 YudaoCacheAutoConfiguration 依赖它）
+  cache:
+    type: REDIS
+    redis:
+      time-to-live: 1h
+
+  # 数据源：yudao 用 dynamic-datasource 包 druid，结构必须保持 dynamic.datasource.master 这一层，
+  # 换成 spring.datasource.url 直接写会启动失败（DynamicDataSourceAutoConfiguration 找不到 master）。
+  # 口令从环境变量读：本机 export FORAY_DB_PASSWORD=... 或由 docker/foray.env 提供。
+  datasource:
+    druid: # Druid 监控与过滤器（非连接池部分）
+      web-stat-filter:
+        enabled: true
+      stat-view-servlet:
+        enabled: true
+        url-pattern: /druid/*
+        login-username: ${FORAY_DRUID_USER:foray}
+        login-password: ${FORAY_DRUID_PASSWORD:}
+      filter:
+        stat:
+          enabled: true
+          log-slow-sql: true
+          slow-sql-millis: 100
+          merge-sql: true
+        wall:
+          config:
+            multi-statement-allow: true
+    dynamic:
+      druid: # Druid 连接池全局参数
+        initial-size: 1
+        min-idle: 1
+        max-active: 20
+        max-wait: 60000
+        time-between-eviction-runs-millis: 60000
+        min-evictable-idle-time-millis: 600000
+        max-evictable-idle-time-millis: 1800000
+        validation-query: SELECT 1
+        test-while-idle: true
+        test-on-borrow: false
+        test-on-return: false
+        pool-prepared-statements: true
+        max-pool-prepared-statement-per-connection-size: 20
+      primary: master
+      datasource:
+        master:
+          driver-class-name: com.mysql.cj.jdbc.Driver
+          url: jdbc:mysql://${FORAY_DB_HOST:127.0.0.1}:${FORAY_DB_PORT:3306}/${FORAY_DB_NAME:foray_oa}?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true
+          username: ${FORAY_DB_USERNAME:foray}
+          password: ${FORAY_DB_PASSWORD:}
+
+  # Redis：yudao 的 Redis 自动配置基于 Redisson 客户端，Spring Data Redis 也读这一段。
+  data:
+    redis:
+      host: ${FORAY_REDIS_HOST:127.0.0.1}
+      port: ${FORAY_REDIS_PORT:6379}
+      database: ${FORAY_REDIS_DATABASE:0}
+      password: ${FORAY_REDIS_PASSWORD:}
+      repositories:
+        enabled: false # 项目不用 Spring Data Redis Repository，关掉省启动时间
 
 server:
   port: 48080
@@ -36,14 +125,138 @@ yudao:
       url: http://localhost:5173
   xss:
     enable: false
+  # 多租户：stage0 对照表里 foray_* 业务表不带 tenant_id，故默认关闭租户拦截；
+  # 这里保留官方结构的开关位，等平台侧真的要多租户时把 enable 改成 true 即可，
+  # 不需要再动自动配置（骨架期正是把它整个摘掉才导致 RedisBean 链断裂）。
+  tenant:
+    enable: ${FORAY_TENANT_ENABLE:false}
+    ignore-urls:
+      - /jmreport/*
+      - /infra/swagger/*
+  # 本地开发放行 mock 登录：官方 local 档同款，方便不接飞书时调接口。
+  # 注意 SecurityProperties.mockSecret 带 @NotEmpty（即使 mock 关闭也会校验），
+  # 所以这里必须有非空值；生产环境请注入真实密钥，不要沿用这个默认占位。
+  security:
+    mock-enable: ${FORAY_SECURITY_MOCK_ENABLE:true}
+    mock-secret: ${FORAY_SECURITY_MOCK_SECRET:foray-local-mock}
+    # 为什么需要这一段（实测于 2026-11-28）：
+    # yudao 的 YudaoWebSecurityConfigurerAdapter.filterChain 会扫描 @PermitAll 生成免登录 URL，
+    # 扫描时用的是 applicationContext 里的 requestMappingHandlerMapping。但本工程的
+    # RequestMappingHandlerMapping 由 YudaoWebAutoConfiguration#webMvcRegistrations 带路径前缀
+    # 构造（/admin-api、/app-api），而 WebMvcRegistrations 又依赖 WebMvcAutoConfiguration，
+    # 后者被 Spring Security 的 WebSecurityEnablerConfiguration 排到了很后面。
+    # 结果是 filterChain 构建时 handlerMethods 还是空的 → permitAllUrls 为空 →
+    # POST /admin-api/system/auth/login 落到 anyRequest().authenticated()，
+    # 返回 {"code":401,"msg":"账号未登录"}。
+    # 官方多模块工程里同样存在这个时序，只是它通常用 mock 登录 / 前端直连各服务绕开了 /auth/login；
+    # 单体聚合后这条路径必须显式放行。这里只放行「未登录也必须能调」的三条，其余照常鉴权。
+    permit-all-urls:
+      - /admin-api/system/auth/login
+      - /admin-api/system/auth/logout
+      - /admin-api/system/captcha/get
+  captcha:
+    enable: false
+  # 以下四段是官方 system/infra 模块的 @ConfigurationProperties 必填项。
+  # 不配会直接启动失败（实测报 sms-code 五项 null、security.mockEnable 等），
+  # 取值与官方 yudao-server/application.yaml 保持一致；短信本轮不接，只占位使校验通过。
+  sms-code:
+    expire-times: 10m
+    send-frequency: 1m
+    send-maximum-quantity-per-day: 10
+    begin-code: 9999
+    end-code: 9999
+  # 代码生成器（infra 模块的 CodegenProperties 同样是 @Required + @NotNull）。
+  # 本轮不用生成器，但 bean 会被校验，缺项直接启动失败；取值同官方。
+  codegen:
+    base-package: ${yudao.info.base-package}
+    db-schemas: ${spring.datasource.dynamic.datasource.master.name}
+    front-type: 20
+    vo-type: 10
+    delete-batch-enable: true
+    unit-test-enable: false
+    import-enable: false
+  demo: false
 
 # knife4j 的 Knife4jAutoConfiguration 带 @ConditionalOnProperty(name="knife4j.enable", havingValue="true")，
 # 不开这个开关，yudao 的 Knife4jOpenApiCustomizer 就注入不到 Knife4jProperties（启动报错）。
-# 官方 yudao-server 的 application.yaml 里本来就有这一段。
 knife4j:
   enable: true
+  setting:
+    language: zh_cn
+
+springdoc:
+  api-docs:
+    enabled: true
+    path: /v3/api-docs
+  swagger-ui:
+    enabled: true
+    path: /swagger-ui
+
+# MyBatis Plus：以下三项 yudao 的 starter 依赖全局配置，缺了分页/逻辑删除会静默失效。
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: NONE
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+    banner: false
+  type-aliases-package: ${yudao.info.base-package}.module.*.dal.dataobject
+  # 加解密密钥：只给占位，真实值由部署环境注入；仓库内不得出现可用密钥。
+  encryptor:
+    password: ${FORAY_MYBATIS_ENCRYPTOR_PASSWORD:}
+
+mybatis-plus-join:
+  banner: false
+  sub-table-logic: true
+  ms-cache: true
+  table-alias: t
+  logic-del-type: on
+
+easy-trans:
+  is-enable-global: false
+
+--- #################### 定时任务相关配置 ####################
+# 考勤周度重算（plan.md 阶段 3：每周一 00:05 重算上周工时）依赖 XXL-Job 执行器。
+# 这里保留官方结构的 enabled 开关与 admin 地址位；调度中心地址没配也不会启动失败，
+# 只是不会上报执行器（plan.md 阶段 3 起调度中心再落地）。
+xxl:
+  job:
+    enabled: ${FORAY_XXL_JOB_ENABLED:true}
+    accessToken: ${FORAY_XXL_JOB_ACCESS_TOKEN:foray-xxl-token}
+    admin:
+      addresses: ${FORAY_XXL_JOB_ADMIN_ADDRESSES:}
+    executor:
+      appname: ${spring.application.name}
+      logpath: ${user.home}/logs/xxl-job/${spring.application.name}
+      log-retention-days: 30
+
+--- #################### 微信 / 社交客户端 ####################
+# 为什么必须留着这一段：yudao-module-system-server 的 SocialClientServiceImpl 用 @Resource
+# 强制注入 WxMpService / WxMaService，而 binarywang 的 spring-boot-starter 会无条件创建这两个 bean，
+# 配置为空时直接抛 "appid不能设置为null"，与「不接微信」无关——这是依赖图决定的，不是功能选择。
+# 因此这里给的是**空占位**（空串），不是任何真实凭据；AccessToken 缓存放 Redis，随应用一起起停。
+wx:
+  # 注意 config-storage.type 的取值：Redisson 模式会在 setAppid 时把 key-prefix 与 appId 拼接，
+  # appId 为空串就抛 "Cannot invoke String.isEmpty() because str is null"（实测于
+  # weixin-java-miniapp 4.8.6 的 WxMaRedissonConfigImpl#setAppid）。
+  # 阶段 1 没有任何微信凭据，所以用 Memory 存储：bean 能建出来，且不会在启动期拼 key。
+  # 真接微信时把 type 改回 Redisson 并在 FORAY_WX_* 里注入真实 appId/secret 即可。
+  mp:
+    app-id: ${FORAY_WX_MP_APP_ID:}
+    secret: ${FORAY_WX_MP_SECRET:}
+    config-storage:
+      type: Memory
+      http-client-type: HttpComponents
+  miniapp:
+    app-id: ${FORAY_WX_MINIAPP_APP_ID:}
+    secret: ${FORAY_WX_MINIAPP_SECRET:}
+    config-storage:
+      type: Memory
+      http-client-type: HttpComponents
 
 logging:
   level:
     root: INFO
-    cn.foray.oa: DEBUG
+    cn.foray.oa: INFO

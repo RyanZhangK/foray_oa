@@ -1,7 +1,9 @@
 package cn.foray.oa.server;
 
+import org.springframework.boot.Banner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.ConfigurableApplicationContext;
 
 /**
  * Foray OA 单体启动类。
@@ -16,7 +18,16 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class ForayServerApplication {
 
     public static void main(String[] args) {
-        SpringApplication.run(ForayServerApplication.class, args);
+        run(args);
+    }
+
+    /**
+     * 抽出静态入口，方便在同 JVM 里反复启动做集成验证；行为与 {@code main} 完全一致。
+     */
+    public static ConfigurableApplicationContext run(String... args) {
+        SpringApplication application = new SpringApplication(ForayServerApplication.class);
+        application.setBannerMode(Banner.Mode.OFF);
+        return application.run(args);
     }
 
 }

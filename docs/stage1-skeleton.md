@@ -88,24 +88,25 @@ cd web && npm install && npm run build     # vue-tsc --noEmit && vite build
 | `bean 'infra-server.FeignClientSpecification' ... overriding is disabled` | 两个 `-server` 模块同名 Feign 配置 | `spring.main.allow-bean-definition-overriding: true` |
 | `Could not resolve placeholder 'yudao.info.base-package'` | yudao 自动配置读这个前缀做 Mapper 扫描 | 配 `cn.iocoder.yudao`（**官方包根**，不是 `cn.foray.oa`） |
 | `yudao.web.adminUi ... Admin UI 不能为空` | `WebProperties.adminUi` 带 `@NotNull` | 配 `yudao.web.admin-ui.url` |
-| `Unable to connect to Redis server` → 之后连环缺 bean | yudao 的 Redis / MQ / XXL-Job / 多租户自动配置都要 `RedisTemplate` | 见 §4.1，local 档临时摘掉这些自动配置 |
+| `Unable to connect to Redis server` → 之后连环缺 bean | yudao 的 Redis / MQ / XXL-Job / 多租户自动配置都要 `RedisTemplate` | 已改为接真实实例，见 §4.1 与 `docs/stage1-data.md` |
 | `Knife4jOpenApiCustomizer required Knife4jProperties` | knife4j 的自动配置带 `@ConditionalOnProperty(knife4j.enable=true)`，yudao 的自定义器无条件 `@Import` | 配 `knife4j.enable: true` |
 | `Failed to instantiate WxMpService ... appid不能设置为null` | `SocialClientServiceImpl` 强制注入 `WxMpService`，starter 无条件建 bean | 补 `wx-java-*-spring-boot-starter` 依赖 + local 档占位 appId |
 
-### 4.1 骨架期的临时开关（必须有计划地清掉）
+### 4.1 骨架期的临时开关：已清除
 
-`application-local.yaml` 目前用 `spring.autoconfigure.exclude` 摘掉：
+骨架期 `application-local.yaml` 曾用 `spring.autoconfigure.exclude` 摘掉七个自动配置类
+（Redisson、yudao Redis、缓存、Redis MQ 生产者 / 消费者、XXL-Job、多租户），
+把单体强行拉到「不需要任何外部实例」的程度。**阶段 1 数据接线（OA-PLAN-10）已把整段删除**：
 
-- `RedissonAutoConfigurationV2`、`YudaoRedisAutoConfiguration`、`YudaoCacheAutoConfiguration`
-- `YudaoRedisMQProducerAutoConfiguration`、`YudaoRedisMQConsumerAutoConfiguration`
-- `YudaoXxlJobAutoConfiguration`（缺 `xxl.job.executor` 配置）
-- `YudaoTenantAutoConfiguration`（同样依赖 `RedisTemplate`）
+- 数据源改为 yudao 用的 `dynamic-datasource` 形状（`dynamic.datasource.master`），驱动 MySQL 8；
+- Redis 走 `spring.data.redis`（Redisson 与 Spring Data Redis 共用），缓存放 Redis；
+- XXL-Job 保留官方 `xxl.job.enabled` 开关与 admin 地址位（调度中心阶段 3 落地）；
+- 多租户保留 `yudao.tenant.enable` 开关位，默认 `false`（阶段 0 对照表的 foray_* 表不带 `tenant_id`）；
+- 微信客户端占位从 `foray-skeleton-placeholder` 换成 `${FORAY_WX_*} ` 空占位，凭据只进环境变量。
 
-**这不是最终形态**：本机没有 Redis / MySQL 实例，骨架期只验证「能编译、能启动、模块边界成立」。
-接数据的那一轮要删掉整段 `exclude`，补 `datasource` / `redis` / `xxl` 配置，同时把
-`yudao-spring-boot-starter-mybatis`、`yudao-spring-boot-starter-redis` 的依赖补回。
-`tests/test_skeleton_contract.py::test_local_profile_does_not_shadow_production_datasource`
-会阻止这份黑名单渗进 `application.yaml`。
+回归测试 `tests/test_datasource_config.py` 与
+`tests/test_skeleton_contract.py::test_local_profile_keeps_no_autoconfigure_blacklist`
+一起阻止这份黑名单回流。接数据层的完整步骤见 [`docs/stage1-data.md`](stage1-data.md)。
 
 ## 5. 与 plan.md 硬约束的对应
 
@@ -129,11 +130,15 @@ cd web && npm install && npm run build     # vue-tsc --noEmit && vite build
 | 复用模块路由 | `curl :48080/admin-api/system/auth/get-permission-info` | `{"code":401,"msg":"账号未登录"}` —— 控制器已挂载，安全链正常拦截 |
 | 前端类型检查 | `npx vue-tsc --noEmit` | exit 0 |
 | 前端构建 | `npx vite build` | 成功，CSS 33.40 kB / JS 69.49 kB |
-| 契约测试 | `python3 -m pytest tests -q` | 66 passed |
+| 契约测试 | `python3 -m pytest tests -q` | 83 passed（含阶段 1 数据接线的 9 条配置约束） |
 
 ## 7. 下一轮（阶段 1 后半段）
 
-1. 接 MySQL 8 + Redis 实例，删掉 `application-local.yaml` 的 autoconfigure 黑名单。
+阶段 1 的数据接线（MySQL 8 + Redis + 清黑名单）已完成配置层交付，真库联调项因本机
+Docker 权限不可用而未验收，重跑命令见 [`docs/stage1-data.md`](stage1-data.md) §8。剩下：
+
+1. 补完真库联调：`docker compose up -d` → `scripts/init-db.sh` → 登录取 token →
+   `/admin-api/system/user/list` 返回业务数据（一条 CURL，回执贴进 `stage1-data.md` §7）。
 2. 飞书 SSO（tenant_key → 部门的映射）与登录后按组出菜单。
 3. 部门 / 角色 / 数据权限落库，对照 `docs/stage0-field-mapping.md` 的分组与花名册。
 4. Element Plus 白标主题（plan.md 4.3-1）与 `web/src/shared/styles` 对接。
