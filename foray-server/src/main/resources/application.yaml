@@ -1,0 +1,49 @@
+# Foray OA 单体服务（阶段 1 骨架）
+#
+# 说明：阶段 1 只建骨架，尚未接 MySQL / Redis 实例，故这里不写 datasource 与 redis 连接
+# （避免无意义的启动期连接失败）。真实的连接配置在阶段 1 后半段接 yudao 数据源时补。
+spring:
+  application:
+    name: foray-oa
+  profiles:
+    active: local
+  main:
+    # 与官方 yudao-server 同一口径：单体里多个模块都会注册 Feign 客户端，
+    # 打开覆盖才不撞 bean 名（首次启动报过 infra-server.FeignClientSpecification 重复）。
+    allow-bean-definition-overriding: true
+    allow-circular-references: true
+
+server:
+  port: 48080
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+--- #################### 芋道相关配置 ####################
+# yudao 框架的 Mapper 扫描、安全、XSS 等自动配置都读这个前缀，
+# base-package 写错会直接启动失败（报 Could not resolve placeholder 'yudao.info.base-package'）。
+yudao:
+  info:
+    version: 0.1.0
+    # 注意：这里必须是官方 yudao 的包根，不是 cn.foray.oa。
+    # 自建模块 cn.foray.oa.module.* 由启动类的 scanBasePackages 直接扫到，不靠这个值。
+    base-package: cn.iocoder.yudao
+  web:
+    # WebProperties 要求 adminUi 非空（不填会报 "Admin UI 不能为空"），
+    # 这里先指向本地前端 dev server；上线时改成正式域名。
+    admin-ui:
+      url: http://localhost:5173
+  xss:
+    enable: false
+
+# knife4j 的 Knife4jAutoConfiguration 带 @ConditionalOnProperty(name="knife4j.enable", havingValue="true")，
+# 不开这个开关，yudao 的 Knife4jOpenApiCustomizer 就注入不到 Knife4jProperties（启动报错）。
+# 官方 yudao-server 的 application.yaml 里本来就有这一段。
+knife4j:
+  enable: true
+
+logging:
+  level:
+    root: INFO
+    cn.foray.oa: DEBUG

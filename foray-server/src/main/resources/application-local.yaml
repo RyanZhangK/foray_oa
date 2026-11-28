@@ -1,0 +1,46 @@
+# 本地骨架档（阶段 1）
+#
+# 这里只放「能让单体按骨架起服务」的最小配置。
+# 本机没有 MySQL 8 与 Redis 实例（实测报 Unable to connect to Redis server:
+# localhost/127.0.0.1:6379），阶段 1 只验证「能编译、能启动、模块边界成立」，
+# 所以用 autoconfigure 黑名单把依赖 Redis / MySQL / XXL-Job / 多租户的自动配置整体摘掉。
+# 黑名单里每一项都是实测撞出来的：先 redisson 连不上、再 redisTemplate 缺工厂、
+# 再 redisMQTemplate 缺 StringRedisTemplate、最后 xxl.job.executor 未配置。
+# 真正接数据的那一轮：删掉下面的 spring.autoconfigure.exclude 整段，
+# 改成正常的 datasource / redis / xxl 配置，不要长期保留这份黑名单。
+spring:
+  autoconfigure:
+    exclude:
+      # Redisson 客户端 + 官方 RedisTemplate
+      - org.redisson.spring.starter.RedissonAutoConfigurationV2
+      - cn.iocoder.yudao.framework.redis.config.YudaoRedisAutoConfiguration
+      # 依赖 RedisTemplate 的缓存与 Redis MQ
+      - cn.iocoder.yudao.framework.redis.config.YudaoCacheAutoConfiguration
+      - cn.iocoder.yudao.framework.mq.redis.config.YudaoRedisMQProducerAutoConfiguration
+      - cn.iocoder.yudao.framework.mq.redis.config.YudaoRedisMQConsumerAutoConfiguration
+      # XXL-Job 执行器需要 xxl.job.executor 配置，骨架期不接调度中心
+      - cn.iocoder.yudao.framework.quartz.config.YudaoXxlJobAutoConfiguration
+      # 多租户配置同样要 RedisTemplate；本项目的分组/权限不靠租户隔离，骨架期先关
+      - cn.iocoder.yudao.framework.tenant.config.YudaoTenantAutoConfiguration
+
+# 微信公众号/小程序客户端的占位 appId（骨架期不接微信）。
+# 缺了会在启动时报 "appid不能设置为null"：WxMpServiceAutoConfiguration 无条件建 WxMpService，
+# 而 SocialClientServiceImpl 强制注入它。这些是**空占位**，不是真实凭据：
+# 任何真实微信登录都要在阶段 2 由管理后台下发社交应用配置，不要把这些值拿去调用微信接口。
+wx:
+  mp:
+    app-id: foray-skeleton-placeholder
+    secret: foray-skeleton-placeholder
+    config-storage:
+      type: memory
+  miniapp:
+    app-id: foray-skeleton-placeholder
+    secret: foray-skeleton-placeholder
+    config-storage:
+      type: memory
+
+logging:
+  level:
+    root: INFO
+    cn.foray.oa: DEBUG
+    cn.iocoder.yudao: INFO

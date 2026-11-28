@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <parent>
+        <groupId>cn.foray.oa</groupId>
+        <artifactId>foray-oa</artifactId>
+        <version>${revision}</version>
+    </parent>
+    <modelVersion>4.0.0</modelVersion>
+
+    <artifactId>foray-module-attendance</artifactId>
+    <packaging>jar</packaging>
+
+    <name>${project.artifactId}</name>
+    <description>
+        自建业务模块：考勤（周结算 30 小时口径、请假周、值日）（plan.md 3.2 / 3.3）。
+        模块边界：不得依赖 foray-module-core / foray-module-procurement，
+        也不得依赖 foray-server；人员与部门一律走 yudao-module-system-api。
+    </description>
+
+    <dependencies>
+        <dependency>
+            <groupId>cn.iocoder.cloud</groupId>
+            <artifactId>yudao-common</artifactId>
+            <version>${yudao.version}</version>
+        </dependency>
+    </dependencies>
+</project>

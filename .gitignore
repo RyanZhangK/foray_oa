@@ -1,3 +1,14 @@
 __pycache__/
 .pytest_cache/
 .dsh/
+
+# 前端
+web/node_modules/
+web/dist/
+
+# Java / Maven
+target/
+.foray-m2/
+
+# 只读参照物（官方仓库克隆、本地 JDK/Maven、隔离的 m2）
+.ref/
