@@ -132,6 +132,26 @@ def test_id_doc_has_validation_and_rollback(id_doc: str) -> None:
         assert ref in id_doc, f"未规避审计缺陷 {ref}"
 
 
+def test_field_doc_keeps_due_soon_for_both_precisions(field_doc: str) -> None:
+    """72h 临期必须对纯日期与精确时刻都成立（旧 compute.due_boundary 语义）。"""
+    assert "due_boundary" in field_doc
+    assert "72 HOUR" in field_doc or "72h" in field_doc
+    assert "排他" in field_doc
+    # 逾期/临期都要先排除已完成与已取消
+    assert "final_status IN (0,1,2)" in field_doc.replace(" ", " ")
+
+
+def test_field_doc_keeps_multi_project_progress(field_doc: str) -> None:
+    """项目完成率必须按多项目关联集合判定（审计 P2-7），不能只看单值 project_id。"""
+    assert "foray_task_extra_project" in field_doc
+    assert "P2-7" in field_doc
+    assert "四舍五入" in field_doc or "银行家舍入" in field_doc
+
+
+def test_field_doc_keeps_schedule_status_aliases(field_doc: str) -> None:
+    assert "待进行" in field_doc and "已结束" in field_doc
+
+
 def test_docs_do_not_leak_credentials(field_doc: str, id_doc: str) -> None:
     blob = field_doc + "\n" + id_doc
     forbidden = re.compile(r"(app_secret|cli_[0-9a-zA-Z]{12,}|ou_[0-9a-f]{20,}|t-[0-9a-f]{8,}|Bearer )")

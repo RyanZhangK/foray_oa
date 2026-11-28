@@ -85,7 +85,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `record_id` | 文本 | `foray_task.id` | bigint | 是 | 自增 | 原值写 `foray_legacy_id_map` |
 | `name`（事项名称） | 文本 | `foray_task.name` | varchar(200) | 是 | — | — |
-| `project`（所属项目） | 关联→projects | `foray_task.project_id` | bigint | 否 | NULL | 多值关联取 id 最小者（旧 `_link_id` 同口径），其余写 `foray_task_extra_project` |
+| `project`（所属项目） | 关联→projects | `foray_task.project_id` | bigint | 否 | NULL | 多值关联取 id 最小者作「主项目」（旧 `_link_id` 同口径），**全部**原值另存 `foray_task_extra_project`（含主项目本身），见 2.2.4 |
 | `owner_group`（主责组） | 单选/多选 | `foray_task.owner_dept_id` | bigint | 是 | — | 多选时首位为主责组，其余并入协作组（旧逻辑同） |
 | `collab_groups`（协作组） | 多选 | `foray_task_collab.dept_id` | bigint 子表 | 否 | 空 | — |
 | `owners`（负责人） | 人员 多选 | `foray_task_owner.user_id` | bigint 子表 | 否 | 空 | **允许为空**，缺负责人进数据质量页 |
@@ -118,17 +118,24 @@ ALTER TABLE foray_task ADD COLUMN final_status TINYINT
 
 - 达标判定与「完成」判定分离：**完成只看 `accept_result = 1`**，不看 `exec_status=3`（旧系统注释同：完成度不能代替验收结论）。
 
-#### 2.2.2 临期判定（72h）
+#### 2.2.2 逾期与临期判定（72h）
 
-旧口径 `display.due_soon_hours = 72`，且只在 `datetime` 精度下有意义。新库写成查询条件而非落列，避免每次同步重算：
+旧口径来自 `app/portal/compute.py`：`DUE_SOON_HOURS = 72`，配 `due_boundary()` 做**排他**边界——纯日期取「截止日次日 00:00（Asia/Shanghai）」，精确时刻取时间戳本身。因此 **72h 判定对两种精度都成立**（纯日期事项也一样进临期），新库不能只对 `due_precision = 2` 生效。
+
+新库把边界做成服务层函数 `due_boundary(task)`，SQL 查询里用等价的边界表达式（下例为纯日期 + 精确时刻的统一投影）：
 
 ```sql
--- 临期：有精确截止、未完成、距截止 0 < t <= 72h
-due_time IS NOT NULL AND due_precision = 2 AND final_status NOT IN (3, 4)
-AND due_time > NOW() AND due_time <= NOW() + INTERVAL 72 HOUR
+-- 统一截止边界：纯日期 → 次日 00:00（会话时区 Asia/Shanghai）；精确时刻 → 本身
+CASE WHEN due_precision = 1
+     THEN TIMESTAMP(DATE_ADD(due_time, INTERVAL 1 DAY))          -- 纯日期落 date 列
+     ELSE due_time END                                            -- 精确时刻落 datetime(3)
 ```
 
-> 纯日期事项（`due_precision = 1`）的「临期」按截止日次日 00:00（Asia/Shanghai）排他计算，**不虚构小时**（plan.md 第 2 节「日期精度」）。
+- **逾期**：`final_status IN (0,1,2)` 且 `NOW() >= 边界`；
+- **临期**：`final_status IN (0,1,2)` 且 `NOW() < 边界` 且 `边界 - NOW() <= INTERVAL 72 HOUR`；
+- 两判定都必须先排除「已完成 / 已取消」（旧系统曾对已完成事项无条件显示逾期，见 `is_overdue()` 注释）。
+
+精度约束不变：纯日期的边界是**次日 00:00**，**不虚构小时**（plan.md 第 2 节「日期精度」）。
 
 #### 2.2.3 验收流（BPM）
 
@@ -136,6 +143,15 @@ AND due_time > NOW() AND due_time <= NOW() + INTERVAL 72 HOUR
 | --- | --- |
 | 管理员手工把状态改成「待验收」、填写验收结论 | `foray_task` 发起 `bpm_process_instance`（流程 key `foray_task_accept`），审批人为该组组长；通过时回调写 `accept_result=1` + `done_time`，退回写 `accept_result=2` |
 | 无操作记录 | BPM 任务历史天然留痕；另留 `foray_task_accept_log`（task_id、结论、意见、操作人、时间）便于页面直读 |
+
+#### 2.2.4 多项目关联与项目完成率
+
+旧 `tasks()` 同时产出 `project_id`（`_link_id` 取首个）与 `project_ids`（全部关联 id）。`compute.py::valid_tasks_for_project()` 按 **`project_ids` 集合**判断事项是否属于某项目——只看单值 `project_id` 会把「1/2 完成」算成「1/1」（审计 P2-7）。新库必须保住这条：
+
+- `foray_task.project_id` 只作主项目展示；
+- `foray_task_extra_project(task_id, project_id)` 存**全部**关联（含主项目），唯一键 `(task_id, project_id)`；
+- 项目完成率口径：`有效事项 = 状态 ≠ 已取消 且 质量正常 且 project_id ∈ (project_id, extra_projects)`；`done = accept_result = 1` 的数量；
+- 百分比用**整数四舍五入**（旧实现 `(done*200 + n)//(2*n)`，规避 Python `round()` 的银行家舍入），零分母返回「暂无事项」而不是 0%。
 
 ### 2.3 milestones → `foray_milestone`
 
@@ -169,7 +185,7 @@ AND due_time > NOW() AND due_time <= NOW() + INTERVAL 72 HOUR
 | `location`（地点） | 文本 | `foray_schedule.location` | varchar(200) | 否 | NULL | — |
 | `project`（所属项目） | 关联→projects | `foray_schedule.project_id` | bigint | 否 | NULL | — |
 | `description`（日程说明） | 多行文本 | `foray_schedule.description` | text | 否 | NULL | — |
-| `status`（状态） | 单选 | `foray_schedule.status` | tinyint | 是 | 1=正常 | 旧「待进行/进行中/已结束」统一归为 1（正常），已取消 = 2 |
+| `status`（状态） | 单选 | `foray_schedule.status` | tinyint | 是 | 1=正常 | 旧枚举只有「正常 / 已取消」；新数据源的「待进行/进行中/已结束」在源端即归一为「正常」，迁移脚本必须认这三个别名 |
 
 ### 2.5 members → `foray_member_stat` + `foray_attendance_week`
 
@@ -279,7 +295,7 @@ CREATE TABLE foray_proc_code_seq (
 
 #### 2.8.2 采购写权限（旧口径，必须保住）
 
-旧实现：除 `leader_approval` 外全员可写的列集合 `_MEMBER_PROCUREMENT_FIELDS`；删除仅组长。新实现移到服务层 + 数据权限：
+旧实现：全员可写的列集合 `_MEMBER_PROCUREMENT_FIELDS = {name, groups, link, purpose, purchased, season, category1, category2, code, purchase_date, unit_price, quantity, purchaser, invoice_done}`，`leader_approval` 是唯一受限列；删除仅组长。新实现移到服务层 + 数据权限：
 
 | 动作 | 谁可以 | 落点 |
 | --- | --- | --- |
@@ -366,9 +382,10 @@ CREATE TABLE foray_proc_code_seq (
 | P0/P1/P2/P3 | 2.2 `priority` |
 | 五状态 | 2.2 `exec_status` + `final_status` 生成列 |
 | 验收通过才算完成 | 2.2.1、2.2.3 |
-| 72h 临期 | 2.2.2 |
-| 纯日期次日 00:00 排他 | 0 节精度约束、2.2 `due_precision`、2.7 `duty_date` |
+| 72h 临期（含纯日期，排他边界） | 2.2.2 |
+| 纯日期次日 00:00 排他 | 0 节精度约束、2.2.2 `due_boundary`、2.2 `due_precision`、2.7 `duty_date` |
 | 甘特只读 / 未排期 | 由 `plan_start/plan_end` 与 `start_time/due_time` 查询得出，不落列 |
+| 项目完成率按多项目关联 | 2.2.4 |
 | 考勤周 / >30h / 结算 / 请假周 | 2.5.3 |
 | 值日两种登记 | 2.7 |
 | 采购编号 / 金额 / 权限 / 附件 | 2.8、2.8.1、2.8.2、3.1 |
