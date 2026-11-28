@@ -14,7 +14,7 @@ spring:
     # 写访问日志），走的是服务名 system-server / infra-server + 负载均衡。
     # 官方部署是多个进程 + Nacos 注册；本工程是模块化单体，没有注册中心（plan.md 3.1 硬约束），
     # 所以把这两个服务名直接指回自己。RPC 路径前缀由 yudao 侧固定为 /rpc-api/{system|infra}，
-    # 对应 foray-server 里 RpcControllerConfig 暴露的映射。
+    # 对应 foray-server 里 RpcPathPrefixPostProcessor 追加的 /rpc-api 路径前缀。
     openfeign:
       client:
         config:
