@@ -99,6 +99,10 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
 # 再次：createdDepts/createdPosts/createdRoles 均为空
 ```
 
+角色查重必须基于**一次性快照**（实现里的 `existingRoleCodes`）：yudao 的角色列表走 Cache，
+刚建好的角色在同一进程里未必立刻可见，逐次调用 `getRoleList()` 比对会把第二次 seed 的 5 个角色
+又判成新建（实测已修，`tests/test_group_scope.py::test_seed_compares_roles_against_one_snapshot` 锁定）。
+
 ---
 
 ## 4. Element Plus 白标
@@ -174,7 +178,10 @@ python3 -m pytest tests -q
 | 前端类型检查 | `cd web && npx vue-tsc --noEmit` | exit 0，无输出 |
 | 前端构建 | `cd web && npx vite build` | 成功，`dist/assets/index-*.css` 399.92 kB / `index-*.js` 1040.34 kB |
 | 白标生效（产物核对） | 在构建后的 CSS 里检索 | 我们的 `--el-border-radius-base: 0` 与 `--el-color-primary` 位于 Element 官方声明之后（覆盖顺序正确） |
-| 回归测试 | `python3 -m pytest tests -q` | 见文末计数 |
+| 回归测试 | `python3 -m pytest tests -q` | 123 passed |
+
+> 角色幂等修复后（2026-11-29 代码审核）：重新打包并重启，连续两次 `POST /admin-api/foray/group/seed`
+> 都返回 `createdDepts=[] createdPosts=[] createdRoles=[]`，`/me/groups` 四档角色复测结论不变。
 
 ---
 

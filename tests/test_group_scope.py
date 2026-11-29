@@ -110,6 +110,18 @@ def test_idempotent_seed_reports_created_only() -> None:
     assert "postService.getPostList" not in service or "postMapper.selectList" in service
 
 
+def test_seed_compares_roles_against_one_snapshot() -> None:
+    """角色幂等判定必须基于一次性快照。
+
+    实测（2026-11-29）：yudao 的角色列表走 Cache，刚建好的角色在同一进程里未必立刻可见，
+    逐次调 findRoleByCode 会让第二次 seed 仍把 5 个角色全部当成新建。
+    """
+    service = _text(SERVER_GROUP / "ForayGroupMappingServiceImpl.java")
+    assert "existingRoleCodes" in service, "角色查重必须使用一次性快照集合"
+    assert "existingRoleCodes.add(" in service, "新建角色后要写回快照，否则同轮重复"
+    assert "findRoleByCode(" not in service, "不能再用逐次查询的 findRoleByCode（缓存时序不可靠）"
+
+
 def test_group_menu_response_shape() -> None:
     """接口返回形状固定：userId / role / viewableGroups / menus / items。"""
     dto = _text(CORE_GROUP / "dto/ForayGroupMenuRespDTO.java")

@@ -140,9 +140,16 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         }
 
         // 3. foray 角色（菜单口径）—— 与组正交：组决定「看哪块数据」，角色决定「看哪些菜单」
+        // 「是否已存在」只认一次结果：yudao 的角色列表走 Cache，首次写入后同一进程内
+        // 未必立刻可见，逐次比对会把刚建好的角色又判成不存在（实测第二次 seed 仍报 5 个新建）。
+        // 因此先把已有角色快照成集合，本轮新建过的也记进快照，保证幂等判定只看一次事实。
+        Set<String> existingRoleCodes = new HashSet<>();
+        for (RoleDO role : roleService.getRoleList()) {
+            existingRoleCodes.add(role.getCode());
+        }
         List<String> createdRoles = new ArrayList<>();
         for (ForayRoleEnum roleEnum : ForayRoleEnum.listByLevel()) {
-            if (findRoleByCode(roleEnum.getSystemRoleCode()) == null) {
+            if (!existingRoleCodes.contains(roleEnum.getSystemRoleCode())) {
                 RoleSaveReqVO roleReq = new RoleSaveReqVO();
                 roleReq.setName(roleEnum.getLabel());
                 roleReq.setCode(roleEnum.getSystemRoleCode());
@@ -150,6 +157,7 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
                 roleReq.setStatus(CommonStatusEnum.ENABLE.getStatus());
                 roleReq.setRemark("Foray 战队角色（菜单口径），由 foray 组口径初始化为幂等插入");
                 roleService.createRole(roleReq, RoleTypeEnum.CUSTOM.getType());
+                existingRoleCodes.add(roleEnum.getSystemRoleCode());
                 createdRoles.add(roleEnum.getSystemRoleCode());
             }
         }
@@ -371,15 +379,7 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         return null;
     }
 
-    private RoleDO findRoleByCode(String code) {
-        // 同上：按 code 全量比对，不依赖角色缓存（首次 seed 时缓存还是空的）
-        for (RoleDO role : roleService.getRoleList()) {
-            if (code.equals(role.getCode())) {
-                return role;
-            }
-        }
-        return null;
-    }
+    
 
     private PostDO findPostByCode(String code) {
         // 注意：不能调 postService.getPostList(null) —— 它在 ids 为空时直接返回空列表（源码核对），
