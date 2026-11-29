@@ -26,5 +26,26 @@
             <artifactId>yudao-common</artifactId>
             <version>${yudao.version}</version>
         </dependency>
+
+        <!-- 组别口径的 DTO 用 Swagger 注解描述字段（与 yudao 其它 VO 一致），
+             注解只是编译期元数据，不进运行时热路径。版本由 yudao-dependencies BOM 管理。 -->
+        <dependency>
+            <groupId>io.swagger.core.v3</groupId>
+            <artifactId>swagger-annotations-jakarta</artifactId>
+        </dependency>
+
+        <!-- Lombok：本模块用 @Getter / @Data 减少样板代码，与 yudao 各模块口径一致 -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- 单元测试：组别口径与菜单可见性是纯函数，测试不需要 Spring 上下文 -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

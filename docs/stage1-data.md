@@ -88,20 +88,21 @@ mvn -B -Dmaven.repo.local=$PWD/.ref/m2 -DskipTests package
 java -jar foray-server/target/foray-server-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 ```
 
-登录（初始账号 `admin`，口令取自 `infra_config` 的 `system.user.init-password`，官方 SQL 内为 `123456`）：
+登录（初始账号 `admin`，口令 `admin123`；`infra_config` 的 `system.user.init-password=123456`
+是**新建用户**的初始口令，不是 admin 的）：
 
 ```bash
 curl -s -X POST 'http://127.0.0.1:48080/admin-api/system/auth/login' \
   -H 'Content-Type: application/json' \
   -H 'tenant-id: 1' \
-  -d '{"username":"admin","password":"123456"}'
+  -d '{"username":"admin","password":"admin123"}'
 # → {"code":0,"data":{"accessToken":"..."}}
 ```
 
 带 token 取业务数据：
 
 ```bash
-curl -s 'http://127.0.0.1:48080/admin-api/system/user/list?pageNo=1&pageSize=10' \
+curl -s 'http://127.0.0.1:48080/admin-api/system/user/page?pageNo=1&pageSize=10' \
   -H "Authorization: Bearer $TOKEN" -H 'tenant-id: 1'
 # → {"code":0,"data":{"list":[{"id":1,"username":"admin",...}],"total":...}}
 ```
@@ -230,5 +231,5 @@ LD_LIBRARY_PATH=$PWD/.ref/toolchain/lib/usr/lib/x86_64-linux-gnu \
 | --- | --- |
 | 3.1 不引注册中心/配置中心 | `foray-server/pom.xml` 对两个 yudao 模块各排除 nacos discovery/config（回归测试校验数量 ≥2） |
 | 3.2 模块化单体 | 数据层只有一组 datasource master + 一个 Redis，所有 foray 模块共享 |
-| 阶段 1「底座」出口：能登录、能按组看到不同菜单 | 本轮打通「能登录」的数据前提；部门/角色/数据权限与飞书 SSO 留下一轮 |
+| 阶段 1「底座」出口：能登录、能按组看到不同菜单 | 数据前提本轮打通；组/角色/菜单口径与飞书 SSO 见 `docs/stage1-auth-and-theme.md` |
 | 阶段 3「考勤周度重算（定时任务）」 | XXL-Job 执行器按官方口径配置（`xxl.job.enabled` + admin 地址位），调度中心阶段 3 落地 |

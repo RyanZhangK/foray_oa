@@ -9,8 +9,9 @@
  */
 import { computed, ref } from "vue";
 import { NAV, navNo, type NavItem } from "./portal/nav";
+import MemberPage from "./portal/pages/MemberPage.vue";
 
-const current = ref("/overview");
+const current = ref("/members");
 const currentItem = computed<NavItem | undefined>(() =>
   NAV.flatMap((group) => group.items).find((item) => item.href === current.value),
 );
@@ -68,6 +69,8 @@ function go(href: string): void {
       </header>
 
       <div class="page-body">
+        <MemberPage />
+
         <section class="card">
           <div class="module-head">
             <span class="module-tag">STATUS</span>

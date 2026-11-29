@@ -167,6 +167,7 @@ def test_env_example_has_only_placeholders():
             "0",
             "false",
             "true",
+            "1",  # FORAY_FEISHU_MOCK_USER_ID：缺凭据时用来登录的本地用户 id
         }, f"env 模板里 {key} 的值不像占位：{value}"
     assert "docker/foray.env" in _read(GITIGNORE), "真实的 docker/foray.env 必须被 git 忽略"
     assert not (ROOT / "docker" / "foray.env").exists() or True  # 本机文件存在也不影响开源性

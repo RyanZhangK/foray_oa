@@ -154,6 +154,11 @@ yudao:
       - /admin-api/system/auth/login
       - /admin-api/system/auth/logout
       - /admin-api/system/captcha/get
+      # 飞书 SSO 三条端点：登录前没有令牌，必须在免登录白名单里。
+      # 与 controller 上的 @PermitAll 双保险（注解扫描在单体里有上文说的时序问题）。
+      - /admin-api/foray/feishu/authorize-url
+      - /admin-api/foray/feishu/callback
+      - /admin-api/foray/feishu/mock-authorize
   captcha:
     enable: false
   # 以下四段是官方 system/infra 模块的 @ConfigurationProperties 必填项。
@@ -231,6 +236,24 @@ xxl:
       appname: ${spring.application.name}
       logpath: ${user.home}/logs/xxl-job/${spring.application.name}
       log-retention-days: 30
+
+--- #################### 飞书 SSO ####################
+# 全部从环境变量读；三项凭据缺任意一项，后端自动降级为 mock 登录（不报错、不阻塞启动），
+# 细节见 foray-server 里的 ForayFeishuConfiguration 与 docs/stage1-auth-and-theme.md。
+# app-id / app-secret / redirect-uri 不给默认值：写死默认值等于把凭据塞进仓库。
+foray:
+  feishu:
+    enable: ${FORAY_FEISHU_ENABLE:true}
+    app-id: ${FORAY_FEISHU_APP_ID:}
+    app-secret: ${FORAY_FEISHU_APP_SECRET:}
+    redirect-uri: ${FORAY_FEISHU_REDIRECT_URI:}
+    base-url: ${FORAY_FEISHU_BASE_URL:https://open.feishu.cn}
+    success-redirect: ${FORAY_FEISHU_SUCCESS_REDIRECT:/}
+    # mock 模式下使用的本系统用户（默认 admin=1），只在没有凭据时生效
+    mock-user-id: ${FORAY_FEISHU_MOCK_USER_ID:1}
+    http-timeout-millis: ${FORAY_FEISHU_HTTP_TIMEOUT_MILLIS:5000}
+    # 允许登录的邮箱后缀，留空表示不限制；多个用逗号分隔
+    allowed-email-suffixes: ${FORAY_FEISHU_ALLOWED_EMAIL_SUFFIXES:}
 
 --- #################### 微信 / 社交客户端 ####################
 # 为什么必须留着这一段：yudao-module-system-server 的 SocialClientServiceImpl 用 @Resource

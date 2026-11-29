@@ -1,7 +1,9 @@
 /* 样式入口：顺序即层叠顺序，不得调换。
    tokens 提供变量，base 做重置与无障碍原语，
-   shell 管外壳（侧栏 / 顶栏 / 页头），components 管业务组件。 */
+   shell 管外壳（侧栏 / 顶栏 / 页头），components 管业务组件，
+   element 必须排最后：它在 Element 官方样式之上覆盖 --el-* 变量。 */
 @import "./tokens.css";
 @import "./base.css";
 @import "./shell.css";
 @import "./components.css";
+@import "./element/index.css";

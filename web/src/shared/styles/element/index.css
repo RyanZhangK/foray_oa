@@ -1,0 +1,154 @@
+/* Element Plus 白标主题层（plan.md 4.3-1 方案）
+ *
+ * 只覆盖「形」，不覆盖「色板语义」：Element 的变量名保留，值全部指向设计系统的令牌，
+ * 这样组件库内部的交互态（hover / disabled / focus）仍然由它自己算，
+ * 我们只负责把圆角、主色、边框、字号、间距对齐到 Foray 口径。
+ *
+ * 硬约束（与 plan.md 4.2 一致）：
+ * 1. 零圆角：--el-border-radius-* 一律 0；
+ * 2. 唯一强调色（--c-yellow）只用于「主按钮 / 当前位置 / 页头」，因此 El 的 primary 只用它；
+ *    但 success / warning / danger / info 必须用深色变体，否则文字在白底上看不清
+ *    （黄色对纸白对比度只有 1.05:1，见 tokens.css 的注释）。
+ * 3. 不写裸色值：全部 var(--c-*)，与 tokens.css 单一来源。
+ */
+
+:root {
+  /* 圆角：全零。Element 默认 4px 会让按钮和输入框立刻偏离 Foray 的直角语言。 */
+  --el-border-radius-base: 0;
+  --el-border-radius-small: 0;
+  --el-border-radius-round: 0;
+  --el-border-radius-circle: 0;
+
+  /* 字体与字号：与 tokens.css 的 --f-sans / --fs-* 同源 */
+  --el-font-family: var(--f-sans);
+  --el-font-size-base: var(--fs-sm);
+  --el-font-size-small: var(--fs-xs);
+  --el-font-size-large: var(--fs-md);
+
+  /* 主色：酸性黄。文字色用墨黑（黄底上黑字是唯一可读组合，黄底白字不可读）。 */
+  --el-color-primary: var(--c-yellow);
+  --el-color-primary-light-3: var(--c-yellow-soft);
+  --el-color-primary-light-5: var(--c-yellow-soft);
+  --el-color-primary-light-7: var(--c-yellow-soft);
+  --el-color-primary-light-8: var(--c-yellow-soft);
+  --el-color-primary-light-9: var(--c-yellow-soft);
+  --el-color-primary-dark-2: var(--c-yellow-2);
+
+  /* 语义色：全部走深色变体，保证白底可读 */
+  --el-color-success: var(--c-ok);
+  --el-color-warning: var(--c-warn);
+  --el-color-danger: var(--c-danger);
+  --el-color-error: var(--c-danger);
+  --el-color-info: var(--c-info);
+
+  /* 文本与边框 */
+  --el-text-color-primary: var(--c-ink);
+  --el-text-color-regular: var(--c-text-2);
+  --el-text-color-secondary: var(--c-text-3);
+  --el-text-color-placeholder: var(--c-text-4);
+  --el-text-color-disabled: var(--c-muted);
+  --el-border-color: var(--c-divider);
+  --el-border-color-light: var(--c-divider);
+  --el-border-color-lighter: var(--c-divider);
+  --el-border-color-extra-light: var(--c-divider);
+  --el-fill-color: var(--c-surface);
+  --el-fill-color-light: var(--c-hover);
+  --el-fill-color-lighter: var(--c-surface);
+  --el-fill-color-blank: var(--c-paper);
+  --el-bg-color: var(--c-paper);
+  --el-bg-color-page: var(--c-paper);
+  --el-bg-color-overlay: var(--c-paper);
+
+  /* 尺寸：与 --tap-min 对齐，移动端点击区不小于 44px（shell.css 的断点内再放大） */
+  --el-component-size: 32px;
+  --el-component-size-small: 28px;
+  --el-component-size-large: 36px;
+}
+
+/* 主按钮：黄底 + 墨字 + 左侧加深竖条 + 右下切角，与 components.css 的 .btn 完全一致，
+   避免「Element 按钮和自研按钮长得不一样」这种最常见的白标事故。 */
+.el-button--primary {
+  color: var(--c-ink);
+  background-color: var(--c-yellow);
+  border-color: var(--c-yellow);
+  border-radius: 0;
+  clip-path: var(--cut-btn);
+  box-shadow: inset 3px 0 0 var(--c-yellow-2);
+}
+
+.el-button--primary:hover,
+.el-button--primary:focus {
+  color: var(--c-ink);
+  background-color: var(--c-yellow-2);
+  border-color: var(--c-yellow-2);
+}
+
+.el-button--primary.is-disabled,
+.el-button--primary.is-disabled:hover {
+  color: var(--c-muted);
+  background-color: var(--c-surface);
+  border-color: var(--c-divider);
+  box-shadow: none;
+}
+
+/* 输入类控件：直角 + 1px 描边，聚焦时用墨色环而不是黄色（黄环在纸底上几乎看不见） */
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px var(--c-divider);
+}
+
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus,
+.el-select__wrapper.is-focused {
+  box-shadow: inset 0 0 0 var(--focus-ring) var(--c-ink);
+}
+
+/* 表格：与 components.css 的 .tbl 同口径（表头墨字、行线 1px、hover 用 surface） */
+.el-table {
+  --el-table-border-color: var(--c-divider);
+  --el-table-header-text-color: var(--c-ink);
+  --el-table-text-color: var(--c-text-2);
+  --el-table-row-hover-bg-color: var(--c-surface);
+  font-family: var(--f-sans);
+}
+
+.el-table th.el-table__cell {
+  background-color: var(--c-surface);
+  font-weight: 600;
+}
+
+/* 弹窗 / 卡片 / 标签页：一律直角 */
+.el-dialog,
+.el-card,
+.el-tabs__item,
+.el-tag,
+.el-alert,
+.el-message,
+.el-popper {
+  border-radius: 0;
+}
+
+/* 当前页标记：El 的菜单选中项用黄色左落墨条，与 shell.css 的 [aria-current="page"] 同规则 */
+.el-menu-item.is-active {
+  border-left: var(--bd-1) solid var(--c-yellow);
+  background-color: var(--c-hover);
+  color: var(--c-ink);
+}
+
+/* 无障碍：Element 的 focus 环默认 2px 蓝，换成墨色以符合单强调色约束 */
+.el-button:focus-visible,
+.el-input__inner:focus-visible,
+.el-checkbox__input.is-focus .el-checkbox__inner {
+  outline: var(--focus-ring) solid var(--c-ink);
+  outline-offset: var(--focus-offset);
+}
+
+@media (max-width: 900px) {
+  /* 移动端：输入字号不小于 16px，否则 iOS Safari 会在聚焦时缩放页面 */
+  :root {
+    --el-font-size-base: var(--touch-font);
+    --el-component-size: var(--tap-min);
+  }
+}
