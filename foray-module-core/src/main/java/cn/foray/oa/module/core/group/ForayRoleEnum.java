@@ -113,7 +113,10 @@ public enum ForayRoleEnum {
      * 是否拥有跨组写权限（站长与组长）。
      */
     public boolean canWriteAllGroups() {
-        return atLeast(LEADER);
+        // 只能显式列举：level 越大权限越大（ADMIN 50 > LEADER 40 > MAINTAINER 30），
+        // 所以 atLeast(MAINTAINER) 会把 LEADER 也包含进来——组长因此能在别的组建项目（实测越权）。
+        // 这里要表达的是「维护员与站长」这个非连续集合，不能用等级比较。
+        return this == ADMIN || this == MAINTAINER;
     }
 
     /**

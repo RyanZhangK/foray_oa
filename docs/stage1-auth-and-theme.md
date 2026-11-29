@@ -151,7 +151,7 @@ npx vite build            # 产出 dist/
 | 文件 | 钉住什么 |
 | --- | --- |
 | `tests/test_feishu_sso.py` | 插件分层齐全、三入口 PermitAll、配置全走环境变量、无硬编码凭据、缺凭据降级 mock、身份不猜、`@AutoConfiguration` 回归 |
-| `tests/test_group_scope.py` | 5 组名字与编码、5 档角色严格递增、菜单清单与 nav.ts 逐条一致、游客看不到管理菜单、组角色正交、直读 SQL 绕开租户、seed 幂等、响应形状 |
+| `tests/test_group_scope.py` | 5 组名字与编码、5 档角色严格递增、菜单清单与 nav.ts 逐条一致、游客看不到管理菜单、组角色正交、组解析走 ORM（阶段 2 改造后）、seed 幂等、响应形状 |
 | `tests/test_element_theme.py` | 主题层排最后、零圆角、单主色、无裸色值、移动端 16px/44px、单一装配入口、示范页合规并挂载 |
 | `tests/test_stage1_auth_doc.py` | 本文件与实现同步（端点、变量、坑） |
 
@@ -190,15 +190,18 @@ python3 -m pytest tests -q
 1. **`@AutoConfiguration` 的类不会被组件扫描装配。** `ForayFeishuConfiguration` 标 `@AutoConfiguration`
    时报 `A component required a bean of type 'ForayFeishuProperties' that could not be found`；
    改为 `@Configuration(proxyBeanMethods = false)` + `@EnableConfigurationProperties` 即可。
-2. **租户一致性（本轮最大的坑）。** `yudao.tenant.enable=false` 时，yudao 的 INSERT 不再由
-   `TenantLineInnerInterceptor` 自动补 `tenant_id` 列，于是 seed 出来的部门 `tenant_id=0`：
-   admin（租户 1）看不到 → 用它建用户时 yudao 判 deptId 不可见而静默写 NULL → 组解析为空。解法三条：
-   - `ForayTenantContextFilter` 只对 `/admin-api/foray/` 固定租户 1；
-   - seed 之后用 `deptMapper.updateById` 把新建部门的 `tenant_id` 纠正回来；
-   - 组解析直接 `JdbcTemplate` 读 `system_dept` / `system_post`，绕开 ORM 的租户与缓存条件。
-   不要为此打开 `yudao.tenant.enable`：`foray_*` 业务表没有 `tenant_id` 列，会直接报 Unknown column。
-3. **`deptService.getDept(id)` 在本工程上下文里对存在的行会返回 null**（租户/缓存双重条件），
-   组解析只能走只读 SQL。同一个坑还有 `DeptMapper#selectByParentIdAndName(null, name)`
+2. **租户一致性（本轮的临时解法，阶段 2 已废弃）。** 当时 `yudao.tenant.enable=false`，
+   yudao 的 INSERT 不再由 `TenantLineInnerInterceptor` 自动补 `tenant_id` 列，于是 seed 出来的部门
+   `tenant_id=0`：admin（租户 1）看不到 → 用它建用户时 yudao 判 deptId 不可见而静默写 NULL → 组解析为空。
+   当时的临时解法是「`ForayTenantContextFilter` 固定租户 1 + seed 后手工纠正 `tenant_id` + 组解析直读 SQL」。
+
+   > **阶段 2 已改正**：改为打开 `yudao.tenant.enable=true`，把 12 张 `foray_*` 业务表登记进
+   > `yudao.tenant.ignore-tables`（它们本就不带 `tenant_id`），`system_*` 表的 `tenant_id` 交回
+   > `TenantLineInnerInterceptor` 自动补列。于是手工纠正 `tenant_id` 的代码与直读 SQL 的兜底全部删除，
+   > 组解析回到正常 ORM 读取；`ForayTenantContextFilter` 也由 `ForayTokenAuthenticationFilter` 取代。
+   > 详见 `docs/stage2-core-business.md` §4.5 与 §8。
+3. **`deptService.getDept(id)` 在本工程上下文里对存在的行会返回 null**（租户/缓存双重条件；
+   阶段 2 的租户改造后已不再需要绕过）。同一个坑还有 `DeptMapper#selectByParentIdAndName(null, name)`
    生成 `parent_id IS NULL` 查不到根部门（表里是 `0`）。
 4. **`postService.getPostList(null)` 返回空列表**（源码 `PostServiceImpl:117`），会把「岗位已存在」
    误判成「不存在」导致重复建岗位；改用 `postMapper.selectList((Collection<Long>) null, (Collection<Integer>) null)`，
@@ -216,9 +219,9 @@ python3 -m pytest tests -q
 | --- | --- | --- |
 | 真实飞书授权换码 | **未联调** | 本机无 `FORAY_FEISHU_APP_ID/SECRET/REDIRECT_URI`。配好三个变量并重启后，`GET /admin-api/foray/feishu/authorize-url` 应返回 `mock=false` 与 `https://open.feishu.cn/open-apis/authen/v1/authorize?...`，浏览器完成授权后回调 `POST /callback` |
 | 真实飞书身份 → 本地账号绑定 | **未联调** | 同上；邮箱字段来自 `authen/v1/user_info` 的 `email`，需飞书后台授予该权限，且邮箱域在白名单内 |
-| 数据级按组过滤 | 未开始 | plan.md 把它排在阶段 2（事项/项目落地后才有数据可过滤），本轮只交付「谁能看到哪些菜单」 |
+| 数据级按组过滤 | **阶段 2 已交付** | 见 `docs/stage2-core-business.md` §4.4；本轮只交付「谁能看到哪些菜单」 |
 | `docker compose` 路径 | 未实测 | 见 `docs/stage1-data.md` §8（本机 docker socket 权限） |
-| 前端路由 | 骨架用状态切换 | 示范页随外壳渲染；正式路由在阶段 2 随业务页面一起引入 |
+| 前端路由 | 骨架用状态切换 | 示范页随外壳渲染；正式路由仍待引入 |
 
 ---
 

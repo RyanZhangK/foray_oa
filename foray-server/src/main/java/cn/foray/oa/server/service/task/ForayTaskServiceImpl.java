@@ -1,0 +1,547 @@
+package cn.foray.oa.server.service.task;
+
+import cn.foray.oa.module.core.business.ForayAcceptResultEnum;
+import cn.foray.oa.module.core.business.ForayDueRule;
+import cn.foray.oa.module.core.business.ForayPriorityEnum;
+import cn.foray.oa.module.core.business.ForayProjectProgressCalculator;
+import cn.foray.oa.module.core.business.ForayTaskStatusEnum;
+import cn.foray.oa.module.core.business.ForayTimePrecisionEnum;
+import cn.foray.oa.module.core.business.api.CoreBusinessApi;
+import cn.foray.oa.module.core.business.dto.ForayProjectProgressRespDTO;
+import cn.foray.oa.module.core.business.dto.ForayTaskDueRespDTO;
+import cn.foray.oa.module.core.business.dto.ForayWorkbenchSummaryRespDTO;
+import cn.foray.oa.server.controller.admin.core.vo.ForayTaskAcceptReqVO;
+import cn.foray.oa.server.controller.admin.core.vo.ForayTaskPageReqVO;
+import cn.foray.oa.server.controller.admin.core.vo.ForayTaskRespVO;
+import cn.foray.oa.server.controller.admin.core.vo.ForayTaskSaveReqVO;
+import cn.foray.oa.server.dal.dataobject.project.ForayProjectDO;
+import cn.foray.oa.server.dal.dataobject.task.ForayTaskAcceptLogDO;
+import cn.foray.oa.server.dal.dataobject.task.ForayTaskCollabDO;
+import cn.foray.oa.server.dal.dataobject.task.ForayTaskDO;
+import cn.foray.oa.server.dal.dataobject.task.ForayTaskExtraProjectDO;
+import cn.foray.oa.server.dal.dataobject.task.ForayTaskOwnerDO;
+import cn.foray.oa.server.dal.mysql.project.ForayProjectMapper;
+import cn.foray.oa.server.dal.mysql.task.ForayTaskAcceptLogMapper;
+import cn.foray.oa.server.dal.mysql.task.ForayTaskCollabMapper;
+import cn.foray.oa.server.dal.mysql.task.ForayTaskExtraProjectMapper;
+import cn.foray.oa.server.dal.mysql.task.ForayTaskMapper;
+import cn.foray.oa.server.dal.mysql.task.ForayTaskOwnerMapper;
+import cn.foray.oa.server.service.support.ForayDataScopeHelper;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
+import cn.iocoder.yudao.module.system.dal.dataobject.dept.DeptDO;
+import cn.iocoder.yudao.module.system.service.dept.DeptService;
+import jakarta.annotation.Resource;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.NO_DATA_PERMISSION;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_ACCEPT_RESULT_INVALID;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_ALREADY_ACCEPTED;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_BLOCKER_NOTE_REQUIRED;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_DONE_TIME_BEFORE_SUBMIT;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_DUE_DATE_REQUIRED;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_DUE_PRECISION_INVALID;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_NOT_EXISTS;
+
+/**
+ * Foray 事项 Service 实现。
+ *
+ * <p>本类是「事项口径」的唯一落点，四件事必须在这里做对：
+ * <ol>
+ *   <li><b>执行状态与验收结果分离</b>：{@code exec_status} 记「干到哪」，{@code accept_result} 记「验收过没过」，
+ *       {@code final_status} 是数据库生成列，代码里**只读不写**；</li>
+ *   <li><b>截止精度</b>：纯日期只落 {@code due_date}，精确时刻只落 {@code due_time}，
+ *       越界时抛 {@link cn.foray.oa.server.enums.ForayErrorCodeConstants#TASK_DUE_DATE_REQUIRED}；</li>
+ *   <li><b>多项目关联</b>：{@code project_id} 只存第一个（展示用），全部关联写进
+ *       {@code foray_task_extra_project}，这是项目完成率分母的来源；</li>
+ *   <li><b>按组可见</b>：组员只能看/改本组主责或本组协作的事项，站长 / 维护员不受限。</li>
+ * </ol>
+ */
+@Service
+public class ForayTaskServiceImpl implements ForayTaskService {
+
+    @Resource
+    private ForayTaskMapper taskMapper;
+    @Resource
+    private ForayTaskCollabMapper taskCollabMapper;
+    @Resource
+    private ForayTaskOwnerMapper taskOwnerMapper;
+    @Resource
+    private ForayTaskExtraProjectMapper taskExtraProjectMapper;
+    @Resource
+    private ForayTaskAcceptLogMapper taskAcceptLogMapper;
+    @Resource
+    private ForayProjectMapper projectMapper;
+    @Resource
+    private DeptService deptService;
+    @Resource
+    private ForayDataScopeHelper dataScopeHelper;
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Long createTask(ForayTaskSaveReqVO reqVO, Long userId) {
+        dataScopeHelper.requireDeptWritable(userId, reqVO.getOwnerDeptId());
+        validateDue(reqVO);
+        validateExecStatus(reqVO);
+
+        ForayTaskDO task = new ForayTaskDO();
+        applyBasicFields(task, reqVO);
+        List<Long> projectIds = normalizeIds(reqVO.getProjectIds());
+        task.setProjectId(projectIds.isEmpty() ? null : projectIds.get(0));
+        task.setAcceptResult(null);
+        taskMapper.insert(task);
+
+        replaceProjects(task.getId(), projectIds);
+        replaceCollab(task.getId(), reqVO.getCollabDeptIds());
+        replaceOwner(task.getId(), reqVO.getOwnerUserIds());
+        return task.getId();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateTask(ForayTaskSaveReqVO reqVO, Long userId) {
+        ForayTaskDO existing = validateTaskExists(reqVO.getId());
+        dataScopeHelper.requireDeptWritable(userId, existing.getOwnerDeptId());
+        dataScopeHelper.requireDeptWritable(userId, reqVO.getOwnerDeptId());
+        validateDue(reqVO);
+        validateExecStatus(reqVO);
+
+        ForayTaskDO update = new ForayTaskDO();
+        update.setId(reqVO.getId());
+        applyBasicFields(update, reqVO);
+        if (reqVO.getProjectIds() != null) {
+            List<Long> projectIds = normalizeIds(reqVO.getProjectIds());
+            update.setProjectId(projectIds.isEmpty() ? null : projectIds.get(0));
+        }
+        // exec_status 改成「已完成」时，若此前没有 done_time 就补上；反之退回执行中要清掉，
+        // 否则会出现「未完成却有完成时间」的口径矛盾（数据质量页会抓这条）。
+        if (Integer.valueOf(ForayTaskStatusEnum.DONE.getValue()).equals(update.getExecStatus())
+                && existing.getDoneTime() == null) {
+            update.setDoneTime(LocalDateTime.now());
+        } else if (update.getExecStatus() != null
+                && !Integer.valueOf(ForayTaskStatusEnum.DONE.getValue()).equals(update.getExecStatus())) {
+            update.setDoneTime(null);
+        }
+        taskMapper.updateById(update);
+
+        if (reqVO.getProjectIds() != null) {
+            replaceProjects(reqVO.getId(), normalizeIds(reqVO.getProjectIds()));
+        }
+        replaceCollab(reqVO.getId(), reqVO.getCollabDeptIds());
+        replaceOwner(reqVO.getId(), reqVO.getOwnerUserIds());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteTask(Long id, Long userId) {
+        ForayTaskDO existing = validateTaskExists(id);
+        dataScopeHelper.requireDeptWritable(userId, existing.getOwnerDeptId());
+        taskMapper.deleteById(id);
+        taskExtraProjectMapper.deleteByTaskId(id);
+        taskCollabMapper.deleteByTaskId(id);
+        taskOwnerMapper.deleteByTaskId(id);
+    }
+
+    @Override
+    public ForayTaskRespVO getTask(Long id, Long userId) {
+        ForayTaskDO task = validateTaskExists(id);
+        ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
+        if (!canSee(scope, task)) {
+            throw new ServiceException(NO_DATA_PERMISSION);
+        }
+        return buildRespList(List.of(task)).get(0);
+    }
+
+    @Override
+    public PageResult<ForayTaskRespVO> getTaskPage(ForayTaskPageReqVO reqVO, Long userId) {
+        ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
+        if (scope.isAllGroups()) {
+            reqVO.setOwnerDeptIds(null);
+        } else {
+            reqVO.setOwnerDeptIds(scope.getDeptFilter());
+        }
+        PageResult<ForayTaskDO> page = taskMapper.selectPage(reqVO);
+        return new PageResult<>(buildRespList(page.getList()), page.getTotal());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void acceptTask(Long id, ForayTaskAcceptReqVO reqVO, Long userId) {
+        ForayTaskDO task = validateTaskExists(id);
+        dataScopeHelper.requireDeptWritable(userId, task.getOwnerDeptId());
+        Integer result = reqVO.getResult();
+        ForayAcceptResultEnum acceptResult = ForayAcceptResultEnum.of(result);
+        if (acceptResult == null) {
+            throw new ServiceException(TASK_ACCEPT_RESULT_INVALID);
+        }
+        if (ForayAcceptResultEnum.PASSED.equals(ForayAcceptResultEnum.of(task.getAcceptResult()))) {
+            throw new ServiceException(TASK_ALREADY_ACCEPTED);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        ForayTaskDO update = new ForayTaskDO();
+        update.setId(id);
+        update.setAcceptResult(result);
+        if (acceptResult.isPassed()) {
+            // 通过：执行状态置「已完成」，补齐提交与完成时间，保证「有完成必有过提交」的顺序
+            update.setExecStatus(ForayTaskStatusEnum.DONE.getValue());
+            if (task.getSubmitTime() == null) {
+                update.setSubmitTime(now);
+            }
+            update.setDoneTime(now);
+        } else if (acceptResult.isCancelled()) {
+            update.setExecStatus(ForayTaskStatusEnum.CANCELLED.getValue());
+        }
+        // 退回（2）：只清验收结论，执行状态保持原样，成员继续改
+        taskMapper.updateById(update);
+
+        if (update.getDoneTime() != null && update.getSubmitTime() != null
+                && update.getDoneTime().isBefore(update.getSubmitTime())) {
+            throw new ServiceException(TASK_DONE_TIME_BEFORE_SUBMIT);
+        }
+
+        ForayTaskAcceptLogDO log = new ForayTaskAcceptLogDO();
+        log.setTaskId(id);
+        log.setResult(result);
+        log.setComment(reqVO.getComment());
+        log.setOperatorId(userId);
+        log.setOperateTime(now);
+        taskAcceptLogMapper.insert(log);
+    }
+
+    @Override
+    public List<Long> getTaskProjectIds(Long taskId) {
+        Set<Long> ids = new LinkedHashSet<>();
+        ForayTaskDO task = taskMapper.selectById(taskId);
+        if (task != null && task.getProjectId() != null) {
+            ids.add(task.getProjectId());
+        }
+        for (ForayTaskExtraProjectDO extra : taskExtraProjectMapper.selectListByTaskId(taskId)) {
+            if (extra.getProjectId() != null) {
+                ids.add(extra.getProjectId());
+            }
+        }
+        return new ArrayList<>(ids);
+    }
+
+    // ==================== CoreBusinessApi 支撑 ====================
+
+    @Override
+    public ForayProjectProgressRespDTO getProjectProgress(Long projectId) {
+        Map<String, Object> stats = taskMapper.selectAcceptStats(projectId);
+        int total = toInt(stats, "total");
+        int done = toInt(stats, "done");
+        ForayProjectProgressRespDTO dto = new ForayProjectProgressRespDTO();
+        dto.setProjectId(projectId);
+        if (total <= 0) {
+            dto.setDone(0);
+            dto.setTotal(0);
+            dto.setPercent(null);
+            dto.setDisplay(ForayProjectProgressCalculator.Progress.EMPTY.display());
+            return dto;
+        }
+        int percent = (done * 200 + total) / (2 * total);
+        dto.setDone(done);
+        dto.setTotal(total);
+        dto.setPercent(percent);
+        dto.setDisplay(percent + "%");
+        return dto;
+    }
+
+    @Override
+    public ForayTaskDueRespDTO getTaskDue(Long taskId) {
+        ForayTaskDO task = taskMapper.selectById(taskId);
+        if (task == null) {
+            throw new ServiceException(TASK_NOT_EXISTS);
+        }
+        Long boundary = ForayDueRule.dueBoundary(task.getDueDate(), task.getDueTime(),
+                ForayTimePrecisionEnum.of(task.getDuePrecision()));
+        long now = System.currentTimeMillis();
+        ForayTaskDueRespDTO dto = new ForayTaskDueRespDTO();
+        dto.setTaskId(taskId);
+        dto.setDueBoundary(boundary);
+        dto.setDueTime(boundary == null ? null
+                : LocalDateTime.ofEpochSecond(boundary / 1000, (int) (boundary % 1000) * 1_000_000, ForayDueRule.ZONE.getRules().getOffset(java.time.Instant.ofEpochMilli(boundary))));
+        dto.setOpen(ForayTaskStatusEnum.isOpen(task.getFinalStatus()));
+        dto.setOverdue(ForayDueRule.isOverdue(task.getFinalStatus(), boundary, now));
+        dto.setDueSoon(ForayDueRule.isDueSoon(task.getFinalStatus(), boundary, now));
+        return dto;
+    }
+
+    @Override
+    public ForayWorkbenchSummaryRespDTO getWorkbenchSummary(Long userId) {
+        ForayWorkbenchSummaryRespDTO dto = new ForayWorkbenchSummaryRespDTO();
+        dto.setUserId(userId);
+        dto.setSampledAt(LocalDateTime.now(ForayDueRule.ZONE));
+        // 工作台只看「我负责的、仍在执行中」的事项
+        List<ForayTaskOwnerDO> owners = taskOwnerMapper.selectListByUserId(userId);
+        List<Long> taskIds = owners.stream().map(ForayTaskOwnerDO::getTaskId).distinct().toList();
+        if (taskIds.isEmpty()) {
+            dto.setOpenCount(0);
+            dto.setOverdueCount(0);
+            dto.setDueSoonCount(0);
+            dto.setMissingDueCount(0);
+            dto.setNextDueBoundary(null);
+            return dto;
+        }
+        List<ForayTaskDO> tasks = taskMapper.selectListByIds(taskIds);
+        long now = System.currentTimeMillis();
+        int open = 0;
+        int overdue = 0;
+        int dueSoon = 0;
+        int missingDue = 0;
+        Long nextBoundary = null;
+        for (ForayTaskDO task : tasks) {
+            if (!ForayTaskStatusEnum.isOpen(task.getFinalStatus())) {
+                continue;
+            }
+            open++;
+            Long boundary = ForayDueRule.dueBoundary(task.getDueDate(), task.getDueTime(),
+                    ForayTimePrecisionEnum.of(task.getDuePrecision()));
+            if (boundary == null) {
+                missingDue++;
+                continue;
+            }
+            if (ForayDueRule.isOverdue(task.getFinalStatus(), boundary, now)) {
+                overdue++;
+            } else if (ForayDueRule.isDueSoon(task.getFinalStatus(), boundary, now)) {
+                dueSoon++;
+            }
+            if (nextBoundary == null || boundary < nextBoundary) {
+                nextBoundary = boundary;
+            }
+        }
+        dto.setOpenCount(open);
+        dto.setOverdueCount(overdue);
+        dto.setDueSoonCount(dueSoon);
+        dto.setMissingDueCount(missingDue);
+        dto.setNextDueBoundary(nextBoundary);
+        return dto;
+    }
+
+    // ==================== 内部方法 ====================
+
+    private void applyBasicFields(ForayTaskDO task, ForayTaskSaveReqVO reqVO) {
+        task.setName(reqVO.getName());
+        task.setOwnerDeptId(reqVO.getOwnerDeptId());
+        task.setPriority(reqVO.getPriority() == null
+                ? ForayPriorityEnum.DEFAULT.getValue() : reqVO.getPriority());
+        task.setExecStatus(reqVO.getExecStatus() == null
+                ? ForayTaskStatusEnum.DEFAULT.getValue() : reqVO.getExecStatus());
+        task.setStartTime(reqVO.getStartTime());
+        ForayTimePrecisionEnum precision = ForayTimePrecisionEnum.of(reqVO.getDuePrecision());
+        task.setDuePrecision(precision.getValue());
+        if (precision == ForayTimePrecisionEnum.DATE_ONLY) {
+            task.setDueDate(reqVO.getDueDate());
+            task.setDueTime(null);
+        } else {
+            task.setDueTime(reqVO.getDueTime());
+            task.setDueDate(reqVO.getDueDate());
+        }
+        task.setDescription(reqVO.getDescription());
+        task.setBlockerNote(reqVO.getBlockerNote());
+    }
+
+    /**
+     * 截止精度校验：纯日期必须有日期，精确时刻必须有时刻或日期。
+     *
+     * <p>这里**不把纯日期补成 00:00**：补了之后「12-01 截止」在 12-01 当天就逾期，
+     * 与旧门户 {@code due_boundary} 的口径相反。归一到次日 00:00 的活由 {@code ForayDueRule} 在判定时做。
+     */
+    private void validateDue(ForayTaskSaveReqVO reqVO) {
+        Integer precision = reqVO.getDuePrecision();
+        if (precision != null && (precision < 1 || precision > 2)) {
+            throw new ServiceException(TASK_DUE_PRECISION_INVALID);
+        }
+        ForayTimePrecisionEnum value = ForayTimePrecisionEnum.of(precision);
+        if (value == ForayTimePrecisionEnum.DATE_ONLY && reqVO.getDueDate() == null) {
+            throw new ServiceException(TASK_DUE_DATE_REQUIRED);
+        }
+    }
+
+    private void validateExecStatus(ForayTaskSaveReqVO reqVO) {
+        if (Integer.valueOf(ForayTaskStatusEnum.BLOCKED.getValue()).equals(reqVO.getExecStatus())
+                && (reqVO.getBlockerNote() == null || reqVO.getBlockerNote().isBlank())) {
+            throw new ServiceException(TASK_BLOCKER_NOTE_REQUIRED);
+        }
+    }
+
+    private boolean canSee(ForayDataScopeHelper.DataScope scope, ForayTaskDO task) {
+        if (scope.isAllGroups()) {
+            return true;
+        }
+        if (scope.getDeptIds().contains(task.getOwnerDeptId())) {
+            return true;
+        }
+        return taskCollabMapper.selectListByTaskId(task.getId()).stream()
+                .anyMatch(collab -> scope.getDeptIds().contains(collab.getDeptId()));
+    }
+
+    private List<ForayTaskRespVO> buildRespList(List<ForayTaskDO> tasks) {
+        if (tasks == null || tasks.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> taskIds = new LinkedHashSet<>();
+        Set<Long> deptIds = new LinkedHashSet<>();
+        Set<Long> projectIds = new LinkedHashSet<>();
+        for (ForayTaskDO task : tasks) {
+            taskIds.add(task.getId());
+            if (task.getOwnerDeptId() != null) {
+                deptIds.add(task.getOwnerDeptId());
+            }
+            if (task.getProjectId() != null) {
+                projectIds.add(task.getProjectId());
+            }
+        }
+        Map<Long, String> deptNameMap = loadDeptNames(deptIds);
+        Map<Long, String> projectNameMap = loadProjectNames(projectIds);
+
+        Map<Long, List<Long>> extraProjectMap = new HashMap<>();
+        for (ForayTaskExtraProjectDO extra : taskExtraProjectMapper.selectListByTaskIds(taskIds)) {
+            extraProjectMap.computeIfAbsent(extra.getTaskId(), key -> new ArrayList<>()).add(extra.getProjectId());
+        }
+        Map<Long, List<Long>> collabMap = new HashMap<>();
+        for (ForayTaskCollabDO collab : taskCollabMapper.selectListByTaskIds(taskIds)) {
+            collabMap.computeIfAbsent(collab.getTaskId(), key -> new ArrayList<>()).add(collab.getDeptId());
+        }
+        Map<Long, List<Long>> ownerMap = new HashMap<>();
+        for (ForayTaskOwnerDO owner : taskOwnerMapper.selectListByTaskIds(taskIds)) {
+            ownerMap.computeIfAbsent(owner.getTaskId(), key -> new ArrayList<>()).add(owner.getUserId());
+        }
+
+        long now = System.currentTimeMillis();
+        List<ForayTaskRespVO> result = new ArrayList<>(tasks.size());
+        for (ForayTaskDO task : tasks) {
+            ForayTaskRespVO vo = BeanUtils.toBean(task, ForayTaskRespVO.class);
+            vo.setOwnerDeptName(deptNameMap.get(task.getOwnerDeptId()));
+            vo.setProjectName(projectNameMap.get(task.getProjectId()));
+            Set<Long> allProjects = new LinkedHashSet<>();
+            if (task.getProjectId() != null) {
+                allProjects.add(task.getProjectId());
+            }
+            allProjects.addAll(extraProjectMap.getOrDefault(task.getId(), List.of()));
+            vo.setProjectIds(new ArrayList<>(allProjects));
+            vo.setCollabDeptIds(collabMap.getOrDefault(task.getId(), List.of()));
+            vo.setOwnerUserIds(ownerMap.getOrDefault(task.getId(), List.of()));
+            Long boundary = ForayDueRule.dueBoundary(task.getDueDate(), task.getDueTime(),
+                    ForayTimePrecisionEnum.of(task.getDuePrecision()));
+            vo.setOverdue(ForayDueRule.isOverdue(task.getFinalStatus(), boundary, now));
+            vo.setDueSoon(ForayDueRule.isDueSoon(task.getFinalStatus(), boundary, now));
+            result.add(vo);
+        }
+        return result;
+    }
+
+    private Map<Long, String> loadDeptNames(Collection<Long> deptIds) {
+        Map<Long, String> map = new HashMap<>();
+        if (deptIds == null || deptIds.isEmpty()) {
+            return map;
+        }
+        for (DeptDO dept : deptService.getDeptList(deptIds)) {
+            map.put(dept.getId(), dept.getName());
+        }
+        return map;
+    }
+
+    private Map<Long, String> loadProjectNames(Collection<Long> projectIds) {
+        Map<Long, String> map = new HashMap<>();
+        if (projectIds == null || projectIds.isEmpty()) {
+            return map;
+        }
+        for (ForayProjectDO project : projectMapper.selectByIds(projectIds)) {
+            map.put(project.getId(), project.getName());
+        }
+        return map;
+    }
+
+    /**
+     * 重写多项目关联：先把主项目（第一个）也写进关联表，保证「关联表 = 全部关联」
+     * 这条不变式成立，{@code selectAcceptStats} 的 UNION 才有意义。
+     */
+    private void replaceProjects(Long taskId, List<Long> projectIds) {
+        taskExtraProjectMapper.deleteByTaskId(taskId);
+        for (Long projectId : projectIds) {
+            ForayTaskExtraProjectDO extra = new ForayTaskExtraProjectDO();
+            extra.setTaskId(taskId);
+            extra.setProjectId(projectId);
+            taskExtraProjectMapper.insert(extra);
+        }
+    }
+
+    private void replaceCollab(Long taskId, List<Long> deptIds) {
+        if (deptIds == null) {
+            return;
+        }
+        taskCollabMapper.deleteByTaskId(taskId);
+        for (Long deptId : normalizeIds(deptIds)) {
+            ForayTaskCollabDO collab = new ForayTaskCollabDO();
+            collab.setTaskId(taskId);
+            collab.setDeptId(deptId);
+            taskCollabMapper.insert(collab);
+        }
+    }
+
+    private void replaceOwner(Long taskId, List<Long> userIds) {
+        if (userIds == null) {
+            return;
+        }
+        taskOwnerMapper.deleteByTaskId(taskId);
+        for (Long userId : normalizeIds(userIds)) {
+            ForayTaskOwnerDO owner = new ForayTaskOwnerDO();
+            owner.setTaskId(taskId);
+            owner.setUserId(userId);
+            taskOwnerMapper.insert(owner);
+        }
+    }
+
+    private static List<Long> normalizeIds(List<Long> ids) {
+        if (ids == null) {
+            return List.of();
+        }
+        return new ArrayList<>(new LinkedHashSet<>(ids.stream().filter(Objects::nonNull).toList()));
+    }
+
+    private ForayTaskDO validateTaskExists(Long id) {
+        if (id == null) {
+            throw new ServiceException(TASK_NOT_EXISTS);
+        }
+        ForayTaskDO task = taskMapper.selectById(id);
+        if (task == null) {
+            throw new ServiceException(TASK_NOT_EXISTS);
+        }
+        return task;
+    }
+
+    private static int toInt(Map<String, Object> row, String key) {
+        if (row == null) {
+            return 0;
+        }
+        Object value = row.get(key);
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        return value == null ? 0 : Integer.parseInt(value.toString());
+    }
+
+    /**
+     * 当前时间的毫秒时间戳（供 {@link ForayDueRule} 判定使用）。
+     */
+    static long nowMillis() {
+        return LocalDateTime.now().atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
+    }
+
+}

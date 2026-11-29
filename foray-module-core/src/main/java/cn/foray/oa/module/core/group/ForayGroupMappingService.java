@@ -66,6 +66,29 @@ public interface ForayGroupMappingService {
     ForayGroupMenuRespDTO getGroupMenus(Set<ForayGroupEnum> groups, boolean admin);
 
     /**
+     * 解析用户在 foray 口径下的角色档位：取他持有的、优先级最高的 foray 角色。
+     *
+     * <p>没有 foray 角色时降级为 {@link ForayRoleEnum#MEMBER}（能看本组业务），
+     * 避免「刚建号就什么都看不见」。
+     *
+     * @param userId yudao 用户编号
+     * @return 角色档位，入参为空时返回 {@link ForayRoleEnum#GUEST}
+     */
+    ForayRoleEnum resolveRole(Long userId);
+
+    /**
+     * 按组别反查对应的部门编号（seed 之后可用）。
+     *
+     * <p>数据权限要做「可见部门集合 → 查询条件」，需要把组别枚举换成真实的
+     * {@code system_dept.id}。这里给的是**组部门本身**的编号，不含父部门
+     * 「Foray 战队」——父部门不代表任何业务组的数据。
+     *
+     * @param group 组别
+     * @return 部门编号，未播种或查询失败时返回 {@code null}
+     */
+    Long resolveDeptId(ForayGroupEnum group);
+
+    /**
      * 播种结果。
      *
      * @param rootDeptId    「Foray 战队」父部门编号
@@ -73,6 +96,7 @@ public interface ForayGroupMappingService {
      * @param postIds       组别 → 岗位编号
      * @param createdDepts  本次新建的部门名称（复用的不列）
      * @param createdPosts  本次新建的岗位编码（复用的不列）
+     * @param createdRoles  本次新建的角色编码（复用的不列）
      */
     record SeedResult(Long rootDeptId,
                       List<Long> deptIds,

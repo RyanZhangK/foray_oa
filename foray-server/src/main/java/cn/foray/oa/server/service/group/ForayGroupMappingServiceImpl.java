@@ -10,8 +10,12 @@ import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.system.controller.admin.dept.vo.dept.DeptListReqVO;
 import cn.iocoder.yudao.module.system.controller.admin.dept.vo.dept.DeptSaveReqVO;
 import cn.iocoder.yudao.module.system.controller.admin.dept.vo.post.PostSaveReqVO;
+import cn.iocoder.yudao.module.system.controller.admin.permission.vo.menu.MenuSaveVO;
 import cn.iocoder.yudao.module.system.controller.admin.permission.vo.role.RoleSaveReqVO;
+import cn.iocoder.yudao.module.system.dal.dataobject.permission.MenuDO;
+import cn.iocoder.yudao.module.system.enums.permission.MenuTypeEnum;
 import cn.iocoder.yudao.module.system.enums.permission.RoleTypeEnum;
+import cn.iocoder.yudao.module.system.service.permission.MenuService;
 import cn.iocoder.yudao.module.system.dal.dataobject.dept.DeptDO;
 import cn.iocoder.yudao.module.system.dal.dataobject.dept.PostDO;
 import cn.iocoder.yudao.module.system.dal.mysql.dept.DeptMapper;
@@ -81,9 +85,42 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
     @Resource
     private PostMapper postMapper;
 
-    /** 只读兜底用：口径判定是全局字典查询，绕开 ORM 层的租户/缓存条件。 */
     @Resource
-    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+    private MenuService menuService;
+
+    /**
+     * foray 业务权限码：目录 → 功能 → 按钮，三段式与左侧菜单编号同构。
+     *
+     * <p>为什么要落进 system_menu：yudao 的 {@code @PreAuthorize("@ss.hasPermission(...)")}
+     * 走的是 {@code system_menu.permission} + {@code system_role_menu} 授权，
+     * 权限码不存在时非超管账号在进入 Service 之前就被 403 拦掉——
+     * 也就是 service 层的数据权限再正确也执行不到（实测踩过：mec001/alg001 全部 403）。
+     */
+    private record ForayMenuSpec(String name, String permission, int type, String path, int sort) {}
+
+    /** 顶级目录：foray 业务权限的挂载点（type=1，path 只作标识，不参与前端路由）。 */
+    private static final ForayMenuSpec FORAY_MENU_ROOT =
+            new ForayMenuSpec("Foray 业务", "", 1, "foray", 90);
+
+    /** 二级目录 + 三级按钮：功能名 → 动作列表。 */
+    private static final Map<String, String[]> FORAY_MENU_ACTIONS = new LinkedHashMap<>();
+
+    static {
+        FORAY_MENU_ACTIONS.put("项目管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除"});
+        FORAY_MENU_ACTIONS.put("事项管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除", "accept:验收"});
+        FORAY_MENU_ACTIONS.put("里程碑管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除"});
+        FORAY_MENU_ACTIONS.put("日程管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除"});
+    }
+
+    /** 功能名 → （yudao 菜单 path 用的英文段）。 */
+    private static final Map<String, String> FORAY_MENU_KEYS = new LinkedHashMap<>();
+
+    static {
+        FORAY_MENU_KEYS.put("项目管理", "project");
+        FORAY_MENU_KEYS.put("事项管理", "task");
+        FORAY_MENU_KEYS.put("里程碑管理", "milestone");
+        FORAY_MENU_KEYS.put("日程管理", "schedule");
+    }
 
     @Override
     public SeedResult seed() {
@@ -104,7 +141,6 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         if (root == null) {
             DeptSaveReqVO rootReq = buildDept(ForayGroupEnum.DEPT_ROOT_NAME, 0L, 1);
             rootId = withTenant(tenantId, () -> deptService.createDept(rootReq));
-            fixTenantOfDept(rootId, tenantId);
             createdDepts.add(ForayGroupEnum.DEPT_ROOT_NAME);
         } else {
             rootId = root.getId();
@@ -121,7 +157,6 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
                 final int sortFinal = sort;
                 DeptSaveReqVO groupReq = buildDept(group.getDeptName(), parentIdFinal, sortFinal);
                 Long createdDeptId = withTenant(tenantId, () -> deptService.createDept(groupReq));
-                fixTenantOfDept(createdDeptId, tenantId);
                 deptIds.put(group, createdDeptId);
                 createdDepts.add(group.getDeptName());
             } else {
@@ -130,7 +165,6 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             PostDO post = findPostByCode(group.getPostCode());
             if (post == null) {
                 Long createdPostId = withTenant(tenantId, () -> postService.createPost(buildPost(group)));
-                fixTenantOfPost(createdPostId, tenantId);
                 postIds.put(group, createdPostId);
                 createdPosts.add(group.getPostCode());
             } else {
@@ -162,12 +196,194 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             }
         }
 
-        log.info("[foray-group] 组口径初始化完成：根部门 {}，新建部门 {}，新建岗位 {}，新建角色 {}",
-                rootId, createdDepts, createdPosts, createdRoles);
+        // 4. 业务权限码（菜单 + 授权）—— 必须在角色建好之后，否则没有 roleId 可挂
+        List<String> grantedPermissions = seedMenusAndGrants();
+
+        log.info("[foray-group] 组口径初始化完成：根部门 {}，新建部门 {}，新建岗位 {}，新建角色 {}，授权 {}",
+                rootId, createdDepts, createdPosts, createdRoles, grantedPermissions);
         return new SeedResult(rootId,
                 new ArrayList<>(deptIds.values()),
                 new ArrayList<>(postIds.values()),
                 createdDepts, createdPosts, createdRoles);
+    }
+
+    /**
+     * 幂等地把 foray 业务权限码写进 system_menu 并挂到五个 foray 角色上。
+     *
+     * <p>幂等键是 {@code (type, parentId, name)} 而不是 permission 字符串：实测官方 SQL 里
+     * 同一个 permission（如 {@code bpm:task:query}）会挂在多个菜单上，拿权限码去重会漏判。
+     *
+     * <p>授权矩阵跟 {@code ForayRoleEnum} 的分层一致：ADMIN 全给；LEADER / MAINTAINER 给读写
+     * （不含删除）；MEMBER 只给查询；GUEST 只给查询日程（与侧栏 GUEST_MENUS 同口径）。
+     */
+    private List<String> seedMenusAndGrants() {
+        List<MenuDO> existing = withTenantIgnore(menuService::getMenuList);
+
+        // 1. 目录（type=1）：本地没有「Foray 业务」就建一个，有就复用
+        Long rootMenuId = findMenuId(existing, MenuTypeEnum.DIR.getType(), 0L, FORAY_MENU_ROOT.name());
+        if (rootMenuId == null) {
+            rootMenuId = withTenantIgnore(() -> menuService.createMenu(buildMenu(FORAY_MENU_ROOT, 0L)));
+            rememberMenu(existing, rootMenuId, FORAY_MENU_ROOT, 0L);
+        }
+
+        // 2. 功能目录（type=2）+ 按钮（type=3）
+        // featureMenus: featureKey -> featureMenuId；actionMenus: featureKey -> (action -> menuId)
+        Map<String, Long> featureMenus = new LinkedHashMap<>();
+        Map<String, Map<String, Long>> actionMenus = new LinkedHashMap<>();
+        int featureSort = 1;
+        for (Map.Entry<String, String[]> entry : FORAY_MENU_ACTIONS.entrySet()) {
+            String featureName = entry.getKey();
+            final String featureKey = FORAY_MENU_KEYS.get(featureName);
+            // 建菜单与查重必须用同一个 name 字符串，否则第二次 seed 会判「不存在」而重复建，
+            // 被 yudao 的「已经存在该名字的菜单」挡回来（实测踩过）。
+            ForayMenuSpec featureSpec = new ForayMenuSpec(featureName, "",
+                    MenuTypeEnum.MENU.getType(), featureKey, featureSort);
+            Long featureMenuId = findMenuId(existing, MenuTypeEnum.MENU.getType(), rootMenuId,
+                    featureName, "Foray " + featureName);
+            final Long rootMenuIdFinal = rootMenuId;
+            if (featureMenuId == null) {
+                featureMenuId = withTenantIgnore(() -> menuService.createMenu(
+                        buildMenu(featureSpec, rootMenuIdFinal)));
+                rememberMenu(existing, featureMenuId, featureSpec, rootMenuIdFinal);
+            }
+            featureMenus.put(featureKey, featureMenuId);
+
+            Map<String, Long> actions = new LinkedHashMap<>();
+            int actionSort = 1;
+            for (String raw : entry.getValue()) {
+                String[] pair = raw.split(":");
+                String action = pair[0];
+                String label = pair[1];
+                String permission = "foray:" + featureKey + ":" + action;
+                ForayMenuSpec btnSpec = new ForayMenuSpec(label, permission,
+                        MenuTypeEnum.BUTTON.getType(), "", actionSort);
+                Long parentFinal = featureMenuId;
+                Long menuId = findMenuId(existing, MenuTypeEnum.BUTTON.getType(), parentFinal, label);
+                if (menuId == null) {
+                    menuId = withTenantIgnore(() -> menuService.createMenu(
+                            buildMenu(btnSpec, parentFinal)));
+                    rememberMenu(existing, menuId, btnSpec, parentFinal);
+                }
+                actions.put(action, menuId);
+                actionSort++;
+            }
+            actionMenus.put(featureKey, actions);
+            featureSort++;
+        }
+
+        // 3. 授权：按角色分层给菜单
+        List<String> grantedPermissions = new ArrayList<>();
+        for (ForayRoleEnum roleEnum : ForayRoleEnum.listByLevel()) {
+            Set<Long> menuIds = new HashSet<>();
+            // 目录本身必须给，否则前端看不到分组
+            menuIds.add(rootMenuId);
+            for (Map.Entry<String, Long> feature : featureMenus.entrySet()) {
+                String featureKey = feature.getKey();
+                // GUEST 只给日程（与侧栏 GUEST_MENUS 同口径）
+                if (roleEnum == ForayRoleEnum.GUEST && !"schedule".equals(featureKey)) {
+                    continue;
+                }
+                menuIds.add(feature.getValue());
+                for (Map.Entry<String, Long> action : actionMenus.get(featureKey).entrySet()) {
+                    if (isActionAllowed(roleEnum, action.getKey())) {
+                        menuIds.add(action.getValue());
+                    }
+                }
+            }
+            Long roleId = findRoleIdByCode(roleEnum.getSystemRoleCode());
+            if (roleId == null) {
+                continue;
+            }
+            final Long roleIdFinal = roleId;
+            final Set<Long> menuIdsFinal = menuIds;
+            withTenantIgnore(() -> {
+                permissionService.assignRoleMenu(roleIdFinal, menuIdsFinal);
+                return null;
+            });
+            grantedPermissions.add(roleEnum.getSystemRoleCode() + "=" + menuIdsFinal.size());
+        }
+        return grantedPermissions;
+    }
+
+    private static boolean isActionAllowed(ForayRoleEnum roleEnum, String action) {
+        if (roleEnum == ForayRoleEnum.ADMIN) {
+            return true;
+        }
+        if (roleEnum == ForayRoleEnum.GUEST) {
+            return "query".equals(action);
+        }
+        if (roleEnum == ForayRoleEnum.MEMBER) {
+            return "query".equals(action);
+        }
+        // LEADER / MAINTAINER：读写但不含删除
+        return !"delete".equals(action);
+    }
+
+    private Long findRoleIdByCode(String code) {
+        for (RoleDO role : roleService.getRoleList()) {
+            if (role != null && code.equals(role.getCode())) {
+                return role.getId();
+            }
+        }
+        return null;
+    }
+
+    private static Long findMenuId(List<MenuDO> existing, Integer type, Long parentId, String name) {
+        return findMenuId(existing, type, parentId, name, null);
+    }
+
+    /**
+     * 把刚建好的菜单回填进本轮快照。
+     *
+     * <p>不回填的话，同一批次内后建的菜单仍查不到前一个刚建的（快照是建批次开始时的），
+     * 一旦两处名字撞上就会重复插入，被 yudao 的「已经存在该名字的菜单」挡回来。
+     * 角色幂等已经用「一次性快照 + 建后回填」修过一次同类问题，这里保持一致。
+     */
+    private static void rememberMenu(List<MenuDO> existing, Long menuId, ForayMenuSpec spec, Long parentId) {
+        if (menuId == null) {
+            return;
+        }
+        existing.add(MenuDO.builder()
+                .id(menuId)
+                .name(spec.name())
+                .type(spec.type())
+                .parentId(parentId)
+                .build());
+    }
+
+    /**
+     * 按 (type, parentId, name) 查菜单；{@code legacyName} 用于兼容早期用过的旧名。
+     *
+     * <p>拿 permission 字符串当幂等键是不可行的：官方 SQL 里同一个 permission 会挂在多个
+     * 菜单上（实测 {@code bpm:task:query} 挂了 2 个），所以只能按「位置 + 名字」认。
+     */
+    private static Long findMenuId(List<MenuDO> existing, Integer type, Long parentId,
+                                   String name, String legacyName) {
+        for (MenuDO menu : existing) {
+            if (!type.equals(menu.getType()) || !parentId.equals(menu.getParentId())) {
+                continue;
+            }
+            if (name.equals(menu.getName())
+                    || (legacyName != null && legacyName.equals(menu.getName()))) {
+                return menu.getId();
+            }
+        }
+        return null;
+    }
+
+    private static MenuSaveVO buildMenu(ForayMenuSpec spec, Long parentId) {
+        MenuSaveVO reqVO = new MenuSaveVO();
+        reqVO.setName(spec.name());
+        reqVO.setPermission(spec.permission());
+        reqVO.setType(spec.type());
+        reqVO.setSort(spec.sort());
+        reqVO.setParentId(parentId);
+        reqVO.setPath(spec.path());
+        reqVO.setStatus(CommonStatusEnum.ENABLE.getStatus());
+        reqVO.setVisible(true);
+        reqVO.setKeepAlive(true);
+        reqVO.setAlwaysShow(false);
+        return reqVO;
     }
 
     @Override
@@ -175,14 +391,11 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         if (deptId == null) {
             return null;
         }
-        // 直接读表，不经 deptService.getDept()。实测（2026-11-29）：本工程 yudao.tenant.enable=false
-        // 而 system_dept 是 TenantBaseDO，TenantLineInnerInterceptor 虽然注册了但不生效，
-        // deptService 在部分上下文里对存在的部门行返回 null；而「这个人属于哪个组」是全局字典判定，
-        // 与租户无关，用一条只读 SQL 最稳，也省掉了部门缓存的一致性问题。
-        String deptName = jdbcTemplate.query(
-                "SELECT name FROM system_dept WHERE id = ? AND deleted = 0",
-                rs -> rs.next() ? rs.getString(1) : null, deptId);
-        return ForayGroupEnum.ofName(deptName);
+        // 走 ORM 而不是裸 SQL：租户框架已按「系统表走租户、业务表 ignore」配好
+        // （application.yaml 的 yudao.tenant.enable=true + ignore-tables），
+        // 这里在忽略租户的上下文里读，字典口径与租户无关。
+        DeptDO dept = withTenantIgnore(() -> deptMapper.selectById(deptId));
+        return dept == null ? null : ForayGroupEnum.ofName(dept.getName());
     }
 
     @Override
@@ -190,11 +403,31 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         if (postId == null) {
             return null;
         }
-        // 同 resolveGroupByDeptId：直接读表。system_post 继承 BaseDO（无 tenant_id），本来就是全局字典。
-        String postCode = jdbcTemplate.query(
-                "SELECT code FROM system_post WHERE id = ? AND deleted = 0",
-                rs -> rs.next() ? rs.getString(1) : null, postId);
-        return ForayGroupEnum.ofCode(postCode);
+        // system_post 继承 BaseDO（无 tenant_id），本来就是全局字典
+        PostDO post = postMapper.selectById(postId);
+        return post == null ? null : ForayGroupEnum.ofCode(post.getCode());
+    }
+
+    /**
+     * 按组别反查组部门编号。
+     *
+     * <p>数据权限需要把「我在哪些组」翻译成「能过滤哪些 dept_id」。按名称精确匹配，
+     * 且**只取组部门本身**，不取父部门「Foray 战队」——否则一个挂父部门的人会拿到全战队可见范围。
+     */
+    @Override
+    public Long resolveDeptId(ForayGroupEnum group) {
+        if (group == null) {
+            return null;
+        }
+        try {
+            DeptDO dept = withTenantIgnore(() -> deptMapper.selectOne(
+                    DeptDO::getName, group.getDeptName()));
+            return dept == null ? null : dept.getId();
+        } catch (RuntimeException ex) {
+            // 只读查询失败不该让整个请求崩掉：数据权限会退化成「看不到任何组数据」，
+            // 比抛 500 更安全（宁可少看，不可越权）。
+            return null;
+        }
     }
 
     @Override
@@ -267,9 +500,16 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
      * <p>没有 foray 角色时降级为 MEMBER（能看本组业务），管理员另由
      * {@link ForayRoleEnum#ADMIN} 判断，避免「刚建号就什么都看不见」。
      */
+    @Override
     public ForayRoleEnum resolveRole(Long userId) {
         if (userId == null) {
             return ForayRoleEnum.GUEST;
+        }
+        // 站位管理员（yudao 的 super_admin）在 foray 口径里就是 ADMIN。
+        // 这一条必须放在最前：否则数据权限拿到的角色是 MEMBER，站长连自己组以外的
+        // 项目都写不了——菜单看得见、按钮点不通，是最难查的那种不一致（实测踩过）。
+        if (isSuperAdmin(userId)) {
+            return ForayRoleEnum.ADMIN;
         }
         Set<Long> roleIds = permissionService.getUserRoleIdListByUserId(userId);
         if (roleIds == null || roleIds.isEmpty()) {
@@ -307,41 +547,6 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         }
     }
 
-    /**
-     * 把刚建好的部门纠正到指定租户。
-     *
-     * <p>为什么需要这一步（2026-11-29 实测）：yudao 的 {@code DeptSaveReqVO} / {@code PostSaveReqVO}
-     * 里都没有 tenantId 字段，{@code DeptService#createDept} 也不接收租户号；
-     * 而 {@code TenantBaseDO.tenantId} 没有任何 MetaObjectHandler 负责填充 ——
-     * 官方形态是靠 {@code TenantLineInnerInterceptor} 在 INSERT 时自动补上 tenant_id 列，
-     * 本工程 {@code yudao.tenant.enable=false}，这个补列动作也就不存在，
-     * 于是无论上下文设成几，落库都是 {@code tenant_id=0}。
-     * <p>两个选择：(a) 打开 yudao 的租户拦截 → foray_* 业务表没有 tenant_id 列会直接报
-     * Unknown column；(b) 在这里对「我们主动创建的这几行」做一次显式纠正 —— 选 (b)，
-     * 影响面只限 seed 造出来的 6 个部门 + 5 个岗位，且幂等（重复执行只改同一批行）。
-     */
-    private void fixTenantOfDept(Long deptId, Long tenantId) {
-        DeptDO update = new DeptDO();
-        update.setId(deptId);
-        update.setTenantId(tenantId);
-        deptMapper.updateById(update);
-    }
-
-    /**
-     * 岗位表 {@code system_post} 继承的是 {@code BaseDO} 而非 {@code TenantBaseDO}（源码核对），
-     * 没有 tenant_id 列，因此不需要也无法纠正；岗位靠 code 前缀归属，天然跨租户可见。
-     * 保留空实现是为了让 seed 的写法对称、可读。
-     */
-    private void fixTenantOfPost(Long postId, Long tenantId) {
-        // no-op：见方法注释
-    }
-
-    /**
-     * 在「忽略租户过滤」的上下文里执行只读解析，结束后恢复。
-     *
-     * <p>只用于口径计算（组、角色这类全局字典性质的判断），不用于业务数据查询：
-     * 业务数据该受租户约束，字典口径不该。
-     */
     private <T> T withTenantIgnore(java.util.function.Supplier<T> action) {
         Boolean previous = TenantContextHolder.isIgnore();
         try {

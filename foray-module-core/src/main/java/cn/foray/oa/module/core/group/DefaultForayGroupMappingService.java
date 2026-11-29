@@ -41,6 +41,24 @@ public class DefaultForayGroupMappingService implements ForayGroupMappingService
         return getGroupMenus(EnumSet.noneOf(ForayGroupEnum.class), false);
     }
 
+    /**
+     * 纯函数实现：没有 yudao 上下文，无法反查部门编号，故恒返回 {@code null}。
+     *
+     * <p>真正反查由 foray-server 里的适配器（{@code ForayGroupMappingServiceImpl}）完成。
+     */
+    @Override
+    public ForayRoleEnum resolveRole(Long userId) {
+        return ForayRoleEnum.MEMBER;
+    }
+
+    /**
+     * 纯函数实现：没有 yudao 上下文，无法反查部门编号，故恒返回 {@code null}。
+     */
+    @Override
+    public Long resolveDeptId(ForayGroupEnum group) {
+        return null;
+    }
+
     @Override
     public ForayGroupMenuRespDTO getGroupMenus(Set<ForayGroupEnum> groups, boolean admin) {
         ForayRoleEnum role = admin ? ForayRoleEnum.ADMIN

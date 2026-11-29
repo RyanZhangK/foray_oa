@@ -125,14 +125,30 @@ yudao:
       url: http://localhost:5173
   xss:
     enable: false
-  # 多租户：stage0 对照表里 foray_* 业务表不带 tenant_id，故默认关闭租户拦截；
-  # 这里保留官方结构的开关位，等平台侧真的要多租户时把 enable 改成 true 即可，
-  # 不需要再动自动配置（骨架期正是把它整个摘掉才导致 RedisBean 链断裂）。
+  # 多租户：这里必须开着。
+  # 原因（2026-11-29 实测）：yudao 的 system_* 表都是 TenantBaseDO，插入时的 tenant_id
+  # 靠 TenantLineInnerInterceptor 自动补列；一旦 enable=false，拦截器不装，tenant_id 恒为 0，
+  # 于是 seed 出来的部门 admin 看不见、用它建用户时 deptId 还被静默写成 NULL。
+  # foray_* 业务表按 stage0 对照表不带 tenant_id，因此逐表登记在 ignore-tables 里，
+  # 由 ignore-table 机制跳过租户条件——「系统表走租户、业务表不走租户」两种口径共存。
   tenant:
-    enable: ${FORAY_TENANT_ENABLE:false}
+    enable: ${FORAY_TENANT_ENABLE:true}
     ignore-urls:
       - /jmreport/*
       - /infra/swagger/*
+    ignore-tables:
+      - foray_project
+      - foray_project_collab
+      - foray_project_owner
+      - foray_task
+      - foray_task_collab
+      - foray_task_owner
+      - foray_task_extra_project
+      - foray_task_accept_log
+      - foray_milestone
+      - foray_schedule
+      - foray_schedule_group
+      - foray_schedule_participant
   # 本地开发放行 mock 登录：官方 local 档同款，方便不接飞书时调接口。
   # 注意 SecurityProperties.mockSecret 带 @NotEmpty（即使 mock 关闭也会校验），
   # 所以这里必须有非空值；生产环境请注入真实密钥，不要沿用这个默认占位。

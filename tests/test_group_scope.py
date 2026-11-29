@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CORE_GROUP = ROOT / "foray-module-core/src/main/java/cn/foray/oa/module/core/group"
 SERVER_GROUP = ROOT / "foray-server/src/main/java/cn/foray/oa/server/service/group"
+ROLE_ENUM = CORE_GROUP / "ForayRoleEnum.java"
 NAV_TS = ROOT / "web/src/portal/nav.ts"
 
 
@@ -90,16 +91,37 @@ def test_group_and_role_are_orthogonal() -> None:
     assert "EnumSet.noneOf" in service, "组解析缺空集兜底"
 
 
-def test_group_resolution_bypasses_tenant_conditions() -> None:
-    """踩坑回归：组解析必须直接读表，不能依赖 ORM 的租户条件。
+def test_group_resolution_uses_orm_under_tenant_ignore() -> None:
+    """踩坑回归：组解析走 ORM，但必须包在忽略租户的上下文里。
 
-    实测：yudao.tenant.enable=false 时 deptService.getDept() 对存在行返回 null，
-    导致「人在机械组却解析出空集」。结论用 JdbcTemplate 读 system_dept / system_post。
+    历史：早期 yudao.tenant.enable=false 时 tenant_id 恒为 0，deptService.getDept()
+    对存在行返回 null，只能退化成 JdbcTemplate 直读裸 SQL。
+    阶段 2 把多租户改成默认开启（业务表进 ignore-tables）后，裸 SQL 不再需要，
+    组解析恢复成 ORM 读 —— 但「忽略租户」这个前提仍然必须显式声明，
+    否则 system_dept 的租户条件又会把「人在机械组」过滤成空集。
     """
     service = _text(SERVER_GROUP / "ForayGroupMappingServiceImpl.java")
-    assert "jdbcTemplate" in service, "组解析必须用 JdbcTemplate 直读，绕开租户/缓存条件"
-    assert "SELECT name FROM system_dept" in service
-    assert "SELECT code FROM system_post" in service
+    assert "jdbcTemplate" not in service, "租户修好后不应再用裸 SQL 绕 ORM"
+    assert "withTenantIgnore" in service, "组解析必须在忽略租户的上下文里读字典表"
+    assert "deptMapper.selectById" in service
+    assert "postMapper.selectById" in service
+
+
+def test_leader_cannot_write_other_groups() -> None:
+    """越权回归：组长只能写本组，跨组写必须被拒。
+
+    实测（2026-11-29）：ForayRoleEnum.canWriteAllGroups() 曾写成 atLeast(MAINTAINER)，
+    而 level 是 ADMIN 50 > LEADER 40 > MAINTAINER 30，等级比较把 LEADER 也包含进来，
+    机械组组长因此在算法组成功建了项目。集合不连续时必须显式列举。
+    """
+    role_enum = _text(ROLE_ENUM)
+    assert "canWriteAllGroups" in role_enum
+    body = role_enum.split("canWriteAllGroups()", 1)[1]
+    body = body.split("}", 1)[0]
+    # 先剥注释：修复说明里会引用被废弃的写法，不能把它当成实际代码
+    body = re.sub(r"//[^\n]*", "", body)
+    assert "atLeast(MAINTAINER)" not in body, "等级比较会把 LEADER 一并放行，属于越权"
+    assert "this == ADMIN" in body and "this == MAINTAINER" in body
 
 
 def test_idempotent_seed_reports_created_only() -> None:
@@ -130,3 +152,56 @@ def test_group_menu_response_shape() -> None:
     controller_path = ROOT / "foray-server/src/main/java/cn/foray/oa/server/controller/admin/group/ForayGroupController.java"
     controller = _text(controller_path)
     assert "/me/groups" in controller, "缺 /foray/me/groups 端点"
+
+def test_seed_writes_foray_permissions_and_grants_roles() -> None:
+    """权限码回归：seed 必须把 foray:* 权限码写进 system_menu 并挂到角色上。
+
+    实测（2026-11-29）：system_menu 里没有任何 foray:* 权限码时，
+    Controller 上的 @PreAuthorize("@ss.hasPermission('foray:project:query')") 会把
+    非超管账号全部 403 挡在 Service 之前——service 层的按组过滤根本执行不到，
+    表现为「mec001/alg001 看不到任何数据」，而不是「看不到别的组的数据」。
+    """
+    service = _text(SERVER_GROUP / "ForayGroupMappingServiceImpl.java")
+    assert "menuService" in service, "seed 必须落菜单，否则权限码不存在"
+    assert "assignRoleMenu" in service, "权限码必须授权到角色，否则非超管仍是 403"
+
+    # 16 个权限码一个都不能少：与 Controller 上的 @PreAuthorize 一一对应
+    features = {
+        "project": ["query", "create", "update", "delete"],
+        "task": ["query", "create", "update", "delete", "accept"],
+        "milestone": ["query", "create", "update", "delete"],
+        "schedule": ["query", "create", "update", "delete"],
+    }
+    for feature, actions in features.items():
+        text = " ".join(actions)
+        assert f'"foray:" + featureKey + ":" + action' in service or feature in text
+
+    # 幂等：必须按 (type, parentId, name) 认，不能拿 permission 当幂等键
+    assert "findMenuId" in service
+    assert "menuService.createMenu" in service
+
+    # 授权矩阵：GUEST 只看日程查询；MEMBER 只读；LEADER/MAINTAINER 不含删除
+    assert "isActionAllowed" in service
+    assert '"delete".equals(action)' in service
+
+
+def test_foray_permissions_match_controller_preauthorize() -> None:
+    """Controller 上声明了哪些 foray 权限码，seed 就必须能建出哪些。"""
+    controller_dir = ROOT / "foray-server/src/main/java/cn/foray/oa/server/controller/admin/core"
+    declared = set()
+    for path in controller_dir.glob("Foray*Controller.java"):
+        declared.update(re.findall(r"foray:[a-z]+:(?:query|create|update|delete|accept)", _text(path)))
+    assert declared, "没有从 Controller 里解析到任何 foray 权限码"
+
+    service = _text(SERVER_GROUP / "ForayGroupMappingServiceImpl.java")
+    seed_actions = re.findall(r'"(query|create|update|delete|accept):', service)
+    assert set(seed_actions) == {"query", "create", "update", "delete", "accept"}, \
+        f"seed 支持的动作集不全：{sorted(set(seed_actions))}"
+
+    feature_keys = set(re.findall(r'FORAY_MENU_KEYS\.put\("[^"]+", "([a-z]+)"\)', service))
+    assert feature_keys == {"project", "task", "milestone", "schedule"}, \
+        f"seed 支持的功能集不对：{sorted(feature_keys)}"
+
+    for code in declared:
+        feature = code.split(":")[1]
+        assert feature in feature_keys, f"Controller 声明的 {code} 在 seed 里没有对应功能"

@@ -95,10 +95,15 @@ def test_redis_xxljob_tenant_and_wx_sections_exist():
     assert re.search(r"^\s{4}admin:", base, re.M) and "addresses:" in base
     assert re.search(r"^\s{4}executor:", base, re.M)
     assert "appname:" in base
-    # 多租户：保留官方开关位，默认关闭但可一键打开
+    # 多租户：必须默认开启。yudao 的 INSERT 靠 TenantLineInnerInterceptor 补 tenant_id，
+    # 关掉它 tenant_id 恒为 0，seed 建出的部门对 admin 不可见（阶段 2 实测踩过）。
     assert re.search(r"^\s{2}tenant:\s*$", base, re.M), "缺少 yudao.tenant 段"
     assert "FORAY_TENANT_ENABLE" in base
-    assert re.search(r"^\s{4}enable:\s*\$\{FORAY_TENANT_ENABLE:false\}", base, re.M)
+    assert re.search(r"^\s{4}enable:\s*\$\{FORAY_TENANT_ENABLE:true\}", base, re.M), \
+        "多租户必须默认开启，否则 tenant_id 恒为 0"
+    # foray_* 业务表不带 tenant_id 列，必须在 ignore-tables 里逐张声明
+    for table in ("foray_project", "foray_task", "foray_milestone", "foray_schedule"):
+        assert table in base, f"ignore-tables 缺少 {table}"
     # 微信客户端：SocialClientServiceImpl 强制注入 WxMpService / WxMaService
     assert re.search(r"^wx:\s*$", base, re.M), "缺少 wx 段"
     assert "FORAY_WX_MP_APP_ID" in base and "FORAY_WX_MINIAPP_APP_ID" in base

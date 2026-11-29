@@ -1,0 +1,2 @@
+cn.foray.oa.server.config.ForayMybatisAutoConfiguration
+cn.foray.oa.server.framework.tenant.ForayTenantAutoConfiguration
