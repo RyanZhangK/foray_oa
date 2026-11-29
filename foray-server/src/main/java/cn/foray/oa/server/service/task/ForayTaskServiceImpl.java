@@ -374,8 +374,8 @@ public class ForayTaskServiceImpl implements ForayTaskService {
             task.setDueTime(null);
         } else {
             task.setDueTime(reqVO.getDueTime());
-            // 精确时刻精度下用户可能只给日期：此时 due_time 是 null，必须显式清空，
-            // 否则 `updateById` 会保留上一轮的 deadline 时刻，把精度改回纯日期后仍按旧时刻判逾期。
+            // 精确时刻精度下允许「有时刻、无日期」，此时 due_date 会被 updateById 跳过而残留上一轮的日期；
+            // 两列的清空统一由 clearNullableFields 用 update wrapper 兜底。
             task.setDueDate(reqVO.getDueDate());
         }
         task.setDescription(reqVO.getDescription());
@@ -433,6 +433,11 @@ public class ForayTaskServiceImpl implements ForayTaskService {
         if (ForayTimePrecisionEnum.of(reqVO.getDuePrecision()) == ForayTimePrecisionEnum.EXACT_TIME
                 && reqVO.getDueTime() == null) {
             wrapper.set(ForayTaskDO::getDueTime, null);
+            dirty = true;
+        }
+        if (reqVO.getDueDate() == null) {
+            // 精确时刻精度允许只给时刻，此时 due_date 必须真的被清掉，否则会残留上一轮的日期
+            wrapper.set(ForayTaskDO::getDueDate, null);
             dirty = true;
         }
         if (dirty) {

@@ -246,6 +246,7 @@ python3 -m pytest tests -q
 | 跨组挂项目被拒 | mec001 `POST /foray/task/create` 挂算法组项目（owner_dept_id=158） | `1100009001` 无权访问该组的数据；挂本组项目放行 |
 | 跨组建日程被拒 | mec001 `POST /foray/schedule/create` `groupDeptIds=[158]` | `1100009001`；改他组日程同样 `1100009001`；删他组日程 403（权限层） |
 | 清空字段生效 | `PUT /foray/task/update` 把 `exec_status` 从 3 改回 1、`due_precision` 改 2 且不给 `dueTime` | `doneTime=null`、`dueTime=null` 均被真正清空（`updateById` 跳 null，必须走 update wrapper） |
+| `due_date` 清空生效 | 事项 12 先建 `duePrecision=1` + `dueDate=2026-12-20`，再 `PUT /foray/task/update` 改 `duePrecision=2` + `dueTime=2026-12-21T10:00:00` | `GET /foray/task/get?id=12` 返回 `dueDate=null`、`dueTime=1797818400000`、`duePrecision=2`（旧日期未残留） |
 | seed 需要权限 | mec001 调 `POST /foray/group/seed` | 该接口写 `system_*` 表，已挂 `foray:project:create` 权限码；无权限账号 403 |
 | 回归测试 | `python3 -m pytest tests -q` | 见 §6 |
 
@@ -274,6 +275,9 @@ python3 -m pytest tests -q
    空部门集合还要显式 `inner.apply("1 = 0")`，否则退化成查全部。
 10. **`@PreAuthorize` 与 Service 层过滤是两层，都要有**。日程的改 / 删、事项挂项目、
     日程挂组这些动作，权限码只能管「有没有这个动作」，管不了「这条数据是不是你的」。
+11. **精确时刻精度下 `due_date` 也会被 `updateById` 跳过**。`due_precision=2` 只给 `due_time`
+    的时候，上一轮留存的 `due_date` 不会自动消失；它同样必须由 `clearNullableFields`
+    一并 `set(ForayTaskDO::getDueDate, null)`，否则同一个事项会同时挂着旧日期与新时刻。
 
 ---
 
