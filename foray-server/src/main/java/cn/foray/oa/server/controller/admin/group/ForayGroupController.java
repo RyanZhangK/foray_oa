@@ -7,6 +7,7 @@ import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -40,9 +41,11 @@ public class ForayGroupController {
     }
 
     @PostMapping("/group/seed")
-    @Operation(summary = "初始化五个组（部门 + 岗位），幂等")
+    @Operation(summary = "初始化五个组（部门 + 岗位 + 权限码），幂等")
+    @PreAuthorize("@ss.hasPermission('foray:project:create')")
     public CommonResult<Object> seed() {
-        // 只建部门与岗位，不动任何人员；重复调用不会产生重复数据
+        // 该接口会写 system_dept / system_post / system_role / system_menu 与会话角色授权，
+        // 属于管理动作，必须站到「能写业务数据」这一档权限之后；只建部门与岗位，不动任何人员。
         return success(groupMappingService.seed());
     }
 

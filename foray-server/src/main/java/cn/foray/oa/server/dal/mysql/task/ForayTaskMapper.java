@@ -4,7 +4,6 @@ import cn.foray.oa.server.controller.admin.core.vo.ForayTaskPageReqVO;
 import cn.foray.oa.server.dal.dataobject.task.ForayTaskDO;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
-import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -30,15 +29,35 @@ import java.util.Map;
 public interface ForayTaskMapper extends BaseMapperX<ForayTaskDO> {
 
     default PageResult<ForayTaskDO> selectPage(ForayTaskPageReqVO reqVO) {
-        return selectPage(reqVO, new LambdaQueryWrapperX<ForayTaskDO>()
-                .likeIfPresent(ForayTaskDO::getName, reqVO.getName())
-                .eqIfPresent(ForayTaskDO::getProjectId, reqVO.getProjectId())
-                .eqIfPresent(ForayTaskDO::getOwnerDeptId, reqVO.getOwnerDeptId())
-                .inIfPresent(ForayTaskDO::getOwnerDeptId, reqVO.getOwnerDeptIds())
-                .eqIfPresent(ForayTaskDO::getPriority, reqVO.getPriority())
-                .eqIfPresent(ForayTaskDO::getExecStatus, reqVO.getExecStatus())
-                .eqIfPresent(ForayTaskDO::getAcceptResult, reqVO.getAcceptResult())
-                .orderByDesc(ForayTaskDO::getId));
+        com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<ForayTaskDO> wrapper =
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<>();
+        wrapper.like(reqVO.getName() != null && !reqVO.getName().isEmpty(),
+                        ForayTaskDO::getName, reqVO.getName())
+                .eq(reqVO.getProjectId() != null, ForayTaskDO::getProjectId, reqVO.getProjectId())
+                .eq(reqVO.getOwnerDeptId() != null, ForayTaskDO::getOwnerDeptId, reqVO.getOwnerDeptId())
+                .eq(reqVO.getPriority() != null && !reqVO.getPriority().isEmpty(),
+                        ForayTaskDO::getPriority, reqVO.getPriority())
+                .eq(reqVO.getExecStatus() != null, ForayTaskDO::getExecStatus, reqVO.getExecStatus())
+                .eq(reqVO.getAcceptResult() != null, ForayTaskDO::getAcceptResult, reqVO.getAcceptResult());
+        // 组员视角：主责组可见 ∪ 本组参与协作可见。
+        // 两个条件必须包在同一个 and(...) 里再与外层筛选并联，否则会退化成「组内可见 or 任意筛选命中」。
+        List<Long> ownerDeptIds = reqVO.getOwnerDeptIds();
+        if (ownerDeptIds != null) {
+            List<Long> collabTaskIds = reqVO.getCollabTaskIds();
+            wrapper.and(inner -> {
+                if (ownerDeptIds.isEmpty()) {
+                    // 空部门集合配 collabTaskIds == null 表示「什么都看不见」，不能退化成查全部
+                    inner.apply("1 = 0");
+                    return;
+                }
+                inner.in(ForayTaskDO::getOwnerDeptId, ownerDeptIds);
+                if (collabTaskIds != null && !collabTaskIds.isEmpty()) {
+                    inner.or().in(ForayTaskDO::getId, collabTaskIds);
+                }
+            });
+        }
+        wrapper.orderByDesc(ForayTaskDO::getId);
+        return selectPage(reqVO, wrapper);
     }
 
     /**

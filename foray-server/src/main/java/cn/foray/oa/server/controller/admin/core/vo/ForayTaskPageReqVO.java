@@ -36,4 +36,7 @@ public class ForayTaskPageReqVO extends PageParam {
     @Schema(description = "数据权限：可见的部门编号集合（服务层填充）", hidden = true)
     private List<Long> ownerDeptIds;
 
+    @Schema(description = "数据权限：本组参与协作的事项编号集合（服务层填充）", hidden = true)
+    private List<Long> collabTaskIds;
+
 }

@@ -20,6 +20,7 @@ import cn.foray.oa.server.dal.dataobject.task.ForayTaskCollabDO;
 import cn.foray.oa.server.dal.dataobject.task.ForayTaskDO;
 import cn.foray.oa.server.dal.dataobject.task.ForayTaskExtraProjectDO;
 import cn.foray.oa.server.dal.dataobject.task.ForayTaskOwnerDO;
+import cn.foray.oa.server.dal.mysql.project.ForayProjectCollabMapper;
 import cn.foray.oa.server.dal.mysql.project.ForayProjectMapper;
 import cn.foray.oa.server.dal.mysql.task.ForayTaskAcceptLogMapper;
 import cn.foray.oa.server.dal.mysql.task.ForayTaskCollabMapper;
@@ -55,6 +56,7 @@ import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_BLOCKER_NOTE
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_DONE_TIME_BEFORE_SUBMIT;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_DUE_DATE_REQUIRED;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_DUE_PRECISION_INVALID;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.PROJECT_NOT_EXISTS;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_NOT_EXISTS;
 
 /**
@@ -87,6 +89,8 @@ public class ForayTaskServiceImpl implements ForayTaskService {
     @Resource
     private ForayProjectMapper projectMapper;
     @Resource
+    private ForayProjectCollabMapper projectCollabMapper;
+    @Resource
     private DeptService deptService;
     @Resource
     private ForayDataScopeHelper dataScopeHelper;
@@ -95,6 +99,7 @@ public class ForayTaskServiceImpl implements ForayTaskService {
     @Transactional(rollbackFor = Exception.class)
     public Long createTask(ForayTaskSaveReqVO reqVO, Long userId) {
         dataScopeHelper.requireDeptWritable(userId, reqVO.getOwnerDeptId());
+        requireProjectsWritable(reqVO.getProjectIds(), userId);
         validateDue(reqVO);
         validateExecStatus(reqVO);
 
@@ -117,6 +122,7 @@ public class ForayTaskServiceImpl implements ForayTaskService {
         ForayTaskDO existing = validateTaskExists(reqVO.getId());
         dataScopeHelper.requireDeptWritable(userId, existing.getOwnerDeptId());
         dataScopeHelper.requireDeptWritable(userId, reqVO.getOwnerDeptId());
+        requireProjectsWritable(reqVO.getProjectIds(), userId);
         validateDue(reqVO);
         validateExecStatus(reqVO);
 
@@ -129,14 +135,23 @@ public class ForayTaskServiceImpl implements ForayTaskService {
         }
         // exec_status 改成「已完成」时，若此前没有 done_time 就补上；反之退回执行中要清掉，
         // 否则会出现「未完成却有完成时间」的口径矛盾（数据质量页会抓这条）。
+        // 这两处「清空」必须走显式 update wrapper：`updateById` 只更新非 null 字段，
+        // 把 done_time 置成 null 的那一次会被 MyBatis-Plus 直接跳过（实测：退回执行中后 done_time 仍在）。
+        boolean clearDoneTime = false;
         if (Integer.valueOf(ForayTaskStatusEnum.DONE.getValue()).equals(update.getExecStatus())
                 && existing.getDoneTime() == null) {
             update.setDoneTime(LocalDateTime.now());
         } else if (update.getExecStatus() != null
                 && !Integer.valueOf(ForayTaskStatusEnum.DONE.getValue()).equals(update.getExecStatus())) {
-            update.setDoneTime(null);
+            clearDoneTime = true;
         }
         taskMapper.updateById(update);
+        if (clearDoneTime) {
+            taskMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ForayTaskDO>()
+                    .eq(ForayTaskDO::getId, reqVO.getId())
+                    .set(ForayTaskDO::getDoneTime, null));
+        }
+        clearNullableFields(reqVO);
 
         if (reqVO.getProjectIds() != null) {
             replaceProjects(reqVO.getId(), normalizeIds(reqVO.getProjectIds()));
@@ -171,8 +186,16 @@ public class ForayTaskServiceImpl implements ForayTaskService {
         ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
         if (scope.isAllGroups()) {
             reqVO.setOwnerDeptIds(null);
+            reqVO.setCollabTaskIds(null);
         } else {
-            reqVO.setOwnerDeptIds(scope.getDeptFilter());
+            List<Long> visibleDepts = scope.getDeptFilter();
+            reqVO.setOwnerDeptIds(visibleDepts);
+            // 与项目页同一口径：本组参与协作的事项即使主责不是我的组也要能看到。
+            // 用「协作事项编号集合」补一次 OR 查询，避免把 SQL 写成 in(子查询) 难以走索引的形态。
+            List<ForayTaskCollabDO> collabs = taskCollabMapper.selectList(
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<ForayTaskCollabDO>()
+                            .in(ForayTaskCollabDO::getDeptId, visibleDepts));
+            reqVO.setCollabTaskIds(collabs.stream().map(ForayTaskCollabDO::getTaskId).distinct().toList());
         }
         PageResult<ForayTaskDO> page = taskMapper.selectPage(reqVO);
         return new PageResult<>(buildRespList(page.getList()), page.getTotal());
@@ -274,8 +297,9 @@ public class ForayTaskServiceImpl implements ForayTaskService {
         ForayTaskDueRespDTO dto = new ForayTaskDueRespDTO();
         dto.setTaskId(taskId);
         dto.setDueBoundary(boundary);
-        dto.setDueTime(boundary == null ? null
-                : LocalDateTime.ofEpochSecond(boundary / 1000, (int) (boundary % 1000) * 1_000_000, ForayDueRule.ZONE.getRules().getOffset(java.time.Instant.ofEpochMilli(boundary))));
+        // boundary 是毫秒时间戳；转成北京时间下的 LocalDateTime，前端才能与 due_date / due_time 同口径展示
+        dto.setDueTime(boundary == null ? null : LocalDateTime.ofInstant(
+                java.time.Instant.ofEpochMilli(boundary), ForayDueRule.ZONE));
         dto.setOpen(ForayTaskStatusEnum.isOpen(task.getFinalStatus()));
         dto.setOverdue(ForayDueRule.isOverdue(task.getFinalStatus(), boundary, now));
         dto.setDueSoon(ForayDueRule.isDueSoon(task.getFinalStatus(), boundary, now));
@@ -350,10 +374,70 @@ public class ForayTaskServiceImpl implements ForayTaskService {
             task.setDueTime(null);
         } else {
             task.setDueTime(reqVO.getDueTime());
+            // 精确时刻精度下用户可能只给日期：此时 due_time 是 null，必须显式清空，
+            // 否则 `updateById` 会保留上一轮的 deadline 时刻，把精度改回纯日期后仍按旧时刻判逾期。
             task.setDueDate(reqVO.getDueDate());
         }
         task.setDescription(reqVO.getDescription());
         task.setBlockerNote(reqVO.getBlockerNote());
+    }
+
+    /**
+     * 写事项时的项目归属校验：事项会进项目的完成率分母，
+     * 组员不能把事项挂到自己看不见的项目上（否则能间接刷别组的进度）。
+     */
+    private void requireProjectsWritable(List<Long> projectIds, Long userId) {
+        if (projectIds == null || projectIds.isEmpty()) {
+            return;
+        }
+        ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
+        if (scope.isAllGroups()) {
+            return;
+        }
+        for (Long projectId : projectIds) {
+            if (projectId == null) {
+                continue;
+            }
+            ForayProjectDO project = projectMapper.selectById(projectId);
+            if (project == null) {
+                throw new ServiceException(PROJECT_NOT_EXISTS);
+            }
+            if (scope.getDeptIds().contains(project.getOwnerDeptId())) {
+                continue;
+            }
+            boolean collab = projectCollabMapper.selectListByProjectId(projectId).stream()
+                    .anyMatch(item -> scope.getDeptIds().contains(item.getDeptId()));
+            if (!collab) {
+                throw new ServiceException(NO_DATA_PERMISSION);
+            }
+        }
+    }
+
+    /**
+     * 可清空的字段单独走显式 update：{@code updateById} 跳过 null 值，
+     * 「清空受阻原因 / 清空截止时刻」这类操作必须用 update wrapper 才生效。
+     */
+    private void clearNullableFields(ForayTaskSaveReqVO reqVO) {
+        com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ForayTaskDO> wrapper =
+                new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ForayTaskDO>()
+                        .eq(ForayTaskDO::getId, reqVO.getId());
+        boolean dirty = false;
+        if (reqVO.getBlockerNote() == null) {
+            // 只在「不再受阻」时清空：受阻必须写原因，否则退回未受阻却还留着旧原因
+            if (reqVO.getExecStatus() == null
+                    || !Integer.valueOf(ForayTaskStatusEnum.BLOCKED.getValue()).equals(reqVO.getExecStatus())) {
+                wrapper.set(ForayTaskDO::getBlockerNote, null);
+                dirty = true;
+            }
+        }
+        if (ForayTimePrecisionEnum.of(reqVO.getDuePrecision()) == ForayTimePrecisionEnum.EXACT_TIME
+                && reqVO.getDueTime() == null) {
+            wrapper.set(ForayTaskDO::getDueTime, null);
+            dirty = true;
+        }
+        if (dirty) {
+            taskMapper.update(null, wrapper);
+        }
     }
 
     /**

@@ -213,6 +213,7 @@ curl -s -X POST http://127.0.0.1:48080/admin-api/system/auth/login \
 | `tests/test_core_api.py` | 跨模块 API 纯 Java 无 Spring/Feign、实现只在 server、端点方法/路径/权限码三处一致、验收 VO 字段名、错误码登记不重复、枚举是唯一口径来源 |
 | `tests/test_group_scope.py` | 5 组与 5 档角色、菜单与 `nav.ts` 逐条一致、组长不能跨组写、seed 幂等 |
 | `foray-module-core` 的 `ForayDueRuleTest` / `ForayProjectProgressCalculatorTest` | 两精度边界、恰好 72h、零分母、整数 half-up |
+| `tests/test_data_scope_guards.py` | 协作可见（项目页与事项页同口径）、无组用户返回空页、可清空字段走显式 update、日程增改按组校验、事项挂项目校验、seed 需要权限码、里程碑读按项目过滤、日程状态不落库 |
 
 ```bash
 python3 -m pytest tests -q
@@ -241,6 +242,11 @@ python3 -m pytest tests -q
 | 按组过滤 · admin | `GET /foray/project/page`（admin） | 项目 4 / 事项 3 / 里程碑 1 / 日程 2（全部） |
 | 按组过滤 · 机械组 | 同上（mec001，组长） | 项目 4（全部 owner_dept_id=155）/ 事项 3；跨组建项目被拒 `1100009001` |
 | 按组过滤 · 算法组 | 同上（alg001，队员） | 四类列表均 0；读他组项目 `1100009001`；建项目 403（权限层） |
+| 协作可见 · 事项页 | mec001 建事项时把算法组设为协作组 | 机械组事项页能查到该事项（`ownerDeptIds` ∪ `collabTaskIds`），算法组看不到 |
+| 跨组挂项目被拒 | mec001 `POST /foray/task/create` 挂算法组项目（owner_dept_id=158） | `1100009001` 无权访问该组的数据；挂本组项目放行 |
+| 跨组建日程被拒 | mec001 `POST /foray/schedule/create` `groupDeptIds=[158]` | `1100009001`；改他组日程同样 `1100009001`；删他组日程 403（权限层） |
+| 清空字段生效 | `PUT /foray/task/update` 把 `exec_status` 从 3 改回 1、`due_precision` 改 2 且不给 `dueTime` | `doneTime=null`、`dueTime=null` 均被真正清空（`updateById` 跳 null，必须走 update wrapper） |
+| seed 需要权限 | mec001 调 `POST /foray/group/seed` | 该接口写 `system_*` 表，已挂 `foray:project:create` 权限码；无权限账号 403 |
 | 回归测试 | `python3 -m pytest tests -q` | 见 §6 |
 
 > 授权后立刻请求仍可能 403：yudao 的权限缓存是 1 分钟 TTL，改完授权至少等 60s 再验。
@@ -260,6 +266,14 @@ python3 -m pytest tests -q
 6. **`ForayProjectProgressCalculator.TaskRow#belongsTo` 必须先判空**：`Set.of(...).contains(null)` 会抛 NPE。
 7. **`ForayTenantContextFilter` 已被 `ForayTokenAuthenticationFilter` 取代**；
    foray 前缀走「高权限上下文」，避免租户校验把业务请求挡在 403。
+8. **`updateById` 会跳过 null 字段**。想把 `done_time` / `blocker_note` / `due_time` 清成 null，
+   必须 `update(null, new LambdaUpdateWrapper<DO>().eq(...).set(...))`；
+   直接 `setXxx(null)` + `updateById` 是静默失效，测试断言和肉眼都看不出来。
+9. **组过滤条件必须整体包进 `and(...)`**。用 `LambdaQueryWrapperX` 的 `*IfPresent` 逐个拼，
+   会和前端筛选条件并联成 `A or B or C`，等于把别组数据一起捞出来；
+   空部门集合还要显式 `inner.apply("1 = 0")`，否则退化成查全部。
+10. **`@PreAuthorize` 与 Service 层过滤是两层，都要有**。日程的改 / 删、事项挂项目、
+    日程挂组这些动作，权限码只能管「有没有这个动作」，管不了「这条数据是不是你的」。
 
 ---
 

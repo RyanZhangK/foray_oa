@@ -68,6 +68,7 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
     @Transactional(rollbackFor = Exception.class)
     public Long createSchedule(ForayScheduleSaveReqVO reqVO, Long userId) {
         dataScopeHelper.requireWritable(userId);
+        requireGroupsWritable(reqVO.getGroupDeptIds(), userId);
         validateTime(reqVO);
 
         ForayScheduleDO schedule = new ForayScheduleDO();
@@ -86,6 +87,9 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
     public void updateSchedule(ForayScheduleSaveReqVO reqVO, Long userId) {
         validateScheduleExists(reqVO.getId());
         dataScopeHelper.requireWritable(userId);
+        // 与项目 / 事项一致：组员只能改本组相关的日程，也不能把日程挪到自己不属于的组
+        requireScheduleWritable(reqVO.getId(), userId);
+        requireGroupsWritable(reqVO.getGroupDeptIds(), userId);
         validateTime(reqVO);
 
         ForayScheduleDO update = new ForayScheduleDO();
@@ -124,7 +128,13 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
     public PageResult<ForayScheduleRespVO> getSchedulePage(ForaySchedulePageReqVO reqVO, Long userId) {
         ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
         if (!scope.isAllGroups()) {
-            reqVO.setVisibleDeptIds(scope.getDeptFilter());
+            List<Long> visibleDepts = scope.getDeptFilter();
+            if (visibleDepts == null || visibleDepts.isEmpty()) {
+                // 一个组都不属于时必须显式返回空页：先按筛选条件把全量查出来再在内存过滤，
+                // 会让 total 直接暴露「一共有多少条我看不见的日程」。
+                return PageResult.empty();
+            }
+            reqVO.setVisibleDeptIds(visibleDepts);
         }
         PageResult<ForayScheduleDO> page = scheduleMapper.selectPage(reqVO);
         List<ForayScheduleDO> visible = filterByScope(scope, page.getList());
@@ -139,6 +149,39 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
     }
 
     // ==================== 内部方法 ====================
+
+    /**
+     * 写单条日程前的组权限校验：全量可见角色放行，其余人必须与其中至少一个相关组重合。
+     */
+    private void requireScheduleWritable(Long scheduleId, Long userId) {
+        ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
+        if (scope.isAllGroups()) {
+            return;
+        }
+        if (!canSee(scope, scheduleId)) {
+            throw new ServiceException(NO_DATA_PERMISSION);
+        }
+    }
+
+    /**
+     * 写日程的组归属校验：组员不能把日程挂在自己不属于的组上。
+     *
+     * <p>团队日程天然会跨组（全体会议），所以这里只要求「至少命中一个自己的组」，
+     * 而不是要求全部命中。
+     */
+    private void requireGroupsWritable(List<Long> groupDeptIds, Long userId) {
+        if (groupDeptIds == null || groupDeptIds.isEmpty()) {
+            return;
+        }
+        ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
+        if (scope.isAllGroups()) {
+            return;
+        }
+        boolean hit = groupDeptIds.stream().anyMatch(scope.getDeptIds()::contains);
+        if (!hit) {
+            throw new ServiceException(NO_DATA_PERMISSION);
+        }
+    }
 
     private void applyFields(ForayScheduleDO schedule, ForayScheduleSaveReqVO reqVO) {
         schedule.setName(reqVO.getName());

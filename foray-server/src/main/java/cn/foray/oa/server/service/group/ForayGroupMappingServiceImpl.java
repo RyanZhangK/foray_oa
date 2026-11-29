@@ -343,12 +343,10 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         if (menuId == null) {
             return;
         }
-        existing.add(MenuDO.builder()
-                .id(menuId)
-                .name(spec.name())
-                .type(spec.type())
-                .parentId(parentId)
-                .build());
+        existing.add(new MenuDO().setId(menuId)
+                .setName(spec.name())
+                .setType(spec.type())
+                .setParentId(parentId));
     }
 
     /**
