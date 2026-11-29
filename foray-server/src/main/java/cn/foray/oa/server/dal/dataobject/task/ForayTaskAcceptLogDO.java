@@ -12,8 +12,9 @@ import java.time.LocalDateTime;
 /**
  * Foray 事项验收日志 DO（表 {@code foray_task_accept_log}）。
  *
- * <p>阶段 2 不接 Flowable，验收结论直接写 {@code foray_task.accept_result}，
- * 本表留痕。等到接 BPM 时仍是同一张表，历史数据不用改口径。
+ * <p>验收结论由 Flowable 流程（{@code foray_task_accept}）结束后回写
+ * {@code foray_task.accept_result}，本表留痕并记录流程实例编号，
+ * 这样「这条验收是谁批的、走的哪次流程」都能对上，而不是只剩一个结论值。
  */
 @TableName("foray_task_accept_log")
 @Data
@@ -41,5 +42,12 @@ public class ForayTaskAcceptLogDO extends BaseDO {
     private Long operatorId;
 
     private LocalDateTime operateTime;
+
+    /**
+     * Flowable 流程实例编号。
+     *
+     * <p>可空：早期直接写列的验收记录没有流程实例。
+     */
+    private String processInstanceId;
 
 }

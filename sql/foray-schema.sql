@@ -177,8 +177,8 @@ CREATE TABLE IF NOT EXISTS foray_task_extra_project (
 
 -- -------------------------------------------------------------------------------------
 -- 8. 事项验收日志 foray_task_accept_log
---    阶段 2 不接 Flowable，验收结论直接写 foray_task.accept_result；
---    本表留痕，等到阶段 2 之后接 BPM 时仍是同一张表，历史数据不用改口径。
+--    验收结论由 Flowable 流程（foray_task_accept）结束后回写 foray_task，
+--    本表留痕并记录 process_instance_id，便于「点开日志看流程」与死信排查。
 -- -------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS foray_task_accept_log (
     id            BIGINT      NOT NULL AUTO_INCREMENT COMMENT '编号',
@@ -187,6 +187,7 @@ CREATE TABLE IF NOT EXISTS foray_task_accept_log (
     comment       VARCHAR(500) NULL DEFAULT NULL COMMENT '验收意见',
     operator_id   BIGINT      NOT NULL COMMENT '操作人用户编号',
     operate_time  DATETIME(3) NOT NULL COMMENT '操作时间',
+    process_instance_id VARCHAR(64) NULL DEFAULT NULL COMMENT 'Flowable 流程实例编号',
     creator       VARCHAR(64) NULL DEFAULT '' COMMENT '创建者',
     create_time   DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updater       VARCHAR(64) NULL DEFAULT '' COMMENT '更新者',
@@ -194,6 +195,7 @@ CREATE TABLE IF NOT EXISTS foray_task_accept_log (
     deleted       BIT(1)      NOT NULL DEFAULT b'0' COMMENT '是否删除',
     PRIMARY KEY (id),
     KEY idx_foray_task_accept_log_task (task_id),
+    KEY idx_foray_task_accept_log_process (process_instance_id),
     KEY idx_foray_task_accept_log_operator (operator_id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = 'Foray 事项验收日志';
 

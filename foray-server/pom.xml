@@ -37,7 +37,8 @@
         <!-- yudao 复用模块：按 plan.md 3.3，只引 system / infra 两个的 -server 包；
              它们的 -api 包会由 -server 传递引入，业务模块之间据此协作。
              首次构建前需按 docs/stage1-skeleton.md 把这些模块装进本地仓库。
-             暂不引入 bpm：Flowable 依赖较重，等阶段 2 做验收流时再加，避免骨架期构建变慢。
+             阶段 2 起引入 bpm-server（Flowable 8.0.0）：事项验收与采购批复都要走流程实例，
+             审批结论由流程结束后回写业务列（见 framework/bpm）。
 
              单体形态的必要排除（plan.md 3.1 硬约束：不引注册中心 / 配置中心）：
              yudao-module-system-server / infra-server 的 pom 里直接声明了
@@ -63,6 +64,29 @@
         <dependency>
             <groupId>cn.iocoder.cloud</groupId>
             <artifactId>yudao-module-infra-server</artifactId>
+            <version>${yudao.version}</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>com.alibaba.cloud</groupId>
+                    <artifactId>spring-cloud-starter-alibaba-nacos-discovery</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.alibaba.cloud</groupId>
+                    <artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <!-- BPM：阶段 2 的验收流（foray_task_accept）与采购批复流（foray_procure_approve）。
+             同样排除 nacos discovery/config —— 单体里没有注册中心，
+             流量靠 spring.cloud.openfeign.client.config 自指回本机端口。
+             注意：本地仓库里的 yudao-module-bpm-server 必须用
+             -Dspring-boot.repackage.skip=true 重装过，否则业务类在 BOOT-INF/classes 下、
+             classpath 扫描不到（阶段 1 在 system/infra 上踩过同一个坑）。
+        -->
+        <dependency>
+            <groupId>cn.iocoder.cloud</groupId>
+            <artifactId>yudao-module-bpm-server</artifactId>
             <version>${yudao.version}</version>
             <exclusions>
                 <exclusion>

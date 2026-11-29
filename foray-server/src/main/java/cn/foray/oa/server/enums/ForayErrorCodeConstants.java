@@ -13,6 +13,7 @@ import cn.iocoder.yudao.framework.common.exception.ErrorCode;
  *   <li>1_100_002_000 ~ 1_100_002_999：事项</li>
  *   <li>1_100_003_000 ~ 1_100_003_999：里程碑</li>
  *   <li>1_100_004_000 ~ 1_100_004_999：日程</li>
+ *   <li>1_100_005_000 ~ 1_100_005_999：物资采购</li>
  *   <li>1_100_009_0xx：通用（数据权限、参数）</li>
  * </ul>
  *
@@ -46,5 +47,17 @@ public interface ForayErrorCodeConstants {
     // ========== 日程 1_100_004_0xx ==========
     ErrorCode SCHEDULE_NOT_EXISTS = new ErrorCode(1_100_004_001, "日程不存在");
     ErrorCode SCHEDULE_TIME_INVALID = new ErrorCode(1_100_004_002, "日程结束时间不能早于开始时间");
+
+    // ========== 物资采购 1_100_005_0xx ==========
+    ErrorCode PROCUREMENT_NOT_EXISTS = new ErrorCode(1_100_005_001, "采购单不存在");
+    ErrorCode PROCUREMENT_CODE_DUPLICATE = new ErrorCode(1_100_005_002, "采购编号已存在");
+    ErrorCode PROCUREMENT_CATEGORY_INVALID = new ErrorCode(1_100_005_003, "一级分类不在可选项里");
+    ErrorCode PROCUREMENT_SEASON_INVALID = new ErrorCode(1_100_005_004, "赛季不在可选项里");
+    ErrorCode PROCUREMENT_LEADER_APPROVAL_FORBIDDEN =
+            new ErrorCode(1_100_005_005, "组长批复列只有组长可改");
+    ErrorCode PROCUREMENT_AMOUNT_INVALID = new ErrorCode(1_100_005_006, "单价或数量非法");
+    ErrorCode PROCUREMENT_FILE_KIND_INVALID = new ErrorCode(1_100_005_007, "附件类型只能是 1 图片补充 / 2 发票文件");
+    ErrorCode PROCUREMENT_GROUP_REQUIRED = new ErrorCode(1_100_005_008, "采购单至少归属一个组");
+    ErrorCode PROCUREMENT_ALREADY_APPROVED = new ErrorCode(1_100_005_009, "该采购单已提前批复过");
 
 }

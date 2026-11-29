@@ -16,6 +16,9 @@ import cn.foray.oa.server.controller.admin.core.vo.ForayTaskRespVO;
 import cn.foray.oa.server.controller.admin.core.vo.ForayTaskSaveReqVO;
 import cn.foray.oa.server.dal.dataobject.project.ForayProjectDO;
 import cn.foray.oa.server.dal.dataobject.task.ForayTaskAcceptLogDO;
+import cn.foray.oa.server.framework.bpm.ForayProcessKeys;
+import cn.iocoder.yudao.module.bpm.api.task.BpmProcessInstanceApi;
+import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceCreateReqDTO;
 import cn.foray.oa.server.dal.dataobject.task.ForayTaskCollabDO;
 import cn.foray.oa.server.dal.dataobject.task.ForayTaskDO;
 import cn.foray.oa.server.dal.dataobject.task.ForayTaskExtraProjectDO;
@@ -44,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -92,6 +96,9 @@ public class ForayTaskServiceImpl implements ForayTaskService {
     private ForayProjectCollabMapper projectCollabMapper;
     @Resource
     private DeptService deptService;
+    @Resource
+    private BpmProcessInstanceApi processInstanceApi;
+
     @Resource
     private ForayDataScopeHelper dataScopeHelper;
 
@@ -215,35 +222,23 @@ public class ForayTaskServiceImpl implements ForayTaskService {
             throw new ServiceException(TASK_ALREADY_ACCEPTED);
         }
 
-        LocalDateTime now = LocalDateTime.now();
-        ForayTaskDO update = new ForayTaskDO();
-        update.setId(id);
-        update.setAcceptResult(result);
-        if (acceptResult.isPassed()) {
-            // 通过：执行状态置「已完成」，补齐提交与完成时间，保证「有完成必有过提交」的顺序
-            update.setExecStatus(ForayTaskStatusEnum.DONE.getValue());
-            if (task.getSubmitTime() == null) {
-                update.setSubmitTime(now);
-            }
-            update.setDoneTime(now);
-        } else if (acceptResult.isCancelled()) {
-            update.setExecStatus(ForayTaskStatusEnum.CANCELLED.getValue());
+        // 走 Flowable：发起一条验收流程，流程变量里带本次的结论与意见。
+        // 业务列（accept_result / exec_status / done_time）不在这里改 ——
+        // 统一由 ForayBpmProcessStatusListener 在流程结束时回写，
+        // 否则「流程还在跑、数据库已显示完成」就出现两套口径。
+        Map<String, Object> variables = new LinkedHashMap<>();
+        variables.put(ForayProcessKeys.VAR_APPROVED, acceptResult.isPassed());
+        if (reqVO.getComment() != null) {
+            variables.put(ForayProcessKeys.VAR_COMMENT, reqVO.getComment());
         }
-        // 退回（2）：只清验收结论，执行状态保持原样，成员继续改
-        taskMapper.updateById(update);
-
-        if (update.getDoneTime() != null && update.getSubmitTime() != null
-                && update.getDoneTime().isBefore(update.getSubmitTime())) {
-            throw new ServiceException(TASK_DONE_TIME_BEFORE_SUBMIT);
-        }
-
-        ForayTaskAcceptLogDO log = new ForayTaskAcceptLogDO();
-        log.setTaskId(id);
-        log.setResult(result);
-        log.setComment(reqVO.getComment());
-        log.setOperatorId(userId);
-        log.setOperateTime(now);
-        taskAcceptLogMapper.insert(log);
+        BpmProcessInstanceCreateReqDTO createReqDTO = new BpmProcessInstanceCreateReqDTO();
+        createReqDTO.setProcessDefinitionKey(ForayProcessKeys.TASK_ACCEPT);
+        // businessKey 用事项编号：监听器靠它找回要回写的那一行
+        createReqDTO.setBusinessKey(String.valueOf(id));
+        createReqDTO.setVariables(variables);
+        // Feign 是自调用（spring.cloud.openfeign.client.config.*.url 指回本进程），
+        // 这里用 CommonResult 接返回值，失败时把错误码原样抛出，不要把 200 当成功。
+        processInstanceApi.createProcessInstance(userId, createReqDTO).checkError();
     }
 
     @Override

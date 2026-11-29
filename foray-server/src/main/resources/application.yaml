@@ -149,6 +149,12 @@ yudao:
       - foray_schedule
       - foray_schedule_group
       - foray_schedule_participant
+      # 阶段 2 采购（sql/foray-procurement-schema.sql）：同样不带 tenant_id
+      - foray_procurement
+      - foray_procurement_group
+      - foray_procurement_file
+      - foray_procurement_approve_log
+      - foray_proc_code_seq
   # 本地开发放行 mock 登录：官方 local 档同款，方便不接飞书时调接口。
   # 注意 SecurityProperties.mockSecret 带 @NotEmpty（即使 mock 关闭也会校验），
   # 所以这里必须有非空值；生产环境请注入真实密钥，不要沿用这个默认占位。
@@ -294,6 +300,21 @@ wx:
     config-storage:
       type: Memory
       http-client-type: HttpComponents
+
+--- #################### Flowable 流程引擎 ####################
+# 阶段 2 起，事项验收与采购批复都走流程实例（见 framework/bpm 与 resources/bpmn）。
+# 这四项照官方 yudao-server 的口径配：
+#   - database-schema-update: true  启动自动建 ACT_* 表，新库无需手工导 bpm 的 DDL；
+#   - db-history-used: true         流程历史要留，验收留痕要能追溯到谁批的；
+#   - check-process-definitions: false  不让 Flowable 自己扫 resources/bpmn ——
+#     我们的两条流程由 ForayProcessDeployer 幂等部署进模型表，走的是 yudao 的部署链路
+#     （会写 bpm_process_definition_info 等扩展表）；两条链路同时生效会部署出重复定义。
+#   - history-level: audit          与官方一致，够查但不至于把变量全量落历史表。
+flowable:
+  database-schema-update: ${FORAY_FLOWABLE_SCHEMA_UPDATE:true}
+  db-history-used: ${FORAY_FLOWABLE_DB_HISTORY_USED:true}
+  check-process-definitions: false
+  history-level: ${FORAY_FLOWABLE_HISTORY_LEVEL:audit}
 
 logging:
   level:

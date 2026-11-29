@@ -89,8 +89,9 @@ def test_schema_file_exists_and_declares_all_core_tables():
     text = _sql()
     for table in CORE_TABLES:
         assert f"CREATE TABLE IF NOT EXISTS {table} (" in text, f"缺少建表语句：{table}"
-    # 阶段 2 只做事项 / 项目 / 日程，考勤与采购的表留到后续阶段
-    for later in ["foray_attendance_week", "foray_procurement", "foray_member_stat"]:
+    # 阶段 2 的采购表由 sql/foray-procurement-schema.sql 单独承载，本脚本不再出现；
+    # 考勤与成员统计仍属于后续阶段，这里仍要拦住
+    for later in ["foray_attendance_week", "foray_member_stat"]:
         assert f"CREATE TABLE IF NOT EXISTS {later} " not in text, (
             f"{later} 属于阶段 3/4，本轮不应建表"
         )

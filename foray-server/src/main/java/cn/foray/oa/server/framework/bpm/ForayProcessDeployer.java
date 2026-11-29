@@ -1,0 +1,258 @@
+package cn.foray.oa.server.framework.bpm;
+
+import cn.iocoder.yudao.module.bpm.controller.admin.definition.vo.model.BpmModelSaveReqVO;
+import cn.iocoder.yudao.module.bpm.enums.definition.BpmModelFormTypeEnum;
+import cn.iocoder.yudao.module.bpm.enums.definition.BpmModelTypeEnum;
+import cn.iocoder.yudao.module.bpm.service.definition.BpmModelService;
+import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
+import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import org.flowable.engine.RepositoryService;
+import org.flowable.engine.repository.Model;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 启动时把 {@code resources/bpmn} 下的两条流程幂等部署进 Flowable。
+ *
+ * <p>为什么必须自动部署而不是让管理员在流程设计器里点一遍：
+ * <ol>
+ *   <li>新建库时 {@code bpm_*} 表是空的（官方 SQL 没有 bpm 的 seed 数据），
+ *       没人点一下的话，「提交验收」直接报「流程定义不存在」，而这条错误只有真跑才会暴露；</li>
+ *   <li>测试环境与生产环境要能靠同一份代码复现同一条流程；</li>
+ *   <li>流程定义要跟着版本走 —— BPMN 改了一次就得重新部署一次。</li>
+ * </ol>
+ *
+ * <p>幂等的判据是「模型已存在且已有 deploymentId」：
+ * 已部署过就整体跳过，不做「有变更就升级版本」。原因很实际 ——
+ * 每个新版本都会把旧版本挂起，正在跑的老实例会被锁死；
+ * 要升级流程请显式删模型再重启，让操作者意识到这是个有副作用的动作。
+ */
+@Slf4j
+@Component
+public class ForayProcessDeployer implements ApplicationRunner {
+
+    /**
+     * 流程标识 → (资源路径, 流程名称)。顺序即部署顺序，便于日志对照。
+     */
+    private static final Map<String, DeploySpec> SPECS = new LinkedHashMap<>();
+
+    static {
+        SPECS.put(ForayProcessKeys.TASK_ACCEPT,
+                new DeploySpec("bpmn/foray_task_accept.bpmn20.xml", "Foray 事项验收",
+                        "/tasks", "/tasks"));
+        SPECS.put(ForayProcessKeys.PROCUREMENT_APPROVE,
+                new DeploySpec("bpmn/foray_procure_approve.bpmn20.xml", "Foray 采购批复",
+                        "/procurement", "/procurement"));
+    }
+
+    @Resource
+    private BpmModelService modelService;
+
+    @Resource
+    private RepositoryService repositoryService;
+
+    @Resource
+    private JdbcTemplate jdbcTemplate;
+
+    @Override
+    public void run(ApplicationArguments args) {
+        // 启动期没有登录上下文，TenantContextHolder 是空的，Flowable 会把流程定义写成
+        // ProcessEngineConfiguration.NO_TENANT_ID；可运行期的 BpmProcessInstanceService 是按
+        // 当前租户查定义的，结果就是「已部署成功但发起时报流程定义不存在」。
+        // 这里显式以 FORAY_TENANT_ID 的身份部署，与 ForayTenantContextFilter 对齐。
+        TenantContextHolder.setTenantId(FORAY_TENANT_ID);
+        try {
+            doDeploy();
+        } finally {
+            TenantContextHolder.clear();
+        }
+    }
+
+    /**
+     * 逐条幂等部署。
+     */
+    private void doDeploy() {
+        for (Map.Entry<String, DeploySpec> entry : SPECS.entrySet()) {
+            String key = entry.getKey();
+            DeploySpec spec = entry.getValue();
+            try {
+                deployIfAbsent(key, spec);
+            } catch (Exception ex) {
+                // 部署失败不能拦住整个单体启动：事项与采购的普通 CRUD 仍然可用，
+                // 只是验收/批复端点会明确报「流程定义不存在」。把原因写进日志，别静默吞。
+                log.error("[run][流程({}) 部署失败，验收/批复端点将不可用：{}]", key, ex.getMessage(), ex);
+            }
+        }
+    }
+
+    private void deployIfAbsent(String key, DeploySpec spec) throws IOException {
+        Model existing = findModel(key);
+        if (existing != null && existing.getDeploymentId() != null) {
+            log.info("[deployIfAbsent][流程({}) 已部署，跳过（deploymentId={}）]", key, existing.getDeploymentId());
+            return;
+        }
+        String bpmnXml = resolveRoleParams(readResource(spec.resource()));
+        BpmModelSaveReqVO reqVO = buildModelReqVO(key, spec, bpmnXml);
+        String modelId;
+        if (existing == null) {
+            modelId = modelService.createModel(reqVO);
+        } else {
+            // 模型在但没部署成功过（上次启动失败）：先把 meta 补齐再部署。
+            // 只调 updateModelBpmnXml 是不够的 —— 它只写 XML 编辑器源，META_INFO_ 里的
+            // formType/visible/managerUserIds/formCustom*Path 仍是上次失败时的空值，
+            // deployModel 的 validateFormConfig 会继续报「流程表单未配置」。
+            modelId = existing.getId();
+            reqVO.setId(modelId);
+            modelService.updateModel(DEPLOY_OPERATOR_USER_ID, reqVO);
+        }
+        // deployModel 的 userId 只用于「模型管理员」校验；这里传 1 号（超管），
+        // 因为启动期没有登录上下文。不要传 null —— validateModelManager 会当成无权限。
+        modelService.deployModel(DEPLOY_OPERATOR_USER_ID, modelId);
+        log.info("[deployIfAbsent][流程({}) 部署完成（modelId={}）]", key, modelId);
+    }
+
+    /**
+     * 把 BPMN 里的角色占位符换成真实角色编号。
+     *
+     * <p>为什么必须有这一步：yudao 的 {@code BpmTaskCandidateRoleStrategy} 要求
+     * {@code candidateParam} 是**角色编号**（{@code StrUtils.splitToLongSet}），
+     * 直接写角色 code 会在部署时报 {@code Unparseable number: "foray_leader"}。
+     * 而角色编号是 {@code ForayGroupMappingServiceImpl#seed} 运行时生成的，
+     * 不能钉死在资源文件里，所以 BPMN 用占位符 {@code ${forayRoleId:foray_leader}}，
+     * 部署时按 code 查库替换。
+     *
+     * <p>角色还没 seed 出来时（新库首次启动），保持占位符不动并打日志 ——
+     * 部署会因此失败，但这是**可恢复**的：跑一次
+     * {@code POST /admin-api/foray/group/seed} 再重启即可。
+     * 不在这里自动 seed：seed 会建部门岗位角色，属于管理员显式动作。
+     *
+     * @param bpmnXml 原始流程 XML
+     * @return 替换后的流程 XML
+     */
+    private String resolveRoleParams(String bpmnXml) {
+        String resolved = bpmnXml;
+        for (String roleCode : ROLE_CODE_PLACEHOLDERS) {
+            String placeholder = "${forayRoleId:" + roleCode + "}";
+            if (!resolved.contains(placeholder)) {
+                continue;
+            }
+            Long roleId = findRoleIdByCode(roleCode);
+            if (roleId == null) {
+                log.warn("[resolveRoleParams][角色({}) 尚未创建，流程里的候选参数保持占位符；"
+                        + "先调 POST /admin-api/foray/group/seed 再重启即可]", roleCode);
+                continue;
+            }
+            resolved = resolved.replace(placeholder, String.valueOf(roleId));
+        }
+        return resolved;
+    }
+
+    /**
+     * 按角色编码查编号。
+     *
+     * <p>直接走 JdbcTemplate：yudao 的 roleService 带租户与缓存条件，
+     * 启动期没有登录上下文时不可靠（阶段 2 修部门解析时踩过同一个坑）。
+     *
+     * @param roleCode 角色编码
+     * @return 角色编号；不存在返回 {@code null}
+     */
+    private Long findRoleIdByCode(String roleCode) {
+        // 必须带 tenant_id：同一个角色编码在不同租户下各有自己的行（实测开租户后
+        // system_role 里 foray_leader 同时存在 tenant_id=0 与 tenant_id=1 两条）。
+        // 不带条件会取到 id 更小的旧租户那条，而部署发生在本工程自己的租户下，
+        // 审批环节按候选角色反查用户时就是对不上 → 报「角色不存在」。
+        List<Long> ids = jdbcTemplate.queryForList(
+                "SELECT id FROM system_role WHERE code = ? AND tenant_id = ? AND deleted = 0",
+                Long.class, roleCode, FORAY_TENANT_ID);
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    /**
+     * BPMN 里会用到角色编号的占位符编码。
+     */
+    private static final List<String> ROLE_CODE_PLACEHOLDERS = List.of("foray_leader");
+
+    /**
+     * 构造流程模型的保存参数。
+     *
+     * <p>以下四项是 {@code BpmModelMetaInfoVO} 的 {@code @NotNull}/{@code @NotEmpty} 硬校验，
+     * 漏一个 createModel 就抛「流程类型不能为空」这类错，部署随之静默失败。逐一说明取值理由：
+     * <ul>
+     *   <li>{@code type=10}：BPMN 设计器 —— 流程是手写 {@code .bpmn20.xml}，不是 SIMPLE(20) 简化设计器；</li>
+     *   <li>{@code formType=20}：业务表单 —— 事项/采购的业务数据存在各自的 foray_* 表里，
+     *       不走 yudao 的 BpmFormDO（formType=NORMAL 才需要 formId）；</li>
+     *   <li>{@code visible=true}：模型对管理员可见，便于在设计器里核对流程；</li>
+     *   <li>{@code managerUserIds=[1]}：启动期没有登录上下文，固定挂 yudao 内置超管作模型管理员，
+     *       deployModel 用同一批人做「模型管理员」校验，两边必须一致。</li>
+     * </ul>
+     * <p>另外 CUSTOM(业务表单) 还要求给出「发起/查看」两个前端路由，否则 deployModel 报
+     * 「流程表单未配置」—— 校验就在 {@code BpmModelServiceImpl#validateFormConfig} 里。
+     *
+     * @param key      流程标识
+     * @param spec     部署信息
+     * @param bpmnXml  流程定义 XML
+     * @return 保存参数
+     */
+    private BpmModelSaveReqVO buildModelReqVO(String key, DeploySpec spec, String bpmnXml) {
+        BpmModelSaveReqVO reqVO = new BpmModelSaveReqVO();
+        reqVO.setKey(key);
+        reqVO.setName(spec.name());
+        reqVO.setDescription("由 ForayProcessDeployer 在启动时从 classpath 部署：" + spec.resource());
+        reqVO.setBpmnXml(bpmnXml);
+        reqVO.setType(BpmModelTypeEnum.BPMN.getType());
+        reqVO.setFormType(BpmModelFormTypeEnum.CUSTOM.getType());
+        reqVO.setFormCustomCreatePath(spec.createPath());
+        reqVO.setFormCustomViewPath(spec.viewPath());
+        reqVO.setVisible(true);
+        reqVO.setManagerUserIds(List.of(DEPLOY_OPERATOR_USER_ID));
+        return reqVO;
+    }
+
+    /**
+     * 启动期部署的操作人编号：yudao 内置超管。
+     */
+    private static final Long DEPLOY_OPERATOR_USER_ID = 1L;
+
+    /**
+     * 流程定义归属的租户编号，与 {@code ForayTenantContextFilter} 保持一致。
+     */
+    private static final Long FORAY_TENANT_ID = 1L;
+
+    private Model findModel(String key) {
+        Model model = repositoryService.createModelQuery().modelKey(key).singleResult();
+        return model;
+    }
+
+    private String readResource(String location) throws IOException {
+        ClassPathResource resource = new ClassPathResource(location);
+        if (!resource.exists()) {
+            throw new IOException("流程文件不存在：" + location);
+        }
+        try (InputStream in = resource.getInputStream()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * 一条流程的部署信息。
+     *
+     * @param resource   classpath 路径
+     * @param name       流程名称（在流程设计器里显示）
+     * @param createPath 业务表单的发起路由（CUSTOM 表单必填，否则部署校验不过）
+     * @param viewPath   业务表单的查看路由（CUSTOM 表单必填，否则部署校验不过）
+     */
+    private record DeploySpec(String resource, String name, String createPath, String viewPath) {
+    }
+
+}

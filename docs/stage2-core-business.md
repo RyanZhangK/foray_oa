@@ -303,3 +303,16 @@ python3 -m pytest tests -q
 | 2.x「多项目关联」 | `foray_task_extra_project` 存全集 + `UNION` 查询 |
 | 3.3「foray-module-core 承载事项/项目/日程」 | 纯规则与跨模块 API 落在 `foray-module-core`，持久层与接口落在 `foray-server` |
 | 阶段 2 出口「权限与规则有单测」 | `test_core_business.py` / `test_group_filter.py` / `test_core_api.py` + 两个 JUnit |
+---
+
+## 11. 收口：物资采购与 Flowable 流程
+
+本文件覆盖的事项 / 项目 / 日程 / 里程碑只是阶段 2 的前半段。后半段——**物资采购**
+与**把验收 / 批复改成走 Flowable 流程实例**——单独记在
+`docs/stage2-procurement-and-bpm.md`，包括采购 5 张表、编号与金额规则、两条 BPMN
+的部署方式、监听器回写口径，以及 `ACT_HI_COMMENT` 的列陷阱。
+
+分工上要注意一处**已经变了**的行为：本文件 §5 描述的 `POST /foray/task/accept`
+现在**只负责发起流程实例**，`accept_result` / `exec_status` / `done_time` 与
+`foray_task_accept_log` 由流程结束事件回写（`ForayBpmProcessStatusListener`）。
+直接写业务列的旧路径已经删除——保留两条路径会让"流程还挂着、业务已通过"成为可能。

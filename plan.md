@@ -150,7 +150,7 @@ yudao 前端（`yudao-ui-admin-vue3`）是 Vue3 + Element Plus + Vite，与旧�
 | --- | --- | --- |
 | 0 定形态 | 已完成 | `docs/stage0-field-mapping.md`、`docs/stage0-id-mapping.md` |
 | 1 底座 | 已完成 | 设计系统 `docs/design-system.md`；骨架与数据层接线 `docs/stage1-skeleton.md`、`docs/stage1-data.md`；飞书 SSO / 组角色 / 白标 `docs/stage1-auth-and-theme.md` |
-| 2 核心业务 | 进行中 | 事项 / 项目 / 日程 / 里程碑已落地，见 `docs/stage2-core-business.md`；物资采购与 Flowable 验收流未开始 |
+| 2 核心业务 | 已完成 | 事项 / 项目 / 日程 / 里程碑见 `docs/stage2-core-business.md`；物资采购与 Flowable 验收/批复流见 `docs/stage2-procurement-and-bpm.md` |
 | 3 考勤 | 未开始 | — |
 | 4 汇总与迁移 | 未开始 | — |
 | 5 上线 | 未开始 | — |

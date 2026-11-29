@@ -95,8 +95,9 @@ def test_foray_server_aggregates_modules_and_reuses_yudao():
     # 复用 yudao 的 system / infra
     assert "yudao-module-system-server" in deps
     assert "yudao-module-infra-server" in deps
-    # 阶段 1 不引 bpm（Flowable 留到阶段 2 的验收流）
-    assert "yudao-module-bpm-server" not in deps
+    # 阶段 2 起引 bpm：事项验收（foray_task_accept）与采购批复（foray_procure_approve）
+    # 都要走流程实例，审批结论由流程结束后回写业务列
+    assert "yudao-module-bpm-server" in deps
 
 
 def test_foray_server_excludes_nacos_registry_and_config():

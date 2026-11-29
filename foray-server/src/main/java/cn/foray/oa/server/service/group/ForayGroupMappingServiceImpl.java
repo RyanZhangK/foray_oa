@@ -102,6 +102,22 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
     private static final ForayMenuSpec FORAY_MENU_ROOT =
             new ForayMenuSpec("Foray 业务", "", 1, "foray", 90);
 
+    /**
+     * yudao 原生 BPM 待办/审批权限码。
+     *
+     * <p>为什么必须补：阶段 2 的验收与采购批复改成走 Flowable 之后，组长处理待办要调
+     * {@code /admin-api/bpm/task/todo-page} 与 {@code /admin-api/bpm/task/approve}，
+     * 这两个端点的 {@code @PreAuthorize} 要的是 <b>yudao 自己的</b> {@code bpm:task:query} /
+     * {@code bpm:task:update}，不是 foray 的 {@code foray:task:accept}。只给 foray 权限码时，
+     * 流程实例起来了、待办也分配给了组长，但组长一点进去就是 403「没有该操作权限」。
+     *
+     * <p>这两个码在官方 {@code sql/mysql/ruoyi-vue-pro.sql} 里已经作为按钮菜单存在
+     * （实测 id=179 「流程任务的查询」、id=180 「流程任务的更新」，挂在 id=166「待办任务」下），
+     * 所以这里<b>不新建菜单</b>，只按 permission 查出来挂到角色上——权限码语义与来源都以官方为准。
+     */
+    private static final List<String> BPM_TASK_PERMISSIONS =
+            List.of("bpm:task:query", "bpm:task:update");
+
     /** 二级目录 + 三级按钮：功能名 → 动作列表。 */
     private static final Map<String, String[]> FORAY_MENU_ACTIONS = new LinkedHashMap<>();
 
@@ -110,6 +126,9 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         FORAY_MENU_ACTIONS.put("事项管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除", "accept:验收"});
         FORAY_MENU_ACTIONS.put("里程碑管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除"});
         FORAY_MENU_ACTIONS.put("日程管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除"});
+        // 采购的 approve 是 stage 2 唯一的「业务审批」动作，权限面必须单独一个码，
+        // 不能靠 update 兜着——否则维护员能顺手把组长批复也改掉（leader_approval 是唯一受限列）
+        FORAY_MENU_ACTIONS.put("物资采购", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除", "approve:批复"});
     }
 
     /** 功能名 → （yudao 菜单 path 用的英文段）。 */
@@ -120,6 +139,7 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         FORAY_MENU_KEYS.put("事项管理", "task");
         FORAY_MENU_KEYS.put("里程碑管理", "milestone");
         FORAY_MENU_KEYS.put("日程管理", "schedule");
+        FORAY_MENU_KEYS.put("物资采购", "procurement");
     }
 
     @Override
@@ -279,7 +299,9 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             menuIds.add(rootMenuId);
             for (Map.Entry<String, Long> feature : featureMenus.entrySet()) {
                 String featureKey = feature.getKey();
-                // GUEST 只给日程（与侧栏 GUEST_MENUS 同口径）
+                // GUEST 只给日程（与侧栏 GUEST_MENUS 同口径）。
+                // 采购不在 GUEST_MENUS 里（访客看不到金额），这里也必须一致，否则会出现
+                // 「菜单里没这一项、接口却放行」的错位
                 if (roleEnum == ForayRoleEnum.GUEST && !"schedule".equals(featureKey)) {
                     continue;
                 }
@@ -294,6 +316,12 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             if (roleId == null) {
                 continue;
             }
+            // 4. 再补 yudao 原生的 BPM 待办/审批权限码：只有能点「待办」的角色才需要。
+            //    判断口径跟 canApproveProcurement 一致 —— MEMBER/GUEST 进不了审批环节，
+            //    给了也只是让侧栏多一个点进去就 403 的空壳。
+            if (roleEnum.canApproveProcurement() || roleEnum == ForayRoleEnum.ADMIN) {
+                menuIds.addAll(findMenuIdsByPermissions(existing));
+            }
             final Long roleIdFinal = roleId;
             final Set<Long> menuIdsFinal = menuIds;
             withTenantIgnore(() -> {
@@ -305,6 +333,26 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         return grantedPermissions;
     }
 
+    /**
+     * 按权限码找出官方 BPM 按钮菜单的编号。
+     *
+     * <p>前提是 {@code existing} 里含官方菜单（{@code withTenantIgnore(menuService::getMenuList)}
+     * 会带上全部启停状态与租户忽略）。找不到就跳过而不是抛错：本地库若还没导入官方 SQL 的
+     * 菜单数据，seed 不应因此整体失败——先让 foray 自己的菜单建起来，BPM 待办留待补齐菜单后再 seed。
+     */
+    private static Set<Long> findMenuIdsByPermissions(List<MenuDO> existing) {
+        Set<Long> menuIds = new HashSet<>();
+        for (MenuDO menu : existing) {
+            if (menu == null || menu.getPermission() == null) {
+                continue;
+            }
+            if (BPM_TASK_PERMISSIONS.contains(menu.getPermission())) {
+                menuIds.add(menu.getId());
+            }
+        }
+        return menuIds;
+    }
+
     private static boolean isActionAllowed(ForayRoleEnum roleEnum, String action) {
         if (roleEnum == ForayRoleEnum.ADMIN) {
             return true;
@@ -313,9 +361,13 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             return "query".equals(action);
         }
         if (roleEnum == ForayRoleEnum.MEMBER) {
-            return "query".equals(action);
+            // 队员能录采购申请（这是旧门户的实际工作流），但批复仍只有审批角色能点
+            return "query".equals(action) || "create".equals(action);
         }
-        // LEADER / MAINTAINER：读写但不含删除
+        // LEADER / MAINTAINER：读写但不含删除；MAINTAINER 不含批复（canApproveProcurement 的分界在 LEADER）
+        if ("approve".equals(action)) {
+            return roleEnum.canApproveProcurement();
+        }
         return !"delete".equals(action);
     }
 

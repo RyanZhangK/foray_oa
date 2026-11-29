@@ -26,12 +26,13 @@ CONTROLLER_DIR = SERVER / "controller/admin/core"
 SERVICE_DIR = SERVER / "service"
 APP_YAML = ROOT / "foray-server/src/main/resources/application.yaml"
 
-# 四个业务域与它们的动作全集（accept 只属于事项）
+# 五个业务域与它们的动作全集（accept 只属于事项，approve 只属于物资采购）
 FEATURES = {
     "project": ["query", "create", "update", "delete"],
     "task": ["query", "create", "update", "delete", "accept"],
     "milestone": ["query", "create", "update", "delete"],
     "schedule": ["query", "create", "update", "delete"],
+    "procurement": ["query", "create", "update", "delete", "approve"],
 }
 
 # foray_* 业务表一律不带 tenant_id，必须整体进 ignore-tables
@@ -167,9 +168,16 @@ def test_foray_tenant_filter_owns_tenant_context() -> None:
 
 
 def test_controllers_are_mounted_under_foray_prefix() -> None:
-    """四个业务域都挂在 /foray/** 下，由 yudao 的 admin 前缀规则补 /admin-api。"""
+    """五个业务域都挂在 /foray/** 下，由 yudao 的 admin 前缀规则补 /admin-api。
+
+    采购 Controller 放在 controller/admin/procurement 子包里，
+    因此按 admin 根目录递归找，而不是假设全在 core 子包。
+    """
+    admin_dir = ROOT / "foray-server/src/main/java/cn/foray/oa/server/controller/admin"
     for feature in FEATURES:
-        path = CONTROLLER_DIR / f"Foray{feature.capitalize()}Controller.java"
+        matches = list(admin_dir.rglob(f"Foray{feature.capitalize()}Controller.java"))
+        assert len(matches) == 1, f"Foray{feature.capitalize()}Controller.java 应恰好存在一个，实际 {len(matches)}"
+        path = matches[0]
         text = _text(path)
         assert f'@RequestMapping("/foray/{feature}")' in text, f"{path.name} 的路径前缀不对"
         assert "SecurityFrameworkUtils.getLoginUserId()" in text, f"{path.name} 必须把操作人传进 Service"

@@ -25,5 +25,19 @@
             <artifactId>yudao-common</artifactId>
             <version>${yudao.version}</version>
         </dependency>
+
+        <!-- Lombok：枚举与工具类用 @Getter / @AllArgsConstructor 减少样板，与 yudao 各模块一致 -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- 单元测试：编号拼装、金额计算、可写集合都是纯函数，不需要 Spring 上下文 -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>
