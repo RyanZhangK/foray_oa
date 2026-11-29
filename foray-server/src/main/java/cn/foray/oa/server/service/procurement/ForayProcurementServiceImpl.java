@@ -47,7 +47,7 @@ import static cn.foray.oa.server.enums.ForayErrorCodeConstants.PROCUREMENT_GROUP
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.PROCUREMENT_LEADER_APPROVAL_FORBIDDEN;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.PROCUREMENT_NOT_EXISTS;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.PROCUREMENT_SEASON_INVALID;
-import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_ACCEPT_RESULT_INVALID;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.PROCUREMENT_APPROVE_RESULT_INVALID;
 
 /**
  * Foray 采购单 Service 实现。
@@ -180,7 +180,7 @@ public class ForayProcurementServiceImpl implements ForayProcurementService {
         requireProcurementWritable(existing.getId(), scope);
         Integer result = reqVO.getResult();
         if (result == null || (result != 1 && result != 2)) {
-            throw new ServiceException(TASK_ACCEPT_RESULT_INVALID);
+            throw new ServiceException(PROCUREMENT_APPROVE_RESULT_INVALID);
         }
         if (result == 1 && Boolean.TRUE.equals(existing.getLeaderApproval())) {
             throw new ServiceException(PROCUREMENT_ALREADY_APPROVED);
@@ -196,7 +196,7 @@ public class ForayProcurementServiceImpl implements ForayProcurementService {
         }
         BpmProcessInstanceCreateReqDTO createReqDTO = new BpmProcessInstanceCreateReqDTO();
         createReqDTO.setProcessDefinitionKey(ForayProcessKeys.PROCUREMENT_APPROVE);
-        // businessKey 用采购单编号：监听器靠它找回要回写的那一行
+        // businessKey 用采购单主键：监听器靠它找回要回写的那一行（编号是 2026-DJ-0001 这种字符串，不用于定位）
         createReqDTO.setBusinessKey(String.valueOf(id));
         createReqDTO.setVariables(variables);
         processInstanceApi.createProcessInstance(userId, createReqDTO).checkError();

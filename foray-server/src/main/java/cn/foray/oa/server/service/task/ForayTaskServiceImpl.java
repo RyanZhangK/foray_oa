@@ -212,7 +212,10 @@ public class ForayTaskServiceImpl implements ForayTaskService {
     @Transactional(rollbackFor = Exception.class)
     public void acceptTask(Long id, ForayTaskAcceptReqVO reqVO, Long userId) {
         ForayTaskDO task = validateTaskExists(id);
-        dataScopeHelper.requireDeptWritable(userId, task.getOwnerDeptId());
+        // 验收是审批动作，不是写数据动作：按「可读范围 + 有审批权」判，
+        // 不能复用 requireDeptWritable —— 那会把组长能验收的范围压成「本组」，
+        // 见 ForayDataScopeHelper#requireDeptApproval 的说明。
+        dataScopeHelper.requireDeptApproval(userId, task.getOwnerDeptId());
         Integer result = reqVO.getResult();
         ForayAcceptResultEnum acceptResult = ForayAcceptResultEnum.of(result);
         if (acceptResult == null) {

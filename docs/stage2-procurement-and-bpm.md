@@ -191,6 +191,23 @@ SELECT MESSAGE_ FROM ACT_HI_COMMENT
 查出官方菜单（实测 id=179「流程任务的查询」、180「流程任务的更新」，挂在 id=166「待办任务」下），
 只追加给 `canApproveProcurement()` 与 ADMIN 的角色——队员/访客进不了审批环节，给了也是空壳。
 
+### 6.1 审批授权面：组长只验收本组（已拍板）
+
+审批动作与写动作的授权面是两个集合，代码里也分成两个方法：
+
+| 动作用途 | 方法 | 判据 |
+| --- | --- | --- |
+| 建/改/删事项、项目 | `ForayDataScopeHelper#requireDeptWritable` | 站长/维护员可写全组；组长与队员只能写本组 |
+| 验收事项 `POST /foray/task/accept` | `ForayDataScopeHelper#requireDeptApproval` | 有审批权（`canApproveProcurement()`）+ 能看见该组 |
+
+业务口径（2026-11-29 与需求方确认）：**组长只验收本组事项**，跨组协作靠组长之间线下协调，
+不通过放宽数据权限解决。实测 mec001（机械组）验收算法组事项被拒
+`{"code":1100009001,"msg":"无权访问该组的数据"}`，验收本组事项成功。
+
+分层职责：`requireDeptApproval` 管「这道门谁能进」，BPMN 的
+`candidateParam="${forayRoleId:foray_leader}"` 管「流程里由谁签」。
+两层任一缺失都会出现「能发起但没人能办」或「谁都能办」。
+
 ---
 
 ## 7. 实测回执
@@ -208,6 +225,11 @@ SELECT MESSAGE_ FROM ACT_HI_COMMENT
 | 事项回写 | `GET /foray/task/get?id=13` | `execStatus=3`（已完成）、`acceptResult=1`、`doneTime=1795948902326` |
 | 事项日志 | `foray_task_accept_log` 最新行 | `comment=审批通过，原因是：复算无误，同意`、`operator_id=285` |
 | 采购批复 | `POST /foray/procurement/approve?id=1` `{"result":1}` → 组长办结 | `leaderApproval=True`，`foray_procurement_approve_log` 落 `process_instance_id` |
+| 总价保真 | 建单 `10 × 36.00` → 批复通过后回读 | `totalPrice=360.0`（修复前为 `NULL`，见踩坑 12） |
+| 退回分支 | `PUT /bpm/task/approve` 办结一条验收（驳回走同一审批端点，结论按 `approved` 变量分流） | 事项 `acceptResult=2`、`execStatus=0`、`doneTime=null`；日志 `comment=审批不通过：原因是：…` |
+| 重复批复 | 已通过的采购单再调 `approve` | `{"code":1100005009,"msg":"该采购单已提前批复过"}` |
+| 跨组验收 | 组长（机械）验收算法组事项 | `{"code":1100009001}`，见 §6.1 已拍板口径 |
+| 队员越权批复 | 队员调 `/foray/procurement/approve` | `{"code":403,"msg":"没有该操作权限"}` |
 | 流程部署 | 连续启动两次 | 首次「部署完成」，第二次「已部署，跳过（deploymentId=...）」 |
 
 进程定义租户：`ACT_RE_PROCDEF.TENANT_ID_=1`（不是空串，否则运行期按租户查不到）。
@@ -240,6 +262,17 @@ SELECT MESSAGE_ FROM ACT_HI_COMMENT
    `{"code":1002013000,"msg":"手机号不存在"}`。本地联调账号必须补 `mobile`。
 10. **权限缓存**：`system_role_menu` 改了之后要清 Redis 的 `permission*` / `user_role*` / `oauth2_*`，
     否则旧授权最长存活一个缓存周期。
+11. **岗位上反查组别要用岗位编码，不是英文代号**：`system_post.code` 是 `foray-group-mec`，
+    而 `ForayGroupEnum.code` 是 `MECHANICAL`。拿英文代号去比永远对不上，更糟的是
+    `ofCode` 内部会抛「组代号不存在」，被 `getUserGroups` 外层的容错 catch 吞掉，
+    于是**整组集合变成空集**，数据权限退化成「看不到任何组数据」——
+    症状是「组长打不开任何事项」，排查时容易误判成角色或租户问题。改用
+    `matchesPostCode(post.getCode())` 后 mec001 → `['MECHANICAL']`、alg001 → `['ALGORITHM']`。
+12. **`updateStrategy = ALWAYS` 的列在部分更新里会被清成 NULL**：`total_price` 为了支持
+    「单价清空时总价真写成 null」标了 `ALWAYS`，代价是任何部分 `updateById` 都会带上它。
+    采购批复监听器只改 `leader_approval`，一开始没带回总价，结果**批复一通过对账金额就消失**
+    （真库实测 `360.00` → `NULL`）。修法是部分更新前先把读到的值显式 `setTotalPrice(...)` 回去；
+    凡是对 `ALWAYS` 列做部分更新，都要先问一句「这一列不写会变成什么」。
 
 ---
 
@@ -252,6 +285,7 @@ SELECT MESSAGE_ FROM ACT_HI_COMMENT
 | docker compose 起数据层 | 未实测（本机 docker socket 权限不足，改用用户态实例，见 `docs/stage1-data.md`） |
 | 前端正式路由 / 采购页面 | 未开始，仅 `web/src/portal/pages/MemberPage.vue` 一个示范页 |
 | 采购附件上传的完整链路 | 表与事务守卫已就位，HTTP 上传端点未接 |
+| 事项「退回后重新发起」的完整闭环 | 退回分支已实测，但退回后再次发起验收未跑通 |
 
 ---
 

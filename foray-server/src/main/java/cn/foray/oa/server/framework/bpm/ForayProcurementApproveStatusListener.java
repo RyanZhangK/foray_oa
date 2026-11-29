@@ -77,6 +77,10 @@ public class ForayProcurementApproveStatusListener extends BpmProcessInstanceSta
         ForayProcurementDO update = new ForayProcurementDO();
         update.setId(procurementId);
         update.setLeaderApproval(result == 1);
+        // total_price 标了 updateStrategy = ALWAYS（单价清空时总价必须能真的写成 null），
+        // 代价是任何一次部分 updateById 都会把它一起写成 null。监听器只该动 leader_approval，
+        // 所以必须显式把读到的那份总价带回去——漏了这一步，批复通过后对账金额凭空消失（实测踩过）。
+        update.setTotalPrice(procurement.getTotalPrice());
         procurementMapper.updateById(update);
 
         ForayProcurementApproveLogDO logRow = new ForayProcurementApproveLogDO();

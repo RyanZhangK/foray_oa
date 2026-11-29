@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_API = ROOT / "foray-module-core/src/main/java/cn/foray/oa/module/core/business/api"
+CORE_ROOT = ROOT / "foray-module-core/src/main/java/cn/foray/oa/module/core"
 CORE_DTO = ROOT / "foray-module-core/src/main/java/cn/foray/oa/module/core/business/dto"
 CORE_BUSINESS = ROOT / "foray-module-core/src/main/java/cn/foray/oa/module/core/business"
 SERVER = ROOT / "foray-server/src/main/java/cn/foray/oa/server"
@@ -153,3 +154,47 @@ def test_business_enums_are_the_single_source_of_truth() -> None:
         text = _text(path)
         assert "cn.foray.oa.module.core.business" in text, f"{path.name} 没引用 core 业务枚举"
         assert "import cn.foray.oa.module.core.business." in text, f"{path.name} 业务口径必须来自 core 枚举"
+
+def test_accept_uses_approval_scope_not_write_scope() -> None:
+    """验收是审批动作，必须按「可读范围 + 有审批权」判，不能复用写权限。
+
+    背景（实测）：`requireDeptWritable` 对组长只放行本组，而组长恰是验收流的候选角色；
+    一旦把验收绑成写权限，组长能验收的范围就退化成「自己能写的组」，
+    跨组协作的事项就永远验收不了。真正「谁能审批」由 BPMN 的 candidateParam 把关，
+    这里锁的是拒绝越权的第一道门不能被改成写权限。
+    """
+    scope = _text(SERVER / "service/support/ForayDataScopeHelper.java")
+    assert "public void requireDeptApproval(" in scope, "缺少审批用的部门校验方法"
+    approve_block = scope.split("public void requireDeptApproval(")[1].split("public ")[0]
+    assert "canApproveProcurement()" in approve_block, "审批校验必须以「有审批权」为前提"
+    assert "requireDeptWritable(" not in approve_block, "审批校验不得退化为写权限校验"
+
+    impl = _text(SERVER / "service/task/ForayTaskServiceImpl.java")
+    accept_block = impl.split("public void acceptTask(")[1].split("public ")[0]
+    assert "requireDeptApproval(userId, task.getOwnerDeptId())" in accept_block
+    # 只查真实调用，注释里提到方法名是解释性说明，不算违规
+    assert "dataScopeHelper.requireDeptWritable(" not in accept_block, \
+        "acceptTask 不得按写权限判（会压窄组长验收范围）"
+
+    # 其他写路径仍必须走写权限校验，不能被顺手放大
+    for domain in ("project", "task", "milestone"):
+        text = _text(SERVER / f"service/{domain}/Foray{domain.capitalize()}ServiceImpl.java")
+        assert "requireDeptWritable(" in text, f"{domain} 的写路径仍需部门写权限校验"
+
+
+def test_group_post_lookup_uses_post_code_not_english_code() -> None:
+    """岗位上反查组别必须按岗位编码（foray-group-mec）匹配，不能拿英文代号（MECHANICAL）比。
+
+    背景（实测 2026-11-29）：mec001 只挂了「机械」一个岗位，反查返回 null 后
+    「兼组」这一路静默失效；真正的危害在错误路径——ofCode 内部抛
+    `组代号不存在`，被 getUserGroups 外层的容错 catch 吞掉，
+    于是**整组集合变成空集**，数据权限退化成看不到任何组数据。
+    """
+    impl = _text(SERVER / "service/group/ForayGroupMappingServiceImpl.java")
+    block = impl.split("public ForayGroupEnum resolveGroupByPostId(")[1].split("public ")[0]
+    assert "matchesPostCode(post.getCode())" in block, "岗位反查必须按岗位编码匹配"
+    assert "ofCode(post.getCode())" not in block, "英文代号匹配已实测失效，不许回退"
+
+    enum_text = _text(CORE_ROOT / "group/ForayGroupEnum.java")
+    assert "public String getPostCode()" in enum_text
+    assert "POST_CODE_PREFIX + shortCode.toLowerCase()" in enum_text, "岗位编码口径必须唯一"

@@ -94,6 +94,31 @@ public class ForayDataScopeHelper {
     }
 
     /**
+     * 审批类动作的部门校验：只要求「能看见该组」，不要求「能写该组」。
+     *
+     * <p>为什么单独开一个方法：审批动作和写动作的授权面不是同一个集合。
+     * 写（建/改/删事项）要求「能写这个组」，由 {@link #requireDeptWritable} 判；
+     * 审批写的是 accept_result 这条受限列，判据是「有审批权 + 能看见这个组」，
+     * 两者混用会让某一方悄悄变宽或变窄。分开之后，业务口径与 plan.md 对齐：
+     * <b>组长只验收本组事项</b>（实测拍板 2026-11-29），跨组协作靠组长之间线下协调，
+     * 不是靠放宽数据权限。真正的「谁在流程里签」由 BPMN 的
+     * {@code candidateParam="${forayRoleId:foray_leader}"} 把关，两层各管一段。
+     */
+    public void requireDeptApproval(Long userId, Long deptId) {
+        ForayRoleEnum role = groupMappingService.resolveRole(userId);
+        if (role == null || !role.canApproveProcurement()) {
+            throw new ServiceException(NO_DATA_PERMISSION);
+        }
+        DataScope scope = resolve(userId);
+        if (scope.isAllGroups()) {
+            return;
+        }
+        if (deptId == null || !scope.getDeptIds().contains(deptId)) {
+            throw new ServiceException(NO_DATA_PERMISSION);
+        }
+    }
+
+    /**
      * 数据可见范围。
      */
     @Data

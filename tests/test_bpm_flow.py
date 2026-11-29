@@ -272,3 +272,23 @@ def test_accept_log_records_process_instance_id():
     assert "processInstanceId" in src
     ddl = (ROOT / "sql" / "foray-schema.sql").read_text(encoding="utf-8")
     assert "process_instance_id" in ddl, "foray_task_accept_log 要落 process_instance_id"
+
+def test_procurement_listener_preserves_total_price() -> None:
+    """采购批复监听器必须显式带回 total_price。
+
+    背景（实测 2026-11-29）：`ForayProcurementDO.totalPrice` 标了
+    `updateStrategy = ALWAYS`（单价清空时总价要能真的写成 null），
+    于是任何部分 `updateById` 都会把它写成 null。监听器只改 leader_approval，
+    若不显式 setTotalPrice，批复一通过对账金额就凭空消失 ——
+    真库实测 `total_price=360.00` → 批复通过后 `NULL`。
+    """
+    listener = _text(
+        ROOT / "foray-server/src/main/java/cn/foray/oa/server/framework/bpm/"
+               "ForayProcurementApproveStatusListener.java"
+    )
+    block = listener.split("protected void onEvent(")[1].split("private ")[0]
+    assert "update.setTotalPrice(procurement.getTotalPrice())" in block, (
+        "部分更新必须带回 total_price，否则 ALWAYS 策略会把它清成 null"
+    )
+    # 先读出来再回填：直接写 update.setTotalPrice(null) 之类的写法不算
+    assert "ForayProcurementDO procurement = procurementMapper.selectById(procurementId)" in block

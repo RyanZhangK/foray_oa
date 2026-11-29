@@ -453,9 +453,19 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         if (postId == null) {
             return null;
         }
-        // system_post 继承 BaseDO（无 tenant_id），本来就是全局字典
+        // system_post 继承 BaseDO（无 tenant_id），本来就是全局字典。
+        // 注意：按「岗位编码」foray-group-mec 匹配（matchesPostCode），不能拿英文代号 MECHANICAL
+        // 去比 —— 实测两者对不上，反查恒为 null，再把唯一岗位算成「无组」。
         PostDO post = postMapper.selectById(postId);
-        return post == null ? null : ForayGroupEnum.ofCode(post.getCode());
+        if (post == null) {
+            return null;
+        }
+        for (ForayGroupEnum group : ForayGroupEnum.list()) {
+            if (group.matchesPostCode(post.getCode())) {
+                return group;
+            }
+        }
+        return null;
     }
 
     /**
@@ -472,10 +482,12 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         try {
             DeptDO dept = withTenantIgnore(() -> deptMapper.selectOne(
                     DeptDO::getName, group.getDeptName()));
+
             return dept == null ? null : dept.getId();
         } catch (RuntimeException ex) {
             // 只读查询失败不该让整个请求崩掉：数据权限会退化成「看不到任何组数据」，
             // 比抛 500 更安全（宁可少看，不可越权）。
+            log.warn("[resolveDeptId][组({}) 的部门解析失败]", group.getName(), ex);
             return null;
         }
     }

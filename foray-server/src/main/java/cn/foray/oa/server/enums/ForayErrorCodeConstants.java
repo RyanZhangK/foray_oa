@@ -59,5 +59,7 @@ public interface ForayErrorCodeConstants {
     ErrorCode PROCUREMENT_FILE_KIND_INVALID = new ErrorCode(1_100_005_007, "附件类型只能是 1 图片补充 / 2 发票文件");
     ErrorCode PROCUREMENT_GROUP_REQUIRED = new ErrorCode(1_100_005_008, "采购单至少归属一个组");
     ErrorCode PROCUREMENT_ALREADY_APPROVED = new ErrorCode(1_100_005_009, "该采购单已提前批复过");
+    ErrorCode PROCUREMENT_APPROVE_RESULT_INVALID =
+            new ErrorCode(1_100_005_010, "批复结论只能是 1通过 / 2退回 / 3取消");
 
 }
