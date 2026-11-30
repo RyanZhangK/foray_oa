@@ -192,7 +192,7 @@ public class ForayProcurementServiceImpl implements ForayProcurementService {
         Map<String, Object> variables = new LinkedHashMap<>();
         // 只用于渲染流程实例标题，让批复待办显示「采购批复：42 步进电机」
         variables.put(ForayProcessKeys.VAR_PROCUREMENT_NAME, existing.getName());
-        variables.put(ForayProcessKeys.VAR_APPROVED, result == 1);
+        // 同上：forayPassed 由 ForayBpmTaskActionListener 在待办办结时写入
         if (reqVO.getComment() != null) {
             variables.put(ForayProcessKeys.VAR_COMMENT, reqVO.getComment());
         }

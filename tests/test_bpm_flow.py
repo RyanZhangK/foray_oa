@@ -19,6 +19,16 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def strip_comments(source: str) -> str:
+    """去掉 Java 注释再断言。
+
+    说明性注释里常写着「不要这么做」，裸查关键字会把注释当成实现，误报一大堆。
+    """
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    return re.sub(r"//[^\n]*", "", source)
+
 SERVER = ROOT / "foray-server"
 MAIN = SERVER / "src" / "main"
 JAVA = MAIN / "java" / "cn" / "foray" / "oa" / "server"
@@ -321,3 +331,54 @@ def test_process_titles_carry_business_name() -> None:
         assert var in deployer, (
             f"{var} 没有出现在部署器里：标题模板与流程变量会各写一份字符串，改名时必然漏改一边"
         )
+
+
+def test_gateway_reads_decision_recorded_at_task_completion() -> None:
+    """网关分歧变量必须由「办结那一刻」写，不能在发起时写死。
+
+    yudao 里通过和退回是两个接口（approve / reject），都只改内部状态、
+    不改流程变量。发起时按 result 写死的变量会让网关永远走发起时那条分支：
+    组长点「退回」，事项照样被标成验收通过（实测踩到过）。
+    """
+    for bpmn in ("foray_task_accept", "foray_procure_approve"):
+        text = (ROOT / "foray-server" / "src" / "main" / "resources" / "bpmn" / f"{bpmn}.bpmn20.xml").read_text(encoding="utf-8")
+        assert "${forayPassed}" in text, f"{bpmn} 网关必须读 forayPassed"
+        assert "${!forayPassed}" in text, f"{bpmn} 网关必须有否定分支"
+        assert "${approved}" not in text, f"{bpmn} 不得再读发起时的 approved"
+
+    keys = (ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "framework" / "bpm" / "ForayProcessKeys.java").read_text(encoding="utf-8")
+    assert 'VAR_FORAY_PASSED = "forayPassed"' in keys
+    assert "VAR_APPROVED" not in keys, "旧的发起时变量必须删掉，留着就会有人再写"
+
+    for service in (
+        ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "service" / "task" / "ForayTaskServiceImpl.java",
+        ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "service" / "procurement" / "ForayProcurementServiceImpl.java",
+    ):
+        code = strip_comments(service.read_text(encoding="utf-8"))
+        assert "VAR_FORAY_PASSED" not in code, f"{service.name} 不得在发起时写网关变量"
+
+
+def test_task_completion_listener_records_the_real_decision() -> None:
+    """办结监听器是网关变量的唯一写入方，且必须读 yudao 的任务局部变量。"""
+    listener = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "framework" / "bpm" / "ForayBpmTaskActionListener.java"
+    assert listener.exists(), "缺少办结监听器，退回会被当成通过"
+    text = strip_comments(listener.read_text(encoding="utf-8"))
+
+    assert 'TASK_VARIABLE_STATUS = "TASK_STATUS"' in text, "必须读 yudao 写下的任务局部变量 TASK_STATUS"
+    assert "FlowableEngineEventType.TASK_COMPLETED" in text, "必须只在任务办结时取结论"
+    assert "setVariable(processInstanceId, ForayProcessKeys.VAR_FORAY_PASSED, passed)" in text
+    assert "BpmTaskStatusEnum.APPROVE.getStatus()" in text
+    assert "BpmTaskStatusEnum.REJECT.getStatus()" in text, "退回（reject）必须判成不通过"
+    assert "BpmTaskStatusEnum.RETURN.getStatus()" in text, "退回修改（return）必须判成不通过"
+    assert "isFailOnException()" in text and "return true;" in text, "读不到结论时必须回滚，不能静默当成通过"
+    assert "getEntity()" not in text, "FlowableEngineEvent 没有 getEntity()，写了就编译不过"
+    assert "getTaskStatus()" not in text, "ACT_HI_ACTINST 没有任务状态列，写了就编译不过"
+
+
+def test_accept_start_is_rejected_while_a_process_is_running() -> None:
+    """同一事项不能同时有两个验收流程，否则组长待办里堆两条同名任务。"""
+    service = strip_comments((ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "service" / "task" / "ForayTaskServiceImpl.java").read_text(encoding="utf-8"))
+    assert "hasRunningAcceptProcess(id)" in service
+    assert "foray_task" not in service.split("private boolean hasRunningAcceptProcess")[1].split("}")[0], "判据要问 Flowable，不要在业务表上加「流程中」列"
+    codes = (ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "enums" / "ForayErrorCodeConstants.java").read_text(encoding="utf-8")
+    assert "TASK_ACCEPT_IN_PROGRESS" in codes

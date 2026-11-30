@@ -26,11 +26,11 @@
         <exclusiveGateway id="gateway-result"/>
         <sequenceFlow id="flow-passed" sourceRef="gateway-result" targetRef="end-passed">
             <conditionExpression xsi:type="tFormalExpression"
-                                 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><![CDATA[${approved}]]></conditionExpression>
+                                 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><![CDATA[${forayPassed}]]></conditionExpression>
         </sequenceFlow>
         <sequenceFlow id="flow-returned" sourceRef="gateway-result" targetRef="end-returned">
             <conditionExpression xsi:type="tFormalExpression"
-                                 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><![CDATA[${!approved}]]></conditionExpression>
+                                 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><![CDATA[${!forayPassed}]]></conditionExpression>
         </sequenceFlow>
         <endEvent id="end-passed"/>
         <endEvent id="end-returned"/>

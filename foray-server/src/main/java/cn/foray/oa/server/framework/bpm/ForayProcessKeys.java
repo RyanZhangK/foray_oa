@@ -22,12 +22,20 @@ public final class ForayProcessKeys {
     public static final String PROCUREMENT_APPROVE = "foray_procure_approve";
 
     /**
-     * 审批人上送的流程变量：审批通过还是退回。
+     * 排他网关读的流程变量：本次审批是「通过」还是「退回」。
      *
-     * <p>用 {@code approved} 一个布尔变量同时驱动两条出线，
-     * 而不是两个变量，避免「两个都填了」时排他网关只能取先命中的那条。
+     * <p><b>这个变量只能在待办办结时写，不能在发起时写。</b>
+     * 早先发起时就按 {@code result} 把 {@code approved} 写死，结果网关永远只走
+     * 发起时那一条分支 —— 组长点「退回」也走通过出口（实测把事项直接标成验收通过）。
+     * 根因是 yudao 里「通过」和「退回」是两个不同的接口
+     * （{@code approveTask} / {@code rejectTask}），二者都不改 {@code approved}，
+     * 靠的是把内部状态 {@code BpmTaskStatusEnum} 写成 APPROVE / REJECT。
+     *
+     * <p>所以：本工程的 BPMN 网关读 {@code forayPassed}，
+     * 由 {@code ForayBpmTaskActionListener} 在任务办结时按真实点击写入 ——
+     * 它监听 Activiti 的 complete 事件，是「谁点了哪个按钮」的唯一可靠来源。
      */
-    public static final String VAR_APPROVED = "approved";
+    public static final String VAR_FORAY_PASSED = "forayPassed";
 
     /**
      * 审批意见的流程变量名（仅留档，不参与流转）。

@@ -300,3 +300,28 @@ SELECT MESSAGE_ FROM ACT_HI_COMMENT
 
 运行时注意：BPM 流程定义与 `foray_*` 表的租户口径必须一致——
 进程定义 `TENANT_ID_` 是本工程租户，业务表走 `ignore-tables`。
+## 11. 审批结论怎么落到网关（2026-11-30 补）
+
+yudao 的「通过」和「退回」是两个接口——`PUT /admin-api/bpm/task/approve` 与
+`PUT /admin-api/bpm/task/reject`。两者都只把任务状态写成 `BpmTaskStatusEnum`
+（APPROVE=2 / REJECT=5 / RETURN=6），**不改任何流程变量**。
+
+因此网关的 `${forayPassed}` 不能按「发起时提交的 result」写死。早先那样做的后果是：
+队员提交时勾「退回」，组长点「通过」，流程走的是退回出口；反过来也一样——
+顺序完全颠倒，而流程本身不报错，事项被静默标成验收通过、执行状态直接置完成。
+
+正确做法：`ForayBpmTaskActionListener` 监听引擎的 `TASK_COMPLETED` 事件，
+在待办办结的那一刻，从**任务局部变量 `TASK_STATUS`**（yudao 在
+`BpmTaskServiceImpl#updateTaskStatus` 里写入，见 `setVariableLocal(id, "TASK_STATUS", status)`）
+读出真实结论，再写 `forayPassed` 供网关分流。
+
+排查时容易走偏的三步，记在这里省时间：
+
+1. Flowable 8 里 `org.flowable.engine.delegate.TaskListener` 已经不存在，
+   `DelegateTask` 搬到了 `org.flowable.task.service.delegate`。
+2. `ACT_HI_ACTINST` **没有** `TASK_STATUS_` 列（对照 Flowable 文档会以为有），
+   `ACT_HI_TASKINST` 也没有状态列。
+3. `FlowableEngineEvent` 没有 `getEntity()`；要拿流程实例编号用 `getProcessInstanceId()`。
+
+结论读不到时监听器 `isFailOnException()` 返回 `true` 让事务回滚——
+流程停在网关、报错可见，比静默把退回记成通过要好查得多。

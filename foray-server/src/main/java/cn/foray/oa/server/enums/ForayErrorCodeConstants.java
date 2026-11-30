@@ -40,6 +40,14 @@ public interface ForayErrorCodeConstants {
     ErrorCode TASK_ALREADY_ACCEPTED = new ErrorCode(1_100_002_005, "该事项已验收通过，不能重复验收");
     ErrorCode TASK_ACCEPT_RESULT_INVALID = new ErrorCode(1_100_002_006, "验收结论只能是 1通过 / 2退回 / 3取消");
     ErrorCode TASK_BLOCKER_NOTE_REQUIRED = new ErrorCode(1_100_002_007, "置为「受阻」时必须填写阻塞说明");
+    /**
+     * 同一事项已有在跑的验收流程时再次发起。
+     *
+     * <p>没有这道闸的时候，队员连点两次就会给组长造出两条一模一样的待办，
+     * 组长批完第一条、第二条还在 —— 顺序不再有意义，且批完之后没有任何业务动作可做
+     * （实测踩到过：事项 32 的待办里积了两条同名记录）。
+     */
+    ErrorCode TASK_ACCEPT_IN_PROGRESS = new ErrorCode(1_100_002_008, "该事项已有验收流程在走，等组长处理完再发起");
 
     // ========== 里程碑 1_100_003_0xx ==========
     ErrorCode MILESTONE_NOT_EXISTS = new ErrorCode(1_100_003_001, "里程碑不存在");

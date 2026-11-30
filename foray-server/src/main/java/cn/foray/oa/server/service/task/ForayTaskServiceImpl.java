@@ -54,6 +54,7 @@ import java.util.Objects;
 import java.util.Set;
 
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.NO_DATA_PERMISSION;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_ACCEPT_IN_PROGRESS;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_ACCEPT_RESULT_INVALID;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_ALREADY_ACCEPTED;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_BLOCKER_NOTE_REQUIRED;
@@ -82,6 +83,12 @@ public class ForayTaskServiceImpl implements ForayTaskService {
 
     @Resource
     private ForayTaskMapper taskMapper;
+
+    /**
+     * 只用它查「有没有在跑的验收流程」。判据直接问引擎，不在业务表上加一列流程状态。
+     */
+    @Resource
+    private org.flowable.engine.RuntimeService runtimeService;
     @Resource
     private ForayTaskCollabMapper taskCollabMapper;
     @Resource
@@ -224,6 +231,13 @@ public class ForayTaskServiceImpl implements ForayTaskService {
         if (ForayAcceptResultEnum.PASSED.equals(ForayAcceptResultEnum.of(task.getAcceptResult()))) {
             throw new ServiceException(TASK_ALREADY_ACCEPTED);
         }
+        // 已有在跑的验收流程就不再发起：连点两次会给组长造出两条一模一样的待办，
+        // 批完第一条之后第二条没有任何业务动作可做（实测踩到过）。
+        // 判据直接问 Flowable，而不是在 foray_task 上加一列「流程中」——
+        // 多一列就多一个可能与流程状态不一致的事实来源。
+        if (hasRunningAcceptProcess(id)) {
+            throw new ServiceException(TASK_ACCEPT_IN_PROGRESS);
+        }
 
         // 走 Flowable：发起一条验收流程，流程变量里带本次的结论与意见。
         // 业务列（accept_result / exec_status / done_time）不在这里改 ——
@@ -232,7 +246,9 @@ public class ForayTaskServiceImpl implements ForayTaskService {
         Map<String, Object> variables = new LinkedHashMap<>();
         // 只用于渲染流程实例标题，让组长的待办显示「事项验收：底盘加固」而不是只有流程名
         variables.put(ForayProcessKeys.VAR_TASK_NAME, task.getName());
-        variables.put(ForayProcessKeys.VAR_APPROVED, acceptResult.isPassed());
+        // 不在这里写网关变量 forayPassed：发起时还不知道组长会点通过还是退回，
+        // 写死会让网关永远只走一条分支（实测把退回当成通过）。
+        // 真正的结论由 ForayBpmTaskActionListener 在待办办结时写入。
         if (reqVO.getComment() != null) {
             variables.put(ForayProcessKeys.VAR_COMMENT, reqVO.getComment());
         }
@@ -244,6 +260,19 @@ public class ForayTaskServiceImpl implements ForayTaskService {
         // Feign 是自调用（spring.cloud.openfeign.client.config.*.url 指回本进程），
         // 这里用 CommonResult 接返回值，失败时把错误码原样抛出，不要把 200 当成功。
         processInstanceApi.createProcessInstance(userId, createReqDTO).checkError();
+    }
+
+    /**
+     * 该事项是否已有运行中的验收流程。
+     *
+     * <p>businessKey 存的是事项编号（见本类 {@code acceptTask}），
+     * 所以按 businessKey + 流程定义 key 查运行中实例即可。
+     */
+    private boolean hasRunningAcceptProcess(Long taskId) {
+        return runtimeService.createProcessInstanceQuery()
+                .processInstanceBusinessKey(String.valueOf(taskId))
+                .processDefinitionKey(ForayProcessKeys.TASK_ACCEPT)
+                .count() > 0;
     }
 
     @Override
