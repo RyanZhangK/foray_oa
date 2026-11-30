@@ -8,34 +8,39 @@
 
 ## A. 正确性缺陷（真 bug）
 
-### A1. 工作台纯日期截止判定把「今天到期」当天 00:00 就标逾期，且与同文件 summary 口径自相矛盾
+> 处理状态：A1~A5 已全部修复并入库。
+> - A1、A3、A4、A5 → commit `7e702ad`；A2 → commit `5682812`。
+> - A2 的 E 建议（「要么移到 doFilter 前、要么删掉 finally 校正」）取前者：租户校正移到 `chain.doFilter` 之前，并新增回归测试 `tests/test_group_filter.py::test_tenant_correction_happens_before_dispatch`。
+> - E5 建议的「补一条 Java 单测覆盖精确→纯日期切换」暂未做（Python 契约测试已覆盖 clearNullableFields 文本口径，见 `tests/test_overview_api.py` 之外无专门覆盖；列为后续项）。
+
+### A1. ✅ 已修复 工作台纯日期截止判定把「今天到期」当天 00:00 就标逾期，且与同文件 summary 口径自相矛盾
 - 位置：`foray-server/src/main/java/cn/foray/oa/server/service/overview/ForayWorkbenchServiceImpl.java:172-186`（边界计算）、`:153`（逾期判定）、`:301-304`（summary 的 overdueClause）。
 - 问题：`resolveDue` 对纯日期事项取 `due_date.atStartOfDay(ZONE)`（**当天 00:00**，180/183 行），而 plan.md §2 与 `ForayDueRule.dueBoundary` 的规范都是「纯日期**次日 00:00 排他**」。于是 `items()` 里 `due.boundary() < now` 会让「今天到期」的事项从当天 00:00 起就被标 `overdue=true`。
   更糟的是**同一文件内部** `summary` 的 `overdueClause`（301-304）用 `due_date < today`（即次日排他等价），两者口径冲突：工作台列表说「今天到期 = 已逾期」，计数角标却说「还没逾期」。
 - 触发/复现：一个纯日期 `due_date = 今天`、`exec_status ∈ {0,1,2}` 的事项。工作台「我的待办」列表该项显示逾期，而顶部逾期计数不包含它。
 - 定性：真实 UI 一致性 bug。计划里 72h 临期/逾期全部基于「次日 00:00 边界」，这条边界是整个临期体系的地基。
 
-### A2. ForayTokenAuthenticationFilter 的租户校正发生在请求处理之后，对本次请求无效
+### A2. ✅ 已修复 ForayTokenAuthenticationFilter 的租户校正发生在请求处理之后，对本次请求无效
 - 位置：`foray-server/src/main/java/cn/foray/oa/server/service/group/ForayTokenAuthenticationFilter.java:47-59`。
 - 问题：`try { chain.doFilter(...) } finally { LoginUser u = getLoginUser(); setTenantId(u.getTenantId()); ... }`。`doFilter` 已把整个请求链路执行完（业务 SQL 早就用 `DEFAULT_TENANT_ID` 跑完），finally 里的 `setTenantId(loginUser.getTenantId())` 只影响「下一段无人读的代码」，紧接着 `clear()` + `setTenantId(previous)` 就把线程局部变量清掉了。
   类 javadoc（23-24 行）声称它是「将来多租户的唯一切换点、业务 SQL 才能命中该用户系统表数据」，但实现上这个切换点对**自己的请求**完全无效。
 - 触发/复现：单租户（全 1）下不可见；一旦接入第二个租户，foray 端点的业务 SQL 仍走租户 1，读不到跨租户用户的系统表数据。
 - 定性：潜在正确性缺陷（当前被单租户掩盖）。不是本任务范围可随手改的，建议列入 E。
 
-### A3. 采购审批授权口径与「维护员不可批」的规则矛盾
+### A3. ✅ 已修复 采购审批授权口径与「维护员不可批」的规则矛盾
 - 位置：`.../service/procurement/ForayProcurementOrgResolver.java:36-37,88-89` vs `.../enums/ForayRoleEnum.java:22`、`canApproveProcurement()`。
 - 问题：`ForayProcurementOrgResolver.APPROVER_ROLES` 显式含 `MAINTAINER`（`Set.of(ADMIN, LEADER, MAINTAINER)`），`approveProcurement`（`ForayProcurementServiceImpl.java:177`）用这个集合判定。而 `ForayRoleEnum` 明确注释**维护员「采购可录不可批」**，`canApproveProcurement()` 实现为 `atLeast(LEADER)` = `{ADMIN, LEADER}`。
   结果：一个**维护员**能调用 `foray:procurement:approve` 发起批复流程（`approveProcurement:177` 放行、列表 `canApprove` 字段 405/440 行返回 true），但与角色模型规则冲突。同时事项验收路径 `ForayDataScopeHelper.requireDeptApproval` 用的是 `canApproveProcurement()`（{ADMIN,LEADER}），说明「能否审批采购」在系统里存在**两套不一致的脸**。
 - 触发/复现：维护员账号 → `POST /foray/procurement/approve?id=...`，服务端不拦。
 - 定性：授权面不一致（安全相关）。改动会牵动 BPM 候选人与授权矩阵，按约束不直接改，列入 B/D 建议。
 
-### A4. 事项精度从「精确时刻」改回「纯日期」时不清理残留 due_time
+### A4. ✅ 已修复 事项精度从「精确时刻」改回「纯日期」时不清理残留 due_time
 - 位置：`.../service/task/ForayTaskServiceImpl.java:391-407`（applyBasicFields）、`:449-475`（clearNullableFields）。
 - 问题：`applyBasicFields` 的 `DATE_ONLY` 分支（401-403）调用 `task.setDueTime(null)`，但 `updateById` 跳过 null 字段，这条赋值不落库；`clearNullableFields`（462-464）只在 `EXACT_TIME && dueTime==null` 时用 update wrapper 清 `due_time`。组合起来：**用户把一件事项的 deadline 从「精确时刻」切回「纯日期」时，旧的 due_time 会残留在库里**，违背类 javadoc（~74 行）「纯日期只落 due_date」的不变式。
 - 触发/复现：创建事项（精确时刻，填 due_time）→ 编辑切为纯日期 → DB 里 `due_time` 仍有旧值。
 - 定性：中低危脏数据 + 契约违背。due 判定本身因 DATE_ONLY 忽略 due_time 而不受影响；真正危害是不变式被破坏、后续按 due_time 直查的路径会命中幽灵值。改动涉及 MyBatis-Plus null 语义回归，建议列入 E 并由单测覆盖。
 
-### A5. 日程删除缺少「本组可写」校验，队员/组长可删任意日程
+### A5. ✅ 已修复 日程删除缺少「本组可写」校验，队员/组长可删任意日程
 - 位置：`.../service/schedule/ForayScheduleServiceImpl.java:108-116`（deleteSchedule）。
 - 问题：`deleteSchedule` 只 `dataScopeHelper.requireWritable(userId)`（112 行，仅挡 GUEST），**没有** `requireScheduleWritable(id, userId)`；对比 `updateSchedule:88-92` 显式调用了 `requireScheduleWritable`（92 行）。于是 MEMBER（甚至任何非 GUEST）可以对**不属于自己组**的日程发起删除。
 - 触发/复现：队员账号 → `DELETE /foray/schedule/delete?id=<别的组的日程>`。
