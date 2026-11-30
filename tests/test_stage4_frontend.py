@@ -225,15 +225,26 @@ def test_process_target_endpoint_exists() -> None:
 
 
 def test_frontend_pages_read_process_instance_from_url() -> None:
-    """待办点进来带的是 processInstanceId，不是业务 id；页面必须先换一次业务编号。"""
+    """待办点进来带的是 processInstanceId，不是业务 id；页面必须先换一次业务编号。
+
+    两个业务页共用 useProcessDetail，所以这里钉的是公共 hook 的行为，
+    并确认两个页面都真的用了它——各写一份最容易在「定位失败怎么办」上分叉。
+    """
     api = read(API)
     assert "export async function fetchProcessTarget" in api
     assert "/process/target?processInstanceId=" in api
-    page = read(PAGES / "TaskPage.vue")
-    assert "fetchProcessTarget" in page
-    assert 'new URLSearchParams(window.location.search).get("processInstanceId")' in page
+
+    hook = read(WEB / "shared" / "api" / "useProcessDetail.ts")
+    assert 'new URLSearchParams(window.location.search).get("processInstanceId")' in hook
+    assert "fetchProcessTarget" in hook
     # 定位失败必须静默回落，不能把用户从「验收」流程里甩出去
-    assert "detailError" in page
+    assert "catch {" in hook
+    assert "target.bizType === bizType" in hook, "应按页面自己的业务类型过滤，避免跳错页"
+
+    for name, biz in (("TaskPage.vue", "task"), ("ProcurementPage.vue", "procurement")):
+        page = read(PAGES / name)
+        assert "useProcessDetail" in page, f"{name} 没接详情 hook"
+        assert f'useProcessDetail<{biz.upper() if biz == "task" else "ProcurementRow"}>' in page or biz in page
 
 
 def test_requested_id_is_cleared_after_close() -> None:
@@ -241,5 +252,13 @@ def test_requested_id_is_cleared_after_close() -> None:
     api = read(API)
     assert "export function clearRequestedId" in api
     assert "window.history.replaceState" in api.split("export function clearRequestedId")[1].split("\n}")[0]
-    page = read(PAGES / "TaskPage.vue")
-    assert "clearRequestedId()" in page
+    hook = read(WEB / "shared" / "api" / "useProcessDetail.ts")
+    assert "clearRequestedId()" in hook.split("function closeDetail")[1].split("\n  }")[0]
+
+
+def test_procurement_page_offers_detail_like_task_page() -> None:
+    """采购批复的待办同样要能点进那一条；只做事项页会让采购待办落在列表页。"""
+    page = read(PAGES / "ProcurementPage.vue")
+    assert "useProcessDetail<ProcurementRow>" in page
+    assert "/procurement/get?id=" in page
+    assert "procurementApprovalText(detail)" in page, "详情要复用批复文案，不另行编一套"

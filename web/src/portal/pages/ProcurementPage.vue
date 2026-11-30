@@ -26,8 +26,14 @@ import {
   type PageResult,
   type ProcurementRow,
 } from "../../shared/api/foray";
+import { useProcessDetail } from "../../shared/api/useProcessDetail";
 import DeleteButton from "../../shared/ui/DeleteButton.vue";
 import FormDialog from "../../shared/ui/FormDialog.vue";
+
+const { detail, detailError, closeDetail } = useProcessDetail<ProcurementRow>(
+  "procurement",
+  (id) => `/procurement/get?id=${encodeURIComponent(id)}`,
+);
 
 const pageNo = ref(1);
 const pageSize = ref(20);
@@ -224,6 +230,50 @@ function approvalClass(row: ProcurementRow): string {
             编号与总价由服务端生成并落库快照；批复走流程，组长在「待办」里通过或退回。
           </span>
         </div>
+      </template>
+    </div>
+  </section>
+
+  <section v-if="detail || detailError" class="card proc-detail">
+    <div class="module-head">
+      <span class="module-tag">采购详情</span>
+      <button class="btn sec" type="button" @click="closeDetail">关闭</button>
+    </div>
+    <div class="module-body">
+      <p v-if="detailError" class="note-err">{{ detailError }}</p>
+      <template v-else-if="detail">
+        <div class="kv">
+          <span class="t-micro">编号</span>
+          <span class="t-mono">{{ detail.code ?? "未取号" }}</span>
+        </div>
+        <div class="kv">
+          <span class="t-micro">名称</span>
+          <strong>{{ detail.name }}</strong>
+        </div>
+        <div class="kv">
+          <span class="t-micro">批复</span>
+          <span class="badge" :class="approvalClass(detail)">{{ procurementApprovalText(detail) }}</span>
+        </div>
+        <div class="kv">
+          <span class="t-micro">分类</span>
+          <span>{{ detail.category1 ?? "—" }} / {{ detail.category2 ?? "—" }}</span>
+        </div>
+        <div class="kv">
+          <span class="t-micro">金额</span>
+          <span class="t-num">
+            {{ formatAmount(detail.unitPrice) }} × {{ detail.quantity ?? "—" }} =
+            <b>{{ formatAmount(detail.totalPrice) }}</b> 元
+          </span>
+        </div>
+        <div class="kv">
+          <span class="t-micro">组别</span>
+          <span>{{ detail.groupNames.join("、") || "未指定组" }}</span>
+        </div>
+        <div class="kv">
+          <span class="t-micro">赛季 / 采购人</span>
+          <span>{{ detail.season ?? "—" }} · {{ detail.purchaserName ?? "未指定采购人" }}</span>
+        </div>
+        <p v-if="detail.purpose" class="t-sm">用途：{{ detail.purpose }}</p>
       </template>
     </div>
   </section>
