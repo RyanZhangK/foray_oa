@@ -60,7 +60,7 @@ const currentItem = computed<NavItem | undefined>(() =>
 );
 const currentNo = computed(() => navNo(current.value));
 
-/** 已落地的页面；没有列在这里的导航项走占位页。 */
+/** 已落地的页面：导航里的每一项都在这里登记（测试会核对两边是否一一对应）。 */
 const PAGES: Record<string, unknown> = {
   "/attendance": AttendancePage,
   "/overview": OverviewPage,
@@ -73,14 +73,11 @@ const PAGES: Record<string, unknown> = {
 };
 
 /**
- * 占位页的说明：讲清「这一页此刻没有数据源」，不是「还没设计」。
- *
- * 刻意不写页面名——菜单文案单一来源在 portal/nav.ts，这里重复一次就等于埋了一处
- * 「改名要改两地」的债（tests/test_web_scaffold.py 会盯这个）。
- */
-/**
  * 导航里每一项目前都有真实页面（见上方 PAGES）。这里刻意不留「占位页」机制：
- * 留一个空表意味着以后可以悄悄把某项接回占位而不被测试发现。
+ * 留一张空表，以后就能悄悄把某项接回占位而不被测试发现。
+ *
+ * 页名一律不在这里写死——菜单文案单一来源在 portal/nav.ts，重复一次就是一处
+ * 「改名要改两地」的债（tests/test_web_scaffold.py 会盯这个）。
  */
 
 function go(href: string): void {
@@ -159,8 +156,6 @@ const page = computed(() => PAGES[current.value]);
             </p>
           </div>
         </section>
-
-        <MemberPage v-else />
       </div>
     </main>
   </div>
