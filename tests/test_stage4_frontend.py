@@ -169,3 +169,42 @@ def test_profile_uses_self_service_endpoint() -> None:
     assert '"/admin-api/system/user/get"' not in session, (
         "不能用 /system/user/get 取本人资料——普通队员调它会 403，页头退化成登录名"
     )
+
+
+def test_login_offers_feishu_and_consumes_callbacks() -> None:
+    """飞书登录入口与回调消费必须在登录页上，否则 plan.md §7 第 2 条只落地了后端。"""
+    page = read(PAGES / "LoginPage.vue")
+    assert "startFeishu" in page, "登录页没有飞书登录按钮"
+    assert "consumeCallback" in page, "登录页没有消费飞书回调的 state/code"
+    assert "onMounted" in page, "回调只在 mounted 时消费，不能等到用户点按钮"
+    assert "window.history.replaceState" in page, "换完令牌要清掉地址栏票据，否则刷新会重复换"
+
+
+def test_feishu_login_reuses_one_token_store() -> None:
+    """两条登录路径必须落同一份令牌：各写一套就会出现「飞书能登但接口 401」。"""
+    session = read(WEB / "shared" / "element" / "session.ts")
+    # 注意 "export async function login" 是 "loginWithFeishu" 的前缀，要带括号精确匹配
+    assert session.count("export async function login(") == 1
+    assert session.count("export async function loginWithFeishu") == 1
+    # 两条路径都调 storeSession，且 setItem(TOKEN_KEY) 只在 storeSession 里出现一次
+    assert session.count("localStorage.setItem(TOKEN_KEY") == 1, (
+        "写令牌的地方不止一处，容易出现只改了一边"
+    )
+    assert session.count("storeSession(") >= 3, "login 与 loginWithFeishu 都应该走 storeSession"
+
+
+def test_feishu_login_does_not_guess_username() -> None:
+    """后端 AuthLoginRespVO 没有 username，前端不能凭 userId 猜一个名字当登录名。"""
+    session = read(WEB / "shared" / "element" / "session.ts")
+    block = session.split("export async function loginWithFeishu(")[1].split("\n}")[0]
+    assert "data.username" not in block, "飞书接口不回 username，读了会永远得到 undefined"
+    assert "loadProfile" in session, "昵称要由本人资料接口回填"
+
+
+def test_login_page_does_not_hardcode_environment_check() -> None:
+    """是否 mock 由后端下发的 mock 标记决定，前端不自己判断「是不是开发环境」。"""
+    page = read(PAGES / "LoginPage.vue")
+    code = re.sub(r"/\*.*?\*/", "", page, flags=re.DOTALL)
+    code = re.sub(r"//[^\n]*", "", code)
+    assert "import.meta.env" not in code, "登录页不应按前端构建环境判断飞书是否可用"
+    assert "target.mock" in code, "mock 提示要读后端返回的 mock 标记"

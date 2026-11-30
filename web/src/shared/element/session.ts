@@ -63,10 +63,60 @@ export async function login(username: string, password: string): Promise<LoginUs
   if (body.code !== 0 || !body.data) {
     throw new Error(body.msg || `登录失败（HTTP ${response.status}）`);
   }
-  localStorage.setItem(TOKEN_KEY, body.data.accessToken);
-  const user: LoginUser = { userId: body.data.userId, username };
+  return storeSession(body.data.accessToken, body.data.userId, username);
+}
+
+/** 写令牌与本地用户：账号密码登录与飞书登录共用一份落盘口径。 */
+function storeSession(token: string, userId: number, username: string): LoginUser {
+  localStorage.setItem(TOKEN_KEY, token);
+  const user: LoginUser = { userId, username };
   localStorage.setItem(USER_KEY, JSON.stringify(user));
   return user;
+}
+
+/** 飞书扫码登录的入口地址（后端在未配置凭据时下发 mock 地址并标 mock=true）。 */
+export interface FeishuAuthorizeUrl {
+  authorizeUrl: string;
+  mock: boolean;
+  degradeReason: string | null;
+  state: string;
+}
+
+export async function fetchFeishuAuthorizeUrl(): Promise<FeishuAuthorizeUrl> {
+  const response = await fetch("/admin-api/foray/feishu/authorize-url", {
+    headers: { "tenant-id": "1" },
+  });
+  const body = (await response.json()) as { code: number; msg: string; data?: FeishuAuthorizeUrl };
+  if (body.code !== 0 || !body.data) {
+    throw new Error(body.msg || `取飞书登录地址失败（HTTP ${response.status}）`);
+  }
+  return body.data;
+}
+
+/**
+ * 用飞书回调拿到的票据完成登录。
+ *
+ * 后端回调端点直接返回 accessToken（与账号密码登录同一套令牌），这里只负责落盘。
+ * 令牌怎么签发、岗位怎么映射全在后端——前端不解析飞书身份，也就不会出现两份口径。
+ */
+export async function loginWithFeishu(state: string, code: string): Promise<LoginUser> {
+  const response = await fetch("/admin-api/foray/feishu/callback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "tenant-id": "1" },
+    body: JSON.stringify({ state, code }),
+  });
+  const body = (await response.json()) as {
+    code: number;
+    msg: string;
+    // 后端回的是 yudao 的 AuthLoginRespVO：只有 userId / accessToken，
+    // 没有 username —— 所以这里先写占位，昵称与登录名统一由 loadProfile() 回填，
+    // 避免前端凭 userId 猜一个名字出来。
+    data?: { userId: number; accessToken: string };
+  };
+  if (body.code !== 0 || !body.data) {
+    throw new Error(body.msg || `飞书登录失败（HTTP ${response.status}）`);
+  }
+  return storeSession(body.data.accessToken, body.data.userId, "feishu");
 }
 
 /** 补齐昵称：登录响应只有 userId，页头想显示中文名就得再查一次。 */
