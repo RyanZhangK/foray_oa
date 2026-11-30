@@ -1,10 +1,9 @@
-"""Element Plus 白标主题层：把「零圆角 + 单一强调色」的约束扩展到组件库。
+"""Element Plus 主题桥：把现代设计系统的令牌映射到组件库。
 
-这一层的风险不是「写错」，而是「漂移」：一旦有人在页面里直接写
-<el-button style="border-radius:4px"> 或者自己覆盖 --el-color-primary，
-视觉口径就在团队里悄悄分叉了。所以这里断言三件事：
+这一层的风险是「漂移」：一旦有人在页面里直接写内联样式或自己覆盖
+--el-color-primary，视觉口径就在团队里悄悄分叉。所以这里断言：
 1. 主题层存在且排在样式入口的最后（Element 官方 :root 之后才能覆盖）；
-2. 零圆角、单一主色、语义色可读 —— 且全部走 tokens 变量，无裸色值；
+2. 主色为靛蓝、语义色各自独立、圆角非零且全部走 tokens 变量，无裸色值；
 3. 示范页只用 Element 组件与设计系统类名，不内联样式、不自造颜色。
 """
 
@@ -37,31 +36,43 @@ def test_element_theme_layer_is_last_in_cascade() -> None:
     assert imports[:4] == ["tokens.css", "base.css", "shell.css", "components.css"]
 
 
-def test_zero_border_radius_everywhere() -> None:
-    """零圆角是硬约束：Element 的圆角变量必须全为 0。"""
+def test_rounded_corners_use_tokens() -> None:
+    """现代主题圆角非零，且四个圆角变量全部映射到 tokens 令牌。"""
     css = _text(ELEMENT_CSS)
-    for name in (
-        "--el-border-radius-base",
-        "--el-border-radius-small",
-        "--el-border-radius-round",
-        "--el-border-radius-circle",
-    ):
+    expected = {
+        "--el-border-radius-base": "var(--radius)",
+        "--el-border-radius-small": "var(--radius-sm)",
+        "--el-border-radius-round": "var(--radius-pill)",
+        "--el-border-radius-circle": "50%",
+    }
+    for name, token in expected.items():
         match = re.search(rf"{name}:\s*([^;]+);", css)
         assert match, f"缺少 {name} 覆盖"
-        assert match.group(1).strip() == "0", f"{name} 必须为 0，实际 {match.group(1)}"
-    assert "border-radius: 0" in css, "组件规则里也要显式清零"
+        value = match.group(1).strip()
+        assert value == token, f"{name} 应为 {token}，实际 {value}"
+        assert value != "0", f"{name} 不应为零圆角"
 
 
-def test_single_accent_colour_only_on_primary() -> None:
-    """主色只能是 tokens 里的酸性黄；语义色不得用黄色冒充。"""
+def test_indigo_primary_not_acid_yellow() -> None:
+    """主色只能是 tokens 里的靛蓝；语义色各自独立，不得用黄色冒充。"""
     css = _text(ELEMENT_CSS)
     primary = re.search(r"--el-color-primary:\s*([^;]+);", css)
-    assert primary and primary.group(1).strip() == "var(--c-yellow)"
-    for semantic in ("success", "warning", "danger", "info"):
+    assert primary and primary.group(1).strip() == "var(--c-primary)"
+
+    expected = {
+        "success": "var(--c-ok)",
+        "warning": "var(--c-warn)",
+        "danger": "var(--c-danger)",
+        "info": "var(--c-info)",
+    }
+    for semantic, token in expected.items():
         match = re.search(rf"--el-color-{semantic}:\s*([^;]+);", css)
         assert match, f"缺少语义色 --el-color-{semantic}"
         value = match.group(1).strip()
+        assert value == token, f"--el-color-{semantic} 应为 {token}，实际 {value}"
         assert "yellow" not in value, f"--el-color-{semantic} 不允许用黄色：{value}"
+
+    assert "yellow" not in css.lower(), "主题层不得再出现黄色"
 
 
 def test_theme_uses_tokens_not_raw_colours() -> None:
@@ -103,14 +114,13 @@ def test_element_plus_is_a_declared_dependency() -> None:
 
 
 def test_demo_page_follows_design_system() -> None:
-    """示范页只用 Element 组件与设计系统类名：不内联样式、不写裸色值、不写圆角。"""
+    """示范页只用 Element 组件与设计系统类名：不内联样式、不写裸色值。"""
     page = _text(MEMBER_PAGE)
     assert "el-table" in page and "el-tag" in page and "el-button" in page, "示范页应展示 Element 组件"
     assert "forayFetch" in page, "示范页应走统一的 forayFetch 而不是裸 fetch"
     assert "style=" not in page, "示范页不得内联样式（会绕过主题层）"
     raw = re.findall(r"#[0-9a-fA-F]{3,8}\b", page)
     assert not raw, f"示范页出现裸色值：{raw[:5]}"
-    assert "border-radius" not in page
 
 
 def test_demo_page_is_wired_into_the_app() -> None:

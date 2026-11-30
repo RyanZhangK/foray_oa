@@ -1,18 +1,6 @@
 <script setup lang="ts">
-/**
- * 项目列表页。
- *
- * 只读，理由同事项页：项目的写操作要过数据权限（组长只能写本组），
- * 而那条规则在后端 `ForayDataScopeHelper.requireDeptWritable` 里只有一份。
- * 前端复制一份「哪些组可写」的判断，一旦后端放宽或收紧就会静默分叉。
- *
- * 完成率显示读后端 `progressDisplay`：零分母时后端给「暂无事项」，
- * 页面若自己算 `done/total` 会在没有事项时显示 0%，看起来像「一个都没做」。
- */
 import { computed, ref } from "vue";
 import {
-  dateArrayText,
-  dateArrayToInput,
   FORAY_GROUPS,
   forayPost,
   inputToDateArray,
@@ -20,21 +8,14 @@ import {
   useForayQuery,
   type PageResult,
   type ProjectRow,
+  type TaskRow,
 } from "../../shared/api/foray";
 import DeleteButton from "../../shared/ui/DeleteButton.vue";
 import FormDialog from "../../shared/ui/FormDialog.vue";
 
 const pageNo = ref(1);
 const pageSize = ref(20);
-const activeOnly = ref(false);
-
-const depts = useForayQuery<Record<string, number>>(() => "/me/depts");
-const myGroups = computed(() =>
-  FORAY_GROUPS.filter((group) => depts.data.value?.[group.name] !== undefined).map((group) => ({
-    name: group.name,
-    deptId: depts.data.value?.[group.name] as number,
-  })),
-);
+const onlyActive = ref(false);
 
 const query = useForayQuery<PageResult<ProjectRow>>(
   () => `/project/page?pageNo=${pageNo.value}&pageSize=${pageSize.value}`,
@@ -42,24 +23,25 @@ const query = useForayQuery<PageResult<ProjectRow>>(
 
 const rows = computed(() => query.data.value?.list ?? []);
 const total = computed(() => query.data.value?.total ?? 0);
-const visible = computed(() =>
-  activeOnly.value ? rows.value.filter((row) => row.status === "进行中" || row.status === "筹备中") : rows.value,
-);
 const lastPage = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
+const visible = computed(() =>
+  onlyActive.value ? rows.value.filter((row) => projectStatusClass(row.status) === "ok") : rows.value,
+);
 
-/** 计划期显示：两端都缺就写「未排期」，只有一端就写那一端。 */
-function planText(row: ProjectRow): string {
-  const start = row.planStart ? dateArrayText(row.planStart) : "";
-  const end = row.planEnd ? dateArrayText(row.planEnd) : "";
-  if (!start && !end) return "未排期";
-  return `${start || "?"} → ${end || "?"}`;
+function changePage(page: number): void {
+  pageNo.value = page;
+  void query.reload();
 }
 
-function turn(delta: number): void {
-  const next = pageNo.value + delta;
-  if (next < 1 || next > lastPage.value) return;
-  pageNo.value = next;
+function onDeleted(): void {
   void query.reload();
+}
+
+function statusTagType(status: string): "success" | "warning" | "info" | "primary" | "danger" {
+  if (status === "进行中") return "primary";
+  if (status === "筹备中") return "warning";
+  if (status === "已结束") return "success";
+  return "info";
 }
 
 // --- 新建项目 -------------------------------------------------------------
@@ -67,51 +49,41 @@ function turn(delta: number): void {
 const formOpen = ref(false);
 const submitting = ref(false);
 const formError = ref("");
-const formNotice = ref("");
 
 const draft = ref({
   name: "",
+  status: "筹备中",
   ownerDeptId: null as number | null,
   collabDeptIds: [] as number[],
-  status: "筹备中",
   planStart: "",
   planEnd: "",
   description: "",
 });
 
-/** 协作组只列我可见的组，且不能把主责组重复选进来（后端会当成「自己协作自己」）。 */
-const collabOptions = computed(() =>
-  myGroups.value.filter((group) => group.deptId !== draft.value.ownerDeptId),
-);
+const depts = useForayQuery<Record<string, number>>(() => "/me/depts", { immediate: false });
+const tasks = useForayQuery<PageResult<TaskRow>>(() => "/task/page?pageNo=1&pageSize=200", { immediate: false });
 
-/** 项目状态是字符串四态（阶段 0 对照表 §2.1），不是数字。 */
-const PROJECT_STATUSES = ["筹备中", "进行中", "已结束", "已归档"];
+const deptOptions = computed<{ name: string; deptId: number }[]>(() =>
+  FORAY_GROUPS.flatMap((group) => {
+    const deptId = depts.data.value?.[group.name];
+    return deptId === undefined ? [] : [{ name: group.name, deptId }];
+  }),
+);
 
 function openForm(): void {
   draft.value = {
     name: "",
+    status: "筹备中",
     ownerDeptId: null,
     collabDeptIds: [],
-    status: "筹备中",
     planStart: "",
     planEnd: "",
     description: "",
   };
   formError.value = "";
-  formNotice.value = "";
   formOpen.value = true;
   void depts.reload();
-}
-
-function onDeleted(): void {
-  formNotice.value = "已删除，列表已刷新。";
-  formError.value = "";
-  void query.reload();
-}
-
-function onDeleteFailed(message: string): void {
-  formNotice.value = "";
-  formError.value = message;
+  void tasks.reload();
 }
 
 async function submitForm(): Promise<void> {
@@ -122,17 +94,16 @@ async function submitForm(): Promise<void> {
     const body: Record<string, unknown> = {
       name: draft.value.name.trim(),
       status: draft.value.status,
-      ownerDeptId: draft.value.ownerDeptId,
     };
+    if (draft.value.ownerDeptId !== null) body.ownerDeptId = draft.value.ownerDeptId;
+    if (draft.value.collabDeptIds.length > 0) body.collabDeptIds = draft.value.collabDeptIds;
     const start = inputToDateArray(draft.value.planStart);
     const end = inputToDateArray(draft.value.planEnd);
     if (start) body.planStart = start;
     if (end) body.planEnd = end;
-    if (draft.value.collabDeptIds.length > 0) body.collabDeptIds = draft.value.collabDeptIds;
     if (draft.value.description.trim()) body.description = draft.value.description.trim();
     await forayPost("/project/create", body);
     formOpen.value = false;
-    formNotice.value = `已新建项目「${draft.value.name.trim()}」，可在事项里挂到它下面。`;
     await query.reload();
   } catch (problem) {
     formError.value = problem instanceof Error ? problem.message : String(problem);
@@ -140,58 +111,88 @@ async function submitForm(): Promise<void> {
     submitting.value = false;
   }
 }
+
+function setPlanStart(value: unknown): void {
+  draft.value.planStart = typeof value === "string" ? value : "";
+}
+
+function setPlanEnd(value: unknown): void {
+  draft.value.planEnd = typeof value === "string" ? value : "";
+}
 </script>
 
 <template>
   <section class="card">
-    <div class="module-head">
-      <span class="module-tag">项目</span>
-      <span class="t-sm">{{ total }} 个 · 第 {{ pageNo }} / {{ lastPage }} 页</span>
-      <button class="btn" type="button" @click="openForm">新建项目</button>
-      <label class="proj-filter t-micro">
-        <input v-model="activeOnly" type="checkbox" />
-        只看在办
-      </label>
+    <div class="row" style="justify-content: space-between">
+      <div class="row">
+        <h2 class="module-title">项目</h2>
+        <el-tag type="info" effect="plain">{{ total }} 个</el-tag>
+      </div>
+      <div class="row">
+        <el-checkbox v-model="onlyActive">只看进行中</el-checkbox>
+        <el-button type="primary" @click="openForm">新建项目</el-button>
+      </div>
     </div>
 
-    <div class="module-body">
-      <p v-if="formNotice" class="note-ok">{{ formNotice }}</p>
-      <p v-if="query.loading.value" class="t-sm">加载中…</p>
-      <p v-else-if="query.error.value" class="note-err">{{ query.error.value }}</p>
+    <p v-if="query.error.value" class="note-err">{{ query.error.value }}</p>
 
-      <template v-else>
-        <p v-if="rows.length === 0" class="t-sm">这一组还没有项目。</p>
+    <el-table :data="visible" v-loading="query.loading.value" row-key="id">
+      <el-table-column label="项目" min-width="240">
+        <template #default="{ row }">
+          <div class="stack" style="gap: 6px">
+            <span class="t-name">{{ row.name }}</span>
+            <span class="row" style="gap: 6px">
+              <el-tag v-if="row.legacyId" type="info" size="small" effect="plain" disable-transitions :title="`来源：旧飞书记录 ${row.legacyId}`">
+                旧飞书记录
+              </el-tag>
+            </span>
+          </div>
+        </template>
+      </el-table-column>
 
-        <div v-else class="proj-list">
-          <article v-for="row in visible" :key="row.id" class="task-row">
-            <div class="row-main">
-              <strong class="proj-name">{{ row.name }}</strong>
-              <span class="badge" :class="projectStatusClass(row.status)">{{ row.status }}</span>
-              <span class="t-micro proj-progress">{{ row.progressDisplay }}</span>
-              <span v-if="row.legacyId" class="badge neutral" :title="`来源：旧飞书记录 ${row.legacyId}`">迁入</span>
-            </div>
-            <div class="row-side">
-              <span class="t-micro">{{ row.ownerDeptName ?? "未分配组" }}</span>
-              <span class="t-micro">{{ planText(row) }}</span>
-              <DeleteButton :path="`/project/delete?id=${row.id}`" :label="row.name" @deleted="onDeleted" @failed="onDeleteFailed" />
-            </div>
-            <p v-if="row.collabDeptIds.length > 0" class="t-micro proj-meta">
-              协作组 {{ row.collabDeptIds.length }} 个
-            </p>
-            <p v-if="row.description" class="t-sm proj-desc">{{ row.description }}</p>
-          </article>
+      <el-table-column label="状态" width="110">
+        <template #default="{ row }">
+          <el-tag :type="statusTagType(row.status)" size="small" disable-transitions>{{ row.status }}</el-tag>
+        </template>
+      </el-table-column>
 
-          <p v-if="visible.length === 0" class="t-sm">本页没有在办项目。</p>
-        </div>
+      <el-table-column label="主责组" width="110">
+        <template #default="{ row }">{{ row.ownerDeptName ?? "未分配组" }}</template>
+      </el-table-column>
 
-        <div class="pager">
-          <button class="btn sec" type="button" :disabled="pageNo <= 1" @click="turn(-1)">上一页</button>
-          <button class="btn sec" type="button" :disabled="pageNo >= lastPage" @click="turn(1)">下一页</button>
-          <span class="t-micro pager-note">
-            项目完成率按全部关联事项统计；没有事项时显示「暂无事项」而不是 0%。
+      <el-table-column label="进展（事项）" width="140" align="right">
+        <template #default="{ row }"><span class="t-num">{{ row.progressDisplay }}</span></template>
+      </el-table-column>
+
+      <el-table-column label="计划起止" width="170">
+        <template #default="{ row }">
+          <span class="t-num">
+            {{ row.planStart ? row.planStart.join("-") : "—" }} ~ {{ row.planEnd ? row.planEnd.join("-") : "—" }}
           </span>
-        </div>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="操作" width="88" align="right">
+        <template #default="{ row }">
+          <DeleteButton :path="`/project/delete?id=${row.id}`" :label="row.name" @deleted="onDeleted" />
+        </template>
+      </el-table-column>
+
+      <template #empty>
+        <el-empty description="暂无项目" :image-size="80" />
       </template>
+    </el-table>
+
+    <div class="tbl-foot">
+      <el-pagination
+        :current-page="pageNo"
+        :page-size="pageSize"
+        :total="total"
+        layout="prev, pager, next, total"
+        background
+        @current-change="changePage"
+      />
+      <span class="tbl-count">共 {{ lastPage }} 页</span>
     </div>
   </section>
 
@@ -204,76 +205,60 @@ async function submitForm(): Promise<void> {
     @submit="submitForm"
     @cancel="formOpen = false"
   >
-    <div class="field">
-      <label for="proj-name">项目名称</label>
-      <input id="proj-name" v-model="draft.name" class="input" maxlength="120" placeholder="例：2026 赛季机械臂" />
-    </div>
-    <div class="field">
-      <label for="proj-dept">主责组</label>
-      <select id="proj-dept" v-model="draft.ownerDeptId" class="select">
-        <option :value="null">请选择</option>
-        <option v-for="group in myGroups" :key="group.deptId" :value="group.deptId">{{ group.name }}</option>
-      </select>
-      <span class="hint">
-        {{ myGroups.length === 0
-          ? "你不在任何组里，需要管理员先把你加入组。"
-          : "主责组决定谁能写这个项目；组长只能写本组的项目。" }}
-      </span>
-    </div>
-    <div class="field">
-      <span class="label">协作组（可选）</span>
-      <div class="form-checks">
-        <label v-for="group in collabOptions" :key="group.deptId" class="form-check">
-          <input v-model="draft.collabDeptIds" type="checkbox" :value="group.deptId" />
-          {{ group.name }}
-        </label>
-      </div>
-      <span class="hint">
-        {{ collabOptions.length === 0
-          ? "你只有一个组，没有可选的协作组。"
-          : "协作组能在这个项目里看到并写事项，但项目本身归主责组。" }}
-      </span>
-    </div>
-    <div class="field">
-      <label for="proj-status">状态</label>
-      <select id="proj-status" v-model="draft.status" class="select">
-        <option v-for="status in PROJECT_STATUSES" :key="status" :value="status">{{ status }}</option>
-      </select>
-    </div>
-    <div class="field">
-      <label for="proj-start">计划开始（可选）</label>
-      <input id="proj-start" v-model="draft.planStart" class="input" type="date" />
-    </div>
-    <div class="field">
-      <label for="proj-end">计划结束（可选）</label>
-      <input id="proj-end" v-model="draft.planEnd" class="input" type="date" />
-      <span class="hint">结束早于开始会被后端标记为数据问题，不会静默接受。</span>
-    </div>
-    <div class="field">
-      <label for="proj-desc">描述（可选）</label>
-      <textarea id="proj-desc" v-model="draft.description" class="textarea" maxlength="500"></textarea>
-    </div>
+    <el-form label-position="top" @submit.prevent="submitForm">
+      <el-form-item label="项目名称" required>
+        <el-input v-model="draft.name" maxlength="120" placeholder="例：哨兵底盘年度迭代" />
+      </el-form-item>
+      <el-form-item label="状态">
+        <el-select v-model="draft.status" style="width: 100%">
+          <el-option value="筹备中" label="筹备中" />
+          <el-option value="进行中" label="进行中" />
+          <el-option value="已结束" label="已结束" />
+          <el-option value="已归档" label="已归档" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="主责组">
+        <el-select v-model="draft.ownerDeptId" placeholder="请选择主责组" style="width: 100%">
+          <el-option v-for="group in deptOptions" :key="group.deptId" :value="group.deptId" :label="group.name" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="协作组（可选）">
+        <el-select v-model="draft.collabDeptIds" multiple collapse-tags placeholder="选择协作组" style="width: 100%">
+          <el-option v-for="group in deptOptions" :key="group.deptId" :value="group.deptId" :label="group.name" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="计划起止（可选）">
+        <div class="row" style="gap: 8px; width: 100%">
+          <el-date-picker
+            :model-value="draft.planStart"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="开始"
+            style="flex: 1"
+            @update:model-value="setPlanStart"
+          />
+          <span>~</span>
+          <el-date-picker
+            :model-value="draft.planEnd"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="结束"
+            style="flex: 1"
+            @update:model-value="setPlanEnd"
+          />
+        </div>
+      </el-form-item>
+      <el-form-item label="描述（可选）">
+        <el-input v-model="draft.description" type="textarea" :rows="3" maxlength="500" />
+      </el-form-item>
+    </el-form>
   </FormDialog>
 </template>
 
 <style scoped>
-.proj-filter {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--c-text-2);
+.module-title {
+  font-size: var(--fs-18);
+  font-weight: 700;
+  color: var(--c-ink);
 }
-.proj-list { display: grid; gap: var(--sp-2); }
-.proj-name { font-size: 15px; }
-.proj-progress { color: var(--c-text-2); }
-.proj-meta, .proj-desc { margin: 4px 0 0; color: var(--c-text-3); }
-.pager {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin-top: var(--sp-3);
-  flex-wrap: wrap;
-}
-.pager-note { color: var(--c-text-3); line-height: 1.6; }
 </style>

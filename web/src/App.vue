@@ -1,13 +1,7 @@
 <script setup lang="ts">
 /**
  * 应用外壳：侧栏三段式导航 + 页头 + 页面挂载点。
- *
- * 约定：
- * 1. 导航一律读 portal/nav.ts，不在组件里另写一份菜单；
- * 2. 样式一律用 shared/styles 的类名与变量，不写裸色值、不写圆角；
- * 3. 当前页用 [aria-current="page"] 标记，左落墨条与页码由 CSS 接管；
- * 4. 路由用简单的 href → 组件映射，未接入的导航项落到 PendingPage（写明为什么还没做），
- *    而不是留一张空白页让人以为坏了。
+ * 导航一律读 portal/nav.ts；路由用 href → 组件的哈希映射；登录态在此裁决一次。
  */
 import { computed, onMounted, ref } from "vue";
 import { NAV, navNo, type NavItem } from "./portal/nav";
@@ -30,12 +24,10 @@ import {
   type LoginUser,
 } from "./shared/element/session";
 
-const current = ref("/members");
+const current = ref("/");
+const navOpen = ref(false);
 
-/**
- * 登录态在应用外壳里裁决一次：没令牌就整屏登录页，不再让每个页面各自处理 401。
- * 令牌变化后要重新读一次用户信息，所以用 ref 而不是直接读 localStorage。
- */
+/** 登录态：没令牌就整屏登录页；令牌变化后重读一次用户信息。 */
 const user = ref<LoginUser | null>(getToken() ? getLoginUser() : null);
 const loggedIn = computed(() => user.value !== null);
 
@@ -46,7 +38,7 @@ function onLoginDone(): void {
   });
 }
 
-// 刷新页面后只剩令牌，昵称要再查一次；查不到就退回登录名，不影响使用
+// 刷新后只剩令牌，昵称要再查一次；查不到就退回登录名。
 onMounted(() => {
   if (getToken()) void loadProfile().then((profile) => (user.value = profile));
 });
@@ -55,12 +47,16 @@ function logout(): void {
   clearSession();
   user.value = null;
 }
+
 const currentItem = computed<NavItem | undefined>(() =>
   NAV.flatMap((group) => group.items).find((item) => item.href === current.value),
 );
+const currentGroup = computed(() =>
+  NAV.find((group) => group.items.some((item) => item.href === current.value)),
+);
 const currentNo = computed(() => navNo(current.value));
 
-/** 已落地的页面：导航里的每一项都在这里登记（测试会核对两边是否一一对应）。 */
+/** 已落地页面：导航里的每一项都在这里登记（测试核对两边一一对应）。 */
 const PAGES: Record<string, unknown> = {
   "/attendance": AttendancePage,
   "/overview": OverviewPage,
@@ -72,16 +68,11 @@ const PAGES: Record<string, unknown> = {
   "/quality": QualityPage,
 };
 
-/**
- * 导航里每一项目前都有真实页面（见上方 PAGES）。这里刻意不留「占位页」机制：
- * 留一张空表，以后就能悄悄把某项接回占位而不被测试发现。
- *
- * 页名一律不在这里写死——菜单文案单一来源在 portal/nav.ts，重复一次就是一处
- * 「改名要改两地」的债（tests/test_web_scaffold.py 会盯这个）。
- */
+// 菜单文案的单一来源在 portal/nav.ts，这里不写死页名。
 
 function go(href: string): void {
   current.value = href;
+  navOpen.value = false;
 }
 
 const page = computed(() => PAGES[current.value]);
@@ -90,13 +81,16 @@ const page = computed(() => PAGES[current.value]);
 <template>
   <LoginPage v-if="!loggedIn" @done="onLoginDone" />
 
-  <div v-else class="app-shell">
+  <div v-else class="app-shell" :class="{ 'nav-open': navOpen }">
     <div class="signal-bar" aria-hidden="true"></div>
 
     <aside class="app-sidebar">
       <div class="side-brand">
-        <span class="side-code">FORAY</span>
-        <span class="side-code-sub">OA / V6</span>
+        <span class="side-mark">F</span>
+        <span class="side-brand-copy">
+          <span class="side-brand-name">FORAY</span>
+          <span class="side-brand-sub">OA · V6</span>
+        </span>
       </div>
 
       <nav class="side-nav" aria-label="主导航">
@@ -117,45 +111,50 @@ const page = computed(() => PAGES[current.value]);
       </nav>
     </aside>
 
+    <button
+      v-if="navOpen"
+      class="side-backdrop"
+      type="button"
+      aria-label="关闭导航"
+      @click="navOpen = false"
+    ></button>
+
     <main class="app-main">
       <div class="topbar">
-        <span class="crumb">FORAY / {{ currentNo || "--" }}</span>
+        <button
+          class="menu-btn"
+          type="button"
+          aria-label="打开导航"
+          @click="navOpen = !navOpen"
+        >
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path
+              d="M2 4.5h14M2 9h14M2 13.5h14"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+            />
+          </svg>
+        </button>
+        <span class="crumb">FORAY / <b>{{ currentNo || "--" }}</b></span>
         <span class="topbar-chip">{{ currentItem?.en ?? "UNKNOWN" }}</span>
         <span class="topbar-user">
           {{ user?.nickname || user?.username || "已登录" }}
-          <button class="btn topbar-logout" type="button" @click="logout">退出</button>
         </span>
+        <button class="logout" type="button" @click="logout">退出</button>
       </div>
 
       <header class="page-head">
-        <div class="page-head-inner">
-          <p class="page-eyebrow">{{ currentItem?.href === "/quality" ? "STAGE 4 / DIAGNOSTICS" : "STAGE 4 / BACKEND" }}</p>
-          <p class="page-en">{{ currentItem?.en ?? "" }}</p>
-          <h1 class="page-title">
-            <span class="page-no">{{ currentNo }}</span>
-            {{ currentItem?.name ?? "未找到页面" }}
-          </h1>
-          <p class="page-desc">
-            阶段 4 已交付四个运维向的看板页面；其余业务页面见各阶段的已知缺口。
-          </p>
-        </div>
+        <p class="page-byline">{{ currentGroup?.label ?? "" }}</p>
+        <h1 class="page-title">
+          <span class="page-no">{{ currentNo }}</span>
+          {{ currentItem?.name ?? "未找到页面" }}
+        </h1>
       </header>
 
       <div class="page-body">
         <component :is="page" v-if="page" />
-
-        <section v-else class="card">
-          <div class="module-head">
-            <span class="module-tag">未知页面</span>
-            <span class="t-sm">导航里没有这一项</span>
-          </div>
-          <div class="module-body">
-            <p class="t-sm">导航里没有这个入口，可能是旧书签。请从左侧导航重新进入。</p>
-            <p class="t-sm">
-              占位页刻意不画空表格，避免把「没做」伪装成「没有数据」。
-            </p>
-          </div>
-        </section>
+        <el-empty v-else description="未找到页面" />
       </div>
     </main>
   </div>

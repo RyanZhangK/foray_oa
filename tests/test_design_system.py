@@ -1,10 +1,10 @@
 """设计令牌与文件权威性测试。
 
-对应 plan.md 第 4.2 节「前端视觉约束（硬约束，不可妥协）」与第 7 节已拍板的
-「字体用 HarmonyOS Sans、不单独迁移字体二进制」。
+对应 plan.md 第 4.2 节「前端视觉约束」与第 7 节已拍板的
+「白标主题作废、改现代 Element Plus 方向」「字体用 HarmonyOS Sans、不单独迁移字体二进制」。
 
 测试只读取源码文本，不依赖 Node / 浏览器：约束是否被守住，由 token 与服务端的约定决定，
-而不是由渲染结果决定。
+而不是由渲染结果决定。视觉口径本此重制为：靛蓝主色 + 中性灰阶 + 圆角 + 浅阴影 + 克制动效。
 """
 
 from __future__ import annotations
@@ -43,9 +43,14 @@ def _read(path: Path) -> str:
 
 
 def _tokens() -> dict[str, str]:
-    """把 tokens.css 的 :root 声明解析成 {变量名: 值}（后者覆盖前者）。"""
+    """把 tokens.css 的 :root 声明解析成 {变量名: 值}。
+
+    只解析 :root 块：`html.dark` 是暗色覆盖，不是基准色板。
+    """
     text = _read(TOKENS)
-    return dict(re.findall(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", text))
+    root = re.search(r":root\s*\{([^}]*)\}", text, re.DOTALL)
+    body = root.group(1) if root else text
+    return dict(re.findall(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", body))
 
 
 def _hex_to_rgb(value: str) -> tuple[int, int, int]:
@@ -90,7 +95,6 @@ def test_fonts_are_harmonyos_sans_only() -> None:
         assert family not in text, f"旧字体 {family} 必须全部移除"
 
 
-
 def test_fallback_chain_covers_cjk() -> None:
     """回落链必须覆盖中文，生僻姓名不能掉成方块。"""
     sans = _tokens()["--f-sans"]
@@ -98,42 +102,39 @@ def test_fallback_chain_covers_cjk() -> None:
         assert fallback in sans, f"--f-sans 回落链缺少 {fallback}"
 
 
-def test_zero_radius_and_cut_corners() -> None:
+def test_modern_radius_replaces_cut_corners() -> None:
+    """现代主题用圆角而非零圆角/切角。"""
     tokens = _tokens()
-    assert tokens.get("--radius", "").strip() == "0", "全站必须零圆角"
+    assert tokens.get("--radius", "").strip() == "8px", "主题应使用 8px 圆角"
 
-    for name in ("--cut-sm", "--cut", "--cut-btn"):
-        assert "polygon(" in tokens.get(name, ""), f"{name} 必须是 polygon 切角"
+    for name in ("--radius-sm", "--radius-lg"):
+        value = tokens.get(name, "").strip()
+        assert value.endswith("px"), f"{name} 应是非零圆角，实际 {value!r}"
 
+    assert not any(k.startswith("--cut") for k in tokens), "切角令牌应整体移除"
     for path in [TOKENS, *LAYERS]:
-        text = _read(path)
-        assert "border-radius" not in text, f"{path.name} 出现 border-radius，破坏零圆角约束"
-        assert "borderRadius" not in text
+        assert "polygon(" not in _read(path), f"{path.name} 不再使用 clip-path 切角"
+
+    # 圆角只走令牌：样式层不得散落裸 px 值
+    for path in LAYERS:
+        for raw in re.findall(r"border-radius:\s*([^;]+);", _read(path)):
+            assert "var(--radius" in raw or raw.strip() == "50%", (
+                f"{path.name} 出现裸圆角值 {raw!r}，应改走 --radius 令牌"
+            )
 
 
-def test_single_accent_color() -> None:
+def test_indigo_primary_replaces_acid_yellow() -> None:
+    """主色改为靛蓝；酸性黄 #FFFA00 及其令牌整体移除。"""
     tokens = _tokens()
-    assert tokens["--c-yellow"].strip().upper() == "#FFFA00"
-    assert tokens["--c-ink"].strip().upper() == "#191919"
-    assert tokens["--c-paper"].strip().upper() == "#FAFAFA"
+    assert tokens.get("--c-primary", "").strip().upper() == "#4F6EF7", "主色应为靛蓝 #4F6EF7"
+    assert tokens.get("--c-paper", "").strip().upper() == "#F4F6FA", "画布应为冷灰纸白"
+    assert tokens.get("--c-ink", "").strip().upper() == "#161C26", "正文应为墨黑中性灰"
 
-    # 强调色只有一种：不允许再出现第二种高饱和黄
-    yellows = {v.strip().upper() for k, v in tokens.items() if v.strip().upper().startswith("#FF")}
-    distinct_yellow = {y for y in yellows if _is_yellowish(y)}
-    assert distinct_yellow <= {"#FFFA00", "#EFE701", "#FFFBCC"}, f"强调色出现额外变体：{distinct_yellow}"
+    assert "--c-yellow" not in tokens, "旧酸性黄令牌应移除"
+    assert "#FFFA00" not in _read(TOKENS).upper(), "酸性黄 #FFFA00 必须整体移除"
 
-
-def _is_yellowish(value: str) -> bool:
-    r, g, b = _hex_to_rgb(value)
-    return r > 0xE0 and g > 0xE0 and b < 0x80
-
-
-def test_accent_is_not_used_for_progress_fill() -> None:
-    """审计 P2-3：黄色对纸底 1.05:1，不能做进度填充。"""
-    text = _read(STYLES / "components.css")
-    progress_block = re.search(r"\.progress > i \{[^}]*\}", text)
-    assert progress_block, "缺少进度条填充样式"
-    assert "--c-yellow" not in progress_block.group(0), "进度填充不得使用强调黄"
+    # 强调色角色别名（--accent）应指向主色，而不是残留的黄色
+    assert tokens.get("--accent", "").strip() == "var(--c-primary)", "--accent 应指向主色"
 
 
 def test_text_contrast_meets_wcag_aa() -> None:
@@ -153,7 +154,8 @@ def test_text_contrast_meets_wcag_aa() -> None:
         assert ratio >= 4.5, f"{name} 在纸白上只有 {ratio:.2f}:1"
 
 
-def test_signal_bar_is_three_pixels_and_top_only() -> None:
+def test_signal_bar_uses_indigo_violet_gradient() -> None:
+    """信号条：顶部 3px，靛蓝 → 紫罗兰渐变，不再用旧的洋红/黄/薄荷三色。"""
     tokens = _tokens()
     assert tokens["--bar-h"].strip() == "3px"
     base = _read(STYLES / "base.css")
@@ -161,36 +163,39 @@ def test_signal_bar_is_three_pixels_and_top_only() -> None:
     assert block, "缺少 .signal-bar"
     css = block.group(0)
     assert "var(--bar-h)" in css
-    gradient = re.search(r"linear-gradient\([^;]*\)", block.group(0))
-    assert gradient, "信号条必须是渐变三色条"
-    # 渐变只允许引用变量（颜色值本身由 tokens 提供，样式层不写裸色值）
-    for color in ("--c-magenta", "--c-yellow", "--c-mint"):
+    gradient = re.search(r"linear-gradient\([^;]*\)", css)
+    assert gradient, "信号条必须是渐变条"
+    for color in ("--c-signal-a", "--c-signal-b"):
         assert color in tokens, f"tokens.css 缺少 {color}"
         assert f"var({color})" in gradient.group(0), f"信号条渐变缺少 var({color})"
-    # 只允许顶部一条：不得出现左右竖条或底部条
     assert "border-left" not in css and "border-bottom" not in css
 
 
-def test_hover_shifts_content_and_drops_ink_bar() -> None:
-    comp = _read(STYLES / "components.css")
-    assert "var(--hover-shift)" in comp, "行悬停必须使用 --hover-shift"
+def test_cards_lift_with_shadow_not_shift() -> None:
+    """现代 hover 用浅阴影抬起卡片，不再向右位移、也不再落下墨色竖条。"""
     tokens = _tokens()
-    assert tokens["--hover-shift"].strip() == "6px"
-    block = re.search(r"\.sched-row:hover[^{]*\{[^}]*\}", comp)
-    assert block and "translateX(var(--hover-shift))" in block.group(0)
+    assert "--hover-shift" not in tokens, "旧位移 hover 令牌应移除"
+    assert "--shadow-md" in tokens, "缺少悬停阴影令牌"
+    assert "--shadow-lg" in tokens, "缺少悬浮阴影令牌"
+
+    comp = _read(STYLES / "components.css")
+    hover = re.search(r"\.card\.liftable:hover[^{]*\{[^}]*\}", comp)
+    assert hover, "缺少卡片悬停抬起样式"
+    assert "box-shadow" in hover.group(0), "悬停应通过阴影表达"
+    assert "var(--shadow" in hover.group(0), "悬停阴影必须走令牌"
+    assert "translateX" not in hover.group(0), "悬停不应再平移内容"
 
 
-def test_entrance_animation_has_no_opacity_fade() -> None:
-    """入场纯位移/纯几何：任何 opacity 0 → 1 的入场都禁止（会闪）。"""
-    base = _read(STYLES / "base.css")
-    enter = re.search(r"@keyframes moduleEnter \{[^}]*\}[^}]*\}", base)
-    assert enter, "缺少 moduleEnter"
-    assert "opacity" not in enter.group(0), "入场动画不得使用 opacity"
-
+def test_animations_are_restrained_and_finite() -> None:
+    """克制动效：允许透明度渐隐与位移过渡，但不跑无限循环动画。"""
     for path in LAYERS:
         text = _read(path)
         assert "animation-iteration-count: infinite" not in text, f"{path.name} 不允许无限循环动画"
         assert re.search(r"animation:[^;]*\binfinite\b", text) is None, f"{path.name} 不允许无限循环动画"
+
+    comp = _read(STYLES / "components.css")
+    assert "transition" in comp, "应具备过渡动效"
+    assert "var(--t-" in comp, "动效时长应走令牌"
 
 
 def test_accessibility_primitives_present() -> None:

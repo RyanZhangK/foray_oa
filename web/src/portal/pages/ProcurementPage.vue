@@ -1,17 +1,4 @@
 <script setup lang="ts">
-/**
- * 采购列表页。
- *
- * 两个约束决定了这一页只读：
- * 1. 批复结论走 Flowable（组长在待办里批），前端再放一个「同意」按钮等于绕过流程；
- * 2. 编号与总价都是服务端生成的 —— 编号靠数据库序列分段避免并发重号，
- *    总价必须落库快照以便历史对账。前端能改的只有名称、数量、单价这类入参。
- * 所以这里只做「看」：编号、分类、数量、总价、批复状态。
- *
- * 总价显示特别注意：后端 total_price 是快照，某几行历史数据为 null
- * （阶段 2 修 updateStrategy=ALWAYS 之前的残留）。null 要显示成「—」而不是 0.00，
- * 否则会让人以为这几单不要钱。
- */
 import { computed, ref } from "vue";
 import {
   amountInput,
@@ -19,7 +6,6 @@ import {
   forayPost,
   formatAmount,
   formatStamp,
-  inputToDateArray,
   PROCUREMENT_CATEGORIES,
   procurementApprovalText,
   useForayQuery,
@@ -50,7 +36,6 @@ const visible = computed(() =>
 );
 const lastPage = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
 
-/** 本页已批复金额小计。null 不参与求和，避免把「没数据」算成 0。 */
 const approvedTotal = computed(() => {
   let sum = 0;
   for (const row of rows.value) {
@@ -61,23 +46,22 @@ const approvedTotal = computed(() => {
   return sum;
 });
 
-function turn(delta: number): void {
-  const next = pageNo.value + delta;
-  if (next < 1 || next > lastPage.value) return;
-  pageNo.value = next;
+function changePage(page: number): void {
+  pageNo.value = page;
   void query.reload();
+}
+
+function approvalTagType(row: ProcurementRow): "success" | "danger" | "warning" {
+  const text = procurementApprovalText(row);
+  if (text === "已批复") return "success";
+  if (text === "已退回") return "danger";
+  return "warning";
 }
 
 // --- 新建采购 -------------------------------------------------------------
 
 const thisSeason = `${new Date().getFullYear()}赛季`;
 
-/**
- * 组下拉只列「我有权申请的组」，值用部门编号。
- *
- * 组名到部门编号这层翻译必须由后端给（`/foray/me/depts`）：采购的 group_dept_ids
- * 存的是 system_dept.id，前端硬编码组名到 id 的映射在换库或加组后会静默错。
- */
 const depts = useForayQuery<Record<string, number>>(() => "/me/depts");
 const myGroups = computed(() =>
   FORAY_GROUPS.filter((group) => depts.data.value?.[group.name] !== undefined).map((group) => ({
@@ -148,7 +132,6 @@ async function submitForm(): Promise<void> {
       category2: draft.value.category2.trim() || null,
       purpose: draft.value.purpose.trim() || null,
       purchaseLink: draft.value.purchaseLink.trim() || null,
-      // 单组申请：多组勾选后端支持，但跨组申请需要组长之间先对过预算，先只放单选。
       groupDeptIds: draft.value.groupDeptId === null ? [] : [draft.value.groupDeptId],
     };
     const quantity = amountInput(draft.value.quantity);
@@ -157,7 +140,7 @@ async function submitForm(): Promise<void> {
     if (unitPrice !== null) body.unitPrice = unitPrice;
     await forayPost("/procurement/create", body);
     formOpen.value = false;
-    formNotice.value = `已新建采购「${draft.value.name.trim()}」，编号由服务端取号，批复走组长待办。`;
+    formNotice.value = `已新建采购「${draft.value.name.trim()}」。`;
     await query.reload();
   } catch (problem) {
     formError.value = problem instanceof Error ? problem.message : String(problem);
@@ -165,118 +148,116 @@ async function submitForm(): Promise<void> {
     submitting.value = false;
   }
 }
-
-function approvalClass(row: ProcurementRow): string {
-  const text = procurementApprovalText(row);
-  if (text === "已批复") return "ok";
-  if (text === "已退回") return "danger";
-  return "warn";
-}
 </script>
 
 <template>
   <section class="card">
-    <div class="module-head">
-      <span class="module-tag">物资采购</span>
-      <span class="t-sm">{{ total }} 单 · 第 {{ pageNo }} / {{ lastPage }} 页</span>
-      <span class="t-num proc-sum">本页已批复 {{ formatAmount(String(approvedTotal)) }} 元</span>
-      <button class="btn" type="button" @click="openForm">新建采购</button>
-      <label class="proc-filter t-micro">
-        <input v-model="pendingOnly" type="checkbox" />
-        只看待批复
-      </label>
+    <div class="row" style="justify-content: space-between">
+      <div class="row">
+        <h2 class="module-title">物资采购</h2>
+        <el-tag type="info" effect="plain">{{ total }} 单</el-tag>
+        <span class="t-num proc-sum">本页已批复 {{ formatAmount(String(approvedTotal)) }} 元</span>
+      </div>
+      <div class="row">
+        <el-checkbox v-model="pendingOnly">只看待批复</el-checkbox>
+        <el-button type="primary" @click="openForm">新建采购</el-button>
+      </div>
     </div>
 
-    <div class="module-body">
-      <p v-if="formNotice" class="note-ok">{{ formNotice }}</p>
-      <p v-if="query.loading.value" class="t-sm">加载中…</p>
-      <p v-else-if="query.error.value" class="note-err">{{ query.error.value }}</p>
+    <p v-if="formNotice" class="note-ok">{{ formNotice }}</p>
+    <p v-else-if="query.error.value" class="note-err">{{ query.error.value }}</p>
 
-      <template v-else>
-        <p v-if="rows.length === 0" class="t-sm">这一组还没有采购单。</p>
+    <el-table :data="visible" v-loading="query.loading.value" row-key="id">
+      <el-table-column label="编号" width="130">
+        <template #default="{ row }"><span class="t-mono">{{ row.code ?? "未取号" }}</span></template>
+      </el-table-column>
 
-        <div v-else class="proc-list">
-          <article v-for="row in visible" :key="row.id" class="task-row">
-            <div class="row-main">
-              <span class="t-mono proc-code">{{ row.code ?? "未取号" }}</span>
-              <strong class="task-name">{{ row.name }}</strong>
-              <span class="badge" :class="approvalClass(row)">{{ procurementApprovalText(row) }}</span>
-              <span v-if="row.purchased" class="badge ok">已采购</span>
-              <span v-if="row.invoiceDone" class="badge neutral">已开票</span>
-            </div>
-            <div class="row-side">
-              <span class="t-micro">{{ row.category1 ?? "—" }} / {{ row.category2 ?? "—" }}</span>
-              <span class="t-micro">{{ row.groupNames.join("、") || "未指定组" }}</span>
-              <span class="t-num">
-                {{ formatAmount(row.unitPrice) }} × {{ row.quantity ?? "—" }} =
-                <b>{{ formatAmount(row.totalPrice) }}</b> 元
-              </span>
-              <DeleteButton :path="`/procurement/delete?id=${row.id}`" :label="row.name" @deleted="onDeleted" @failed="onDeleteFailed" />
-            </div>
-            <p class="t-micro proc-meta">
-              {{ row.season ?? "—" }} · {{ row.purchaserName ?? "未指定采购人" }} · 创建
-              {{ formatStamp(row.createTime) }}
-              <template v-if="row.purpose"> · {{ row.purpose }}</template>
-            </p>
-          </article>
+      <el-table-column label="物资" min-width="220">
+        <template #default="{ row }">
+          <div class="stack" style="gap: 6px">
+            <span class="t-name">{{ row.name }}</span>
+            <span class="row" style="gap: 6px">
+              <el-tag :type="approvalTagType(row)" size="small" disable-transitions>{{ procurementApprovalText(row) }}</el-tag>
+              <el-tag v-if="row.purchased" type="success" size="small" effect="plain" disable-transitions>已采购</el-tag>
+              <el-tag v-if="row.invoiceDone" type="info" size="small" effect="plain" disable-transitions>已开票</el-tag>
+            </span>
+            <span v-if="row.purpose" class="t-sub">{{ row.purpose }}</span>
+          </div>
+        </template>
+      </el-table-column>
 
-          <p v-if="visible.length === 0" class="t-sm">本页没有待批复的采购单。</p>
-        </div>
+      <el-table-column label="分类" width="160">
+        <template #default="{ row }">{{ row.category1 ?? "—" }} / {{ row.category2 ?? "—" }}</template>
+      </el-table-column>
 
-        <div class="pager">
-          <button class="btn sec" type="button" :disabled="pageNo <= 1" @click="turn(-1)">上一页</button>
-          <button class="btn sec" type="button" :disabled="pageNo >= lastPage" @click="turn(1)">下一页</button>
-          <span class="t-micro pager-note">
-            编号与总价由服务端生成并落库快照；批复走流程，组长在「待办」里通过或退回。
-          </span>
-        </div>
+      <el-table-column label="申请组" width="140">
+        <template #default="{ row }">{{ row.groupNames.join("、") || "未指定组" }}</template>
+      </el-table-column>
+
+      <el-table-column label="金额（元）" width="150" align="right">
+        <template #default="{ row }">
+          <span class="t-num">{{ formatAmount(row.unitPrice) }} × {{ row.quantity ?? "—" }} = <b>{{ formatAmount(row.totalPrice) }}</b></span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="创建" width="140">
+        <template #default="{ row }">
+          <span class="t-num">{{ row.purchaserName ?? "未指定采购人" }}</span>
+          <span class="t-micro">{{ formatStamp(row.createTime) }}</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="操作" width="88" align="right">
+        <template #default="{ row }">
+          <DeleteButton :path="`/procurement/delete?id=${row.id}`" :label="row.name" @deleted="onDeleted" @failed="onDeleteFailed" />
+        </template>
+      </el-table-column>
+
+      <template #empty>
+        <el-empty description="暂无采购单" :image-size="80" />
       </template>
+    </el-table>
+
+    <div class="tbl-foot">
+      <el-pagination
+        :current-page="pageNo"
+        :page-size="pageSize"
+        :total="total"
+        layout="prev, pager, next, total"
+        background
+        @current-change="changePage"
+      />
+      <span class="tbl-count">共 {{ lastPage }} 页</span>
     </div>
   </section>
 
-  <section v-if="detail || detailError" class="card proc-detail">
-    <div class="module-head">
-      <span class="module-tag">采购详情</span>
-      <button class="btn sec" type="button" @click="closeDetail">关闭</button>
-    </div>
-    <div class="module-body">
-      <p v-if="detailError" class="note-err">{{ detailError }}</p>
-      <template v-else-if="detail">
-        <div class="kv">
-          <span class="t-micro">编号</span>
-          <span class="t-mono">{{ detail.code ?? "未取号" }}</span>
-        </div>
-        <div class="kv">
-          <span class="t-micro">名称</span>
-          <strong>{{ detail.name }}</strong>
-        </div>
-        <div class="kv">
-          <span class="t-micro">批复</span>
-          <span class="badge" :class="approvalClass(detail)">{{ procurementApprovalText(detail) }}</span>
-        </div>
-        <div class="kv">
-          <span class="t-micro">分类</span>
-          <span>{{ detail.category1 ?? "—" }} / {{ detail.category2 ?? "—" }}</span>
-        </div>
-        <div class="kv">
-          <span class="t-micro">金额</span>
-          <span class="t-num">
-            {{ formatAmount(detail.unitPrice) }} × {{ detail.quantity ?? "—" }} =
-            <b>{{ formatAmount(detail.totalPrice) }}</b> 元
-          </span>
-        </div>
-        <div class="kv">
-          <span class="t-micro">组别</span>
-          <span>{{ detail.groupNames.join("、") || "未指定组" }}</span>
-        </div>
-        <div class="kv">
-          <span class="t-micro">赛季 / 采购人</span>
-          <span>{{ detail.season ?? "—" }} · {{ detail.purchaserName ?? "未指定采购人" }}</span>
-        </div>
-        <p v-if="detail.purpose" class="t-sm">用途：{{ detail.purpose }}</p>
-      </template>
-    </div>
-  </section>
+  <el-dialog
+    v-if="detail || detailError"
+    :model-value="true"
+    title="采购详情"
+    width="560px"
+    align-center
+    @update:model-value="() => closeDetail()"
+  >
+    <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
+    <el-descriptions v-else-if="detail" :column="1" border>
+      <el-descriptions-item label="编号">{{ detail.code ?? "未取号" }}</el-descriptions-item>
+      <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
+      <el-descriptions-item label="批复">
+        <el-tag :type="approvalTagType(detail)" size="small" disable-transitions>{{ procurementApprovalText(detail) }}</el-tag>
+      </el-descriptions-item>
+      <el-descriptions-item label="分类">{{ detail.category1 ?? "—" }} / {{ detail.category2 ?? "—" }}</el-descriptions-item>
+      <el-descriptions-item label="金额">
+        <span class="t-num">{{ formatAmount(detail.unitPrice) }} × {{ detail.quantity ?? "—" }} = <b>{{ formatAmount(detail.totalPrice) }}</b> 元</span>
+      </el-descriptions-item>
+      <el-descriptions-item label="组别">{{ detail.groupNames.join("、") || "未指定组" }}</el-descriptions-item>
+      <el-descriptions-item label="赛季 / 采购人">{{ detail.season ?? "—" }} · {{ detail.purchaserName ?? "未指定采购人" }}</el-descriptions-item>
+      <el-descriptions-item v-if="detail.purpose" label="用途">{{ detail.purpose }}</el-descriptions-item>
+    </el-descriptions>
+    <template #footer>
+      <el-button @click="closeDetail">关闭</el-button>
+    </template>
+  </el-dialog>
 
   <FormDialog
     :open="formOpen"
@@ -287,77 +268,57 @@ function approvalClass(row: ProcurementRow): string {
     @submit="submitForm"
     @cancel="formOpen = false"
   >
-    <div class="field">
-      <label for="proc-name">物资名称</label>
-      <input id="proc-name" v-model="draft.name" class="input" maxlength="120" placeholder="例：42 步进电机" />
-    </div>
-    <div class="field">
-      <label for="proc-group">申请组别</label>
-      <select id="proc-group" v-model="draft.groupDeptId" class="select">
-        <option :value="null">请选择</option>
-        <option v-for="group in myGroups" :key="group.deptId" :value="group.deptId">{{ group.name }}</option>
-      </select>
-      <span class="hint">
-        {{ myGroups.length === 0
-          ? "你不在任何组里，需要管理员先把你加入组才能申请采购。"
-          : "只列你有权申请的组；跨组采购请先和对方组长对过预算。" }}
-      </span>
-    </div>
-    <div class="field">
-      <label for="proc-season">赛季</label>
-      <input id="proc-season" v-model="draft.season" class="input" maxlength="32" />
-      <span class="hint">赛季是编号的一部分（{{ draft.season || "赛季" }}-分类-流水号），填错会分到另一段号。</span>
-    </div>
-    <div class="field">
-      <label for="proc-cat1">一级分类</label>
-      <select id="proc-cat1" v-model="draft.category1" class="select">
-        <option v-for="category in PROCUREMENT_CATEGORIES" :key="category.name" :value="category.name">
-          {{ category.name }}（{{ category.abbr }}）
-        </option>
-      </select>
-    </div>
-    <div class="field">
-      <label for="proc-cat2">二级分类（可选）</label>
-      <input id="proc-cat2" v-model="draft.category2" class="input" maxlength="64" placeholder="例：步进电机" />
-    </div>
-    <div class="field">
-      <label for="proc-qty">数量</label>
-      <input id="proc-qty" v-model="draft.quantity" class="input" inputmode="decimal" placeholder="留空按 1 计" />
-    </div>
-    <div class="field">
-      <label for="proc-price">单价（元）</label>
-      <input id="proc-price" v-model="draft.unitPrice" class="input" inputmode="decimal" placeholder="留空则总价也为空" />
-      <span class="hint">总价由服务端算并落快照；前端不显示自算金额，避免和历史对账口径打架。</span>
-    </div>
-    <div class="field">
-      <label for="proc-purpose">用途</label>
-      <input id="proc-purpose" v-model="draft.purpose" class="input" maxlength="200" />
-    </div>
-    <div class="field">
-      <label for="proc-link">购买链接（可选）</label>
-      <input id="proc-link" v-model="draft.purchaseLink" class="input" maxlength="500" placeholder="https://" />
-    </div>
+    <el-form label-position="top" @submit.prevent="submitForm">
+      <el-form-item label="物资名称" required>
+        <el-input v-model="draft.name" maxlength="120" placeholder="例：42 步进电机" />
+      </el-form-item>
+      <el-form-item label="申请组别" required>
+        <el-select v-model="draft.groupDeptId" placeholder="请选择" style="width: 100%">
+          <el-option :value="null" label="请选择" />
+          <el-option v-for="group in myGroups" :key="group.deptId" :value="group.deptId" :label="group.name" />
+        </el-select>
+        <span v-if="myGroups.length === 0" class="hint">你不在任何组里，需要管理员先把你加入组才能申请采购。</span>
+      </el-form-item>
+      <el-form-item label="赛季">
+        <el-input v-model="draft.season" maxlength="32" />
+      </el-form-item>
+      <el-form-item label="一级分类">
+        <el-select v-model="draft.category1" style="width: 100%">
+          <el-option v-for="category in PROCUREMENT_CATEGORIES" :key="category.name" :value="category.name" :label="`${category.name}（${category.abbr}）`" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="二级分类">
+        <el-input v-model="draft.category2" maxlength="64" placeholder="例：步进电机" />
+      </el-form-item>
+      <el-form-item label="数量">
+        <el-input v-model="draft.quantity" inputmode="decimal" placeholder="留空按 1 计" />
+      </el-form-item>
+      <el-form-item label="单价（元）">
+        <el-input v-model="draft.unitPrice" inputmode="decimal" placeholder="留空则总价也为空" />
+      </el-form-item>
+      <el-form-item label="用途">
+        <el-input v-model="draft.purpose" maxlength="200" />
+      </el-form-item>
+      <el-form-item label="购买链接">
+        <el-input v-model="draft.purchaseLink" maxlength="500" placeholder="https://" />
+      </el-form-item>
+    </el-form>
   </FormDialog>
 </template>
 
 <style scoped>
-.proc-filter {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--c-text-2);
+.module-title {
+  font-size: var(--fs-18);
+  font-weight: 700;
+  color: var(--c-ink);
 }
-.proc-sum { margin-left: auto; color: var(--c-text-2); }
-.proc-list { display: grid; gap: var(--sp-2); }
-.proc-code { color: var(--c-text-3); }
-.task-name { font-size: 15px; }
-.proc-meta { margin: 4px 0 0; color: var(--c-text-3); }
-.pager {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin-top: var(--sp-3);
-  flex-wrap: wrap;
+.proc-sum {
+  color: var(--c-text-3);
 }
-.pager-note { color: var(--c-text-3); line-height: 1.6; }
+.hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--c-text-4);
+  font-size: var(--fs-12);
+}
 </style>

@@ -1,18 +1,7 @@
 <script setup lang="ts">
-/**
- * 成员页（Element Plus 白标示范页 + 按组菜单契约的可视验证）。
- *
- * 这一页只做两件事，且都能在本机无凭据时看到结果：
- * 1. 调 /admin-api/foray/me/groups，把「我是哪个组、能看哪些菜单」渲染出来 ——
- *    菜单可见性由后端算，前端不重复一份判定逻辑；
- * 2. 用 Element Plus 的 table / tag / button 渲染一份成员表，
- *    全部依靠 shared/styles/element/index.css 的白标主题（零圆角、黄主按钮）。
- *
- * 数据来源仍是 mock：本机没有飞书凭据也不影响，登录走 mock 端点拿 yudao 令牌。
- */
 import { onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { forayApi, forayFetch } from "../../shared/element/theme";
+import { forayFetch } from "../../shared/element/theme";
 
 interface MenuItem {
   href: string;
@@ -44,7 +33,6 @@ const groupMenu = ref<GroupMenu | null>(null);
 const rows = ref<UserRow[]>([]);
 const errorText = ref("");
 
-/** 组编码 → 中文名，只用于展示；判定逻辑不在这里。 */
 const GROUP_LABEL: Record<string, string> = {
   MECHANICAL: "机械",
   HARDWARE: "硬件",
@@ -81,28 +69,19 @@ onMounted(load);
     </div>
 
     <div class="module-body">
-      <p class="t-sm" v-if="errorText">接口未就绪：{{ errorText }}</p>
+      <p v-if="errorText" class="note-err">{{ errorText }}</p>
 
       <template v-if="groupMenu">
         <p class="t-sm">
-          当前身份 <strong>{{ groupMenu.role }}</strong>，
-          可见组
-          <template v-if="groupMenu.viewableGroups.length">
-            <el-tag
-              v-for="group in groupMenu.viewableGroups"
-              :key="group"
-              class="mr-2"
-              effect="plain"
-            >
+          当前身份 <strong>{{ groupMenu.role }}</strong>，可见组
+          <span class="row">
+            <el-tag v-for="group in groupMenu.viewableGroups" :key="group" effect="plain" disable-transitions>
               {{ GROUP_LABEL[group] ?? group }}
             </el-tag>
-          </template>
-          <span v-else class="t-sm">（未绑定组，按访客口径只看到工作台与日程）</span>
+            <span v-if="!groupMenu.viewableGroups.length" class="t-sm">（未绑定组，按访客口径）</span>
+          </span>
         </p>
-
-        <p class="t-sm">
-          后端下发的菜单：{{ groupMenu.menus.join(" / ") }}
-        </p>
+        <p class="t-sm">后端下发的菜单：{{ groupMenu.menus.join(" / ") }}</p>
       </template>
 
       <el-table :data="rows" size="small" border>
@@ -112,16 +91,13 @@ onMounted(load);
         <el-table-column prop="email" label="邮箱" />
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="row.status === 0 ? 'success' : 'info'" size="small">
+            <el-tag :type="row.status === 0 ? 'success' : 'info'" size="small" disable-transitions>
               {{ row.status === 0 ? "启用" : "停用" }}
             </el-tag>
           </template>
         </el-table-column>
       </el-table>
 
-      <p class="t-sm">
-        接口：<code>{{ forayApi("/me/groups") }}</code>。示例按钮演示白标主按钮口径。
-      </p>
       <el-button type="primary" @click="load">刷新</el-button>
     </div>
   </section>

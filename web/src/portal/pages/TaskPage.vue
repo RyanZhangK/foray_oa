@@ -1,30 +1,16 @@
 <script setup lang="ts">
 /**
- * 事项列表页。
- *
- * 只读列表 + 分页，理由：事项的写操作（提交验收、验收通过/退回）都走 Flowable 流程，
- * 而流程节点、候选人、权限面都在后端裁决。在列表页放一个「提交验收」按钮，
- * 等于在前端复制一份「谁能验收谁」的规则——那条规则刚在阶段 2 被拍板为「组长只验收本组」，
- * 前端抄一份就一定会漂移。验收入口放在 BPM 待办里（工作台卡片已指向那里）。
- *
- * 临期 / 逾期标记直接读后端字段：72 小时口径只在阶段 0 对照表里定义过一次，
- * 前端重算一次就会在某个边界上与后端打架。
- *
- * 「新建事项」只填业务字段，默认值都取后端口径（优先级 P2、执行状态未开始、
- * 截止按「仅日期」），不在这里预设任何状态推进——状态怎么变是流程的事。
+ * 事项列表页：只读列表 + 分页 + 新建。
+ * 写操作（验收、状态推进）走 Flowable 流程，入口在 BPM 待办；临期/逾期直接读后端字段。
  */
 import { computed, ref } from "vue";
 import {
-  dateArrayText,
-  dueText,
   FORAY_GROUPS,
   forayPost,
-  formatStamp,
-  dateArrayToInput,
   inputToDateArray,
-  localInputToMillis,
   TASK_PRIORITIES,
   taskStatusText,
+  dueText,
   useForayQuery,
   type PageResult,
   type ProjectRow,
@@ -49,10 +35,8 @@ const total = computed(() => query.data.value?.total ?? 0);
 const visible = computed(() => (onlyLate.value ? rows.value.filter((row) => row.overdue || row.dueSoon) : rows.value));
 const lastPage = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
 
-function turn(delta: number): void {
-  const next = pageNo.value + delta;
-  if (next < 1 || next > lastPage.value) return;
-  pageNo.value = next;
+function changePage(page: number): void {
+  pageNo.value = page;
   void query.reload();
 }
 
@@ -68,7 +52,6 @@ const submitting = ref(false);
 const formError = ref("");
 const formNotice = ref("");
 
-/** 只收后端必填项 + 常用的业务字段；其余字段（协作组、负责人）留到编辑接口再做。 */
 const draft = ref({
   name: "",
   priority: "P2",
@@ -80,21 +63,13 @@ const draft = ref({
 
 const depts = useForayQuery<Record<string, number>>(() => "/me/depts");
 
-/** 可选的组：我可见的那几个。主责组跟着项目走，这里只选协作组。 */
+/** 可选的协作组：我可见的那几个；主责组跟着项目走。 */
 const collabOptions = computed(() =>
   FORAY_GROUPS.filter((group) => depts.data.value?.[group.name] !== undefined).map((group) => ({
     name: group.name,
     deptId: depts.data.value?.[group.name] as number,
   })),
 );
-
-/**
- * 事项页不做负责人多选。
- *
- * 能选的负责人得是「本项目所在组的成员」，而组→成员的接口这一轮没有开；
- * 硬塞一个成员下拉就得在前端复制一份权限判断。负责人留到编辑接口或由组长在事项详情里指定，
- * 所以提交时不发「负责人」字段，后端就不写负责人，负责人留空不影响事项本身。
- */
 
 const projectOptions = computed(() => projects.data.value?.list ?? []);
 
@@ -130,8 +105,6 @@ async function submitForm(): Promise<void> {
   formError.value = "";
   submitting.value = true;
   try {
-    // 主责组传「你选的那个项目的主责组」，所以换项目就换主责组；
-    // 没选项目时后端会给它自己那句「主责组不能为空」，前端不复制一份措辞不同的校验话术。
     const picked = projectOptions.value.find((project) => project.id === draft.value.projectId);
     const body: Record<string, unknown> = {
       name: draft.value.name.trim(),
@@ -144,12 +117,11 @@ async function submitForm(): Promise<void> {
     const due = inputToDateArray(draft.value.dueDate);
     if (due) {
       body.dueDate = due;
-      // 只填到日 → 精确到日，不让后端把 00:00 当精确时刻
       body.duePrecision = 1;
     }
     await forayPost("/task/create", body);
     formOpen.value = false;
-    formNotice.value = `已新建事项「${draft.value.name.trim()}」，默认「未开始 / P2」；状态的推进走验收流程。`;
+    formNotice.value = `已新建事项「${draft.value.name.trim()}」。`;
     await query.reload();
   } catch (problem) {
     formError.value = problem instanceof Error ? problem.message : String(problem);
@@ -158,112 +130,132 @@ async function submitForm(): Promise<void> {
   }
 }
 
-/** 优先级只用 P0~P3 四个值；后端存字符串，`.prio[data-p]` 里按这个属性上色。 */
 function priorityOf(row: TaskRow): string {
   return ["P0", "P1", "P2", "P3"].includes(row.priority) ? row.priority : "P2";
+}
+
+function priorityTagType(priority: string): "danger" | "warning" | "primary" | "info" {
+  if (priority === "P0") return "danger";
+  if (priority === "P1") return "warning";
+  if (priority === "P2") return "primary";
+  return "info";
+}
+
+function statusTagType(row: TaskRow): "success" | "warning" | "danger" | "info" | "primary" {
+  if (row.acceptResult === 1) return "success";
+  if (row.acceptResult === 2) return "warning";
+  if (row.acceptResult === 3) return "info";
+  if (row.execStatus === 2) return "danger";
+  if (row.execStatus === 3) return "success";
+  if (row.execStatus === 1) return "primary";
+  return "info";
+}
+
+function setDueDate(value: unknown): void {
+  draft.value.dueDate = typeof value === "string" ? value : "";
 }
 </script>
 
 <template>
   <section class="card">
-    <div class="module-head">
-      <span class="module-tag">事项</span>
-      <span class="t-sm">{{ total }} 条 · 第 {{ pageNo }} / {{ lastPage }} 页</span>
-      <label class="task-filter t-micro">
-        <input v-model="onlyLate" type="checkbox" />
-        只看临期与逾期
-      </label>
-      <button class="btn" type="button" @click="openForm">新建事项</button>
+    <div class="row" style="justify-content: space-between">
+      <div class="row">
+        <h2 class="module-title">事项</h2>
+        <el-tag type="info" effect="plain">{{ total }} 条</el-tag>
+      </div>
+      <div class="row">
+        <el-checkbox v-model="onlyLate">只看临期与逾期</el-checkbox>
+        <el-button type="primary" @click="openForm">新建事项</el-button>
+      </div>
     </div>
 
-    <div class="module-body">
-      <p v-if="formNotice" class="note-ok">{{ formNotice }}</p>
-      <p v-if="query.loading.value" class="t-sm">加载中…</p>
-      <p v-else-if="query.error.value" class="note-err">{{ query.error.value }}</p>
+    <p v-if="formNotice" class="note-ok">{{ formNotice }}</p>
+    <p v-else-if="query.error.value" class="note-err">{{ query.error.value }}</p>
 
-      <template v-else>
-        <p v-if="rows.length === 0" class="t-sm">这一组还没有事项。事项由组长在项目下创建。</p>
+    <el-table :data="visible" v-loading="query.loading.value" row-key="id">
+      <el-table-column label="优先级" width="88">
+        <template #default="{ row }">
+          <el-tag :type="priorityTagType(priorityOf(row))" size="small" disable-transitions>
+            {{ priorityOf(row) }}
+          </el-tag>
+        </template>
+      </el-table-column>
 
-        <div v-else class="task-list">
-          <article
-            v-for="row in visible"
-            :key="row.id"
-            class="task-row"
-            :class="{ 'is-late': row.overdue, 'is-soon': !row.overdue && row.dueSoon }"
-          >
-            <div class="row-main">
-              <span class="prio" :data-p="priorityOf(row)">{{ priorityOf(row) }}</span>
-              <strong class="task-name">{{ row.name }}</strong>
-              <span class="badge" :class="row.acceptResult === 1 ? 'ok' : row.overdue ? 'danger' : 'neutral'">
-                {{ taskStatusText(row) }}
-              </span>
-              <span v-if="row.dueSoon" class="badge warn">临期</span>
-              <span v-if="row.overdue" class="badge danger">逾期</span>
-              <!-- 来源标记：旧门户只读窗口做差异回查时要一眼看出这条是飞书里就有的还是新填的。
-                   title 里带旧记录编号，点开浏览器提示就能回到旧门户对上那一条。 -->
-              <span v-if="row.legacyId" class="badge neutral" :title="`来源：旧飞书记录 ${row.legacyId}`">迁入</span>
-            </div>
-            <div class="row-side">
-              <span class="t-micro">{{ row.ownerDeptName ?? "未分配组" }}</span>
-              <span class="t-micro">{{ row.projectName ?? "未挂项目" }}</span>
-              <span class="t-num">截止 {{ dueText(row) }}</span>
-              <DeleteButton :path="`/task/delete?id=${row.id}`" :label="row.name" @deleted="onDeleted" @failed="onDeleteFailed" />
-            </div>
-            <p v-if="row.blockerNote" class="t-sm task-blocker">受阻原因：{{ row.blockerNote }}</p>
-          </article>
+      <el-table-column label="事项" min-width="260">
+        <template #default="{ row }">
+          <div class="stack" style="gap: 6px">
+            <span class="t-name">{{ row.name }}</span>
+            <span class="row" style="gap: 6px">
+              <el-tag :type="statusTagType(row)" size="small" disable-transitions>{{ taskStatusText(row) }}</el-tag>
+              <el-tag v-if="row.dueSoon && !row.overdue" type="warning" size="small" disable-transitions>临期</el-tag>
+              <el-tag v-if="row.overdue" type="danger" size="small" disable-transitions>逾期</el-tag>
+              <el-tag v-if="row.legacyId" type="info" size="small" effect="plain" disable-transitions :title="`来源：旧飞书记录 ${row.legacyId}`">迁入</el-tag>
+            </span>
+            <span v-if="row.blockerNote" class="blocker">{{ row.blockerNote }}</span>
+          </div>
+        </template>
+      </el-table-column>
 
-          <p v-if="visible.length === 0" class="t-sm">本页没有临期或逾期的事项。</p>
-        </div>
+      <el-table-column label="主责组" width="110">
+        <template #default="{ row }">{{ row.ownerDeptName ?? "未分配组" }}</template>
+      </el-table-column>
 
-        <div class="pager">
-          <button class="btn sec" type="button" :disabled="pageNo <= 1" @click="turn(-1)">上一页</button>
-          <button class="btn sec" type="button" :disabled="pageNo >= lastPage" @click="turn(1)">下一页</button>
-          <span class="t-micro pager-note">
-            验收走流程：组长在「待办」里通过或退回，驳回要写原因；这里只读不写，避免前端复制一份权限规则。
-          </span>
-        </div>
+      <el-table-column label="项目" width="130">
+        <template #default="{ row }">{{ row.projectName ?? "未挂项目" }}</template>
+      </el-table-column>
+
+      <el-table-column label="截止" width="130">
+        <template #default="{ row }"><span class="t-num">{{ dueText(row) }}</span></template>
+      </el-table-column>
+
+      <el-table-column label="操作" width="88" align="right">
+        <template #default="{ row }">
+          <DeleteButton :path="`/task/delete?id=${row.id}`" :label="row.name" @deleted="onDeleted" @failed="onDeleteFailed" />
+        </template>
+      </el-table-column>
+
+      <template #empty>
+        <el-empty description="暂无事项" :image-size="80" />
       </template>
+    </el-table>
+
+    <div class="tbl-foot">
+      <el-pagination
+        :current-page="pageNo"
+        :page-size="pageSize"
+        :total="total"
+        layout="prev, pager, next, total"
+        background
+        @current-change="changePage"
+      />
+      <span class="tbl-count">共 {{ lastPage }} 页</span>
     </div>
   </section>
 
-  <section v-if="detail || detailError" class="card task-detail">
-    <div class="module-head">
-      <span class="module-tag">事项详情</span>
-      <button class="btn sec" type="button" @click="closeDetail">关闭</button>
-    </div>
-    <div class="module-body">
-      <p v-if="detailError" class="note-err">{{ detailError }}</p>
-      <template v-else-if="detail">
-        <div class="kv">
-          <span class="t-micro">名称</span>
-          <strong>{{ detail.name }}</strong>
-        </div>
-        <div class="kv">
-          <span class="t-micro">状态</span>
-          <span class="badge" :class="detail.acceptResult === 1 ? 'ok' : detail.overdue ? 'danger' : 'neutral'">
-            {{ taskStatusText(detail) }}
-          </span>
-        </div>
-        <div class="kv">
-          <span class="t-micro">主责组</span>
-          <span>{{ detail.ownerDeptName ?? "未分配组" }}</span>
-        </div>
-        <div class="kv">
-          <span class="t-micro">项目</span>
-          <span>{{ detail.projectName ?? "未挂项目" }}</span>
-        </div>
-        <div class="kv">
-          <span class="t-micro">截止</span>
-          <span class="t-num">{{ dueText(detail) }}</span>
-        </div>
-        <div class="kv">
-          <span class="t-micro">优先级</span>
-          <span>{{ detail.priority ?? "—" }}</span>
-        </div>
-        <p v-if="detail.blockerNote" class="t-sm task-blocker">受阻原因：{{ detail.blockerNote }}</p>
-      </template>
-    </div>
-  </section>
+  <el-dialog
+    v-if="detail || detailError"
+    :model-value="true"
+    title="事项详情"
+    width="520px"
+    align-center
+    @update:model-value="() => closeDetail()"
+  >
+    <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
+    <el-descriptions v-else-if="detail" :column="1" border>
+      <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
+      <el-descriptions-item label="状态">
+        <el-tag :type="statusTagType(detail)" size="small" disable-transitions>{{ taskStatusText(detail) }}</el-tag>
+      </el-descriptions-item>
+      <el-descriptions-item label="主责组">{{ detail.ownerDeptName ?? "未分配组" }}</el-descriptions-item>
+      <el-descriptions-item label="项目">{{ detail.projectName ?? "未挂项目" }}</el-descriptions-item>
+      <el-descriptions-item label="截止"><span class="t-num">{{ dueText(detail) }}</span></el-descriptions-item>
+      <el-descriptions-item label="优先级">{{ detail.priority ?? "—" }}</el-descriptions-item>
+      <el-descriptions-item v-if="detail.blockerNote" label="受阻原因">{{ detail.blockerNote }}</el-descriptions-item>
+    </el-descriptions>
+    <template #footer>
+      <el-button @click="closeDetail">关闭</el-button>
+    </template>
+  </el-dialog>
 
   <FormDialog
     :open="formOpen"
@@ -274,73 +266,52 @@ function priorityOf(row: TaskRow): string {
     @submit="submitForm"
     @cancel="formOpen = false"
   >
-    <div class="field">
-      <label for="task-name">事项名称</label>
-      <input id="task-name" v-model="draft.name" class="input" maxlength="120" placeholder="例：机械臂夹爪装配" />
-    </div>
-    <div class="field">
-      <label for="task-project">所属项目（决定主责组）</label>
-      <select id="task-project" v-model="draft.projectId" class="select">
-        <option :value="null">请选择项目</option>
-        <option v-for="project in projectOptions" :key="project.id" :value="project.id">
-          {{ project.name }}（主责组 {{ project.ownerDeptName ?? "未分配" }}）
-        </option>
-      </select>
-      <span class="hint">
-        主责组跟着项目走——只有这样主责组才一定是你有权写的组；没有项目就没有主责组，后端会拒绝。
-      </span>
-    </div>
-    <div class="field">
-      <label for="task-priority">优先级</label>
-      <select id="task-priority" v-model="draft.priority" class="select">
-        <option v-for="level in TASK_PRIORITIES" :key="level" :value="level">{{ level }}</option>
-      </select>
-    </div>
-    <div class="field">
-      <span class="label">协作组（可选）</span>
-      <div class="form-checks">
-        <label v-for="group in collabOptions" :key="group.deptId" class="form-check">
-          <input v-model="draft.collabDeptIds" type="checkbox" :value="group.deptId" />
-          {{ group.name }}
-        </label>
-      </div>
-      <span class="hint">协作组的人也能在列表里看到这条事项，但改不了它的状态。</span>
-    </div>
-    <div class="field">
-      <label for="task-due">截止日期（可选）</label>
-      <input id="task-due" v-model="draft.dueDate" class="input" type="date" />
-      <span class="hint">只填到日，精确到日；填了日期才参与 72 小时临期与逾期判定。</span>
-    </div>
-    <div class="field">
-      <label for="task-desc">描述（可选）</label>
-      <textarea id="task-desc" v-model="draft.description" class="textarea" maxlength="500"></textarea>
-    </div>
+    <el-form label-position="top" @submit.prevent="submitForm">
+      <el-form-item label="事项名称" required>
+        <el-input v-model="draft.name" maxlength="120" placeholder="例：机械臂夹爪装配" />
+      </el-form-item>
+      <el-form-item label="所属项目（决定主责组）">
+        <el-select v-model="draft.projectId" placeholder="请选择项目" style="width: 100%">
+          <el-option :value="null" label="请选择项目" />
+          <el-option v-for="project in projectOptions" :key="project.id" :value="project.id" :label="`${project.name}（主责组 ${project.ownerDeptName ?? '未分配'}）`" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="优先级">
+        <el-select v-model="draft.priority" style="width: 100%">
+          <el-option v-for="level in TASK_PRIORITIES" :key="level" :value="level" :label="level" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="协作组（可选）">
+        <el-select v-model="draft.collabDeptIds" multiple collapse-tags placeholder="选择协作组" style="width: 100%">
+          <el-option v-for="group in collabOptions" :key="group.deptId" :value="group.deptId" :label="group.name" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="截止日期（可选）">
+        <el-date-picker
+          :model-value="draft.dueDate"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="选择日期"
+          style="width: 100%"
+          @update:model-value="setDueDate"
+        />
+      </el-form-item>
+      <el-form-item label="描述（可选）">
+        <el-input v-model="draft.description" type="textarea" :rows="3" maxlength="500" />
+      </el-form-item>
+    </el-form>
   </FormDialog>
 </template>
 
 <style scoped>
-.task-filter {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--c-text-2);
+.module-title {
+  font-size: var(--fs-18);
+  font-weight: 700;
+  color: var(--c-ink);
 }
-.task-list { display: grid; gap: var(--sp-2); }
-.task-name { font-size: 15px; }
-.task-blocker { margin: 4px 0 0; color: var(--c-danger); }
-/* 临期 / 逾期左条：沿用 components.css 里 task-row::before 的同一根 3px 竖条，
-   只换颜色，不新增一套行结构（与工作台页保持同一视觉语言） */
-:deep(.task-row.is-late)::before,
-:deep(.task-row.is-soon)::before { transform: scaleY(1); }
-:deep(.task-row.is-late)::before { background: var(--c-danger); }
-:deep(.task-row.is-soon)::before { background: var(--c-warn); }
-.pager {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin-top: var(--sp-3);
-  flex-wrap: wrap;
+
+.blocker {
+  color: var(--c-danger);
+  font-size: var(--fs-12);
 }
-.pager-note { color: var(--c-text-3); line-height: 1.6; }
 </style>
