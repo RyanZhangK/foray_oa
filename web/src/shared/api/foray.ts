@@ -418,3 +418,61 @@ export async function forayPost<T>(path: string, body?: unknown): Promise<T> {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
+
+// --- 项目与日程 -----------------------------------------------------------
+
+export interface ProjectRow {
+  id: number;
+  name: string;
+  description: string | null;
+  ownerDeptId: number | null;
+  ownerDeptName: string | null;
+  planStart: DateArray | null;
+  planEnd: DateArray | null;
+  /** 筹备中 / 进行中 / 已结束 / 已归档 —— 字符串枚举，不是数字。 */
+  status: string;
+  collabDeptIds: number[];
+  ownerUserIds: number[];
+  done: number;
+  total: number;
+  /** 整数百分比；零分母时后端给 null，页面显示「暂无事项」而不是 0%。 */
+  percent: number | null;
+  /** 后端已经算好「3/8」或「暂无事项」这类展示串，页面直接显示。 */
+  progressDisplay: string;
+  createTime: number;
+}
+
+export interface ScheduleRow {
+  id: number;
+  name: string;
+  startTime: number | null;
+  endTime: number | null;
+  allDay: boolean | null;
+  kind: string | null;
+  location: string | null;
+  projectId: number | null;
+  projectName: string | null;
+  status: number;
+  /** 后端已把 正常/已取消 等字样算好，页面不自己映射。 */
+  statusText: string;
+  groupDeptIds: number[];
+  participantUserIds: number[];
+  description: string | null;
+  createTime: number;
+}
+
+/** 项目状态对应的徽标色；未知状态一律 neutral，不要静默当「进行中」。 */
+export function projectStatusClass(status: string): string {
+  if (status === "进行中") return "ok";
+  if (status === "筹备中") return "warn";
+  if (status === "已归档") return "neutral";
+  return "neutral";
+}
+
+/** 日程时间段：整天日程只显示日期，否则显示到分钟。 */
+export function scheduleSpanText(row: ScheduleRow): string {
+  if (row.allDay) {
+    return `${formatStamp(row.startTime)} 全天`;
+  }
+  return `${formatStamp(row.startTime)} → ${formatStamp(row.endTime)}`;
+}

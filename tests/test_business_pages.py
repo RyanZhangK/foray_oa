@@ -145,3 +145,48 @@ def test_attendance_page_has_no_manual_hours_edit() -> None:
     # 真正要防的是出现输入框 / 提交时长的请求。
     for forbidden in ("v-model=\"hours\"", "/attendance/hours", "手动调整时长", "manual-hours"):
         assert forbidden not in text, f"考勤页出现「{forbidden}」，违背严格口径"
+
+
+def test_project_and_schedule_fields_match_backend_vo() -> None:
+    """项目页 / 日程页的字段名必须与后端 VO 对齐（改名时编译期不报、页面白屏）。"""
+    api = read(API)
+    for iface, vo_name in (
+        ("ProjectRow", "ForayProjectRespVO.java"),
+        ("ScheduleRow", "ForayScheduleRespVO.java"),
+    ):
+        block = api.split(f"export interface {iface} {{")[1].split("}")[0]
+        frontend = set(re.findall(r"^\s+(\w+)[?]?:", block, re.MULTILINE))
+        backend = field_names(read(list(SERVER.glob(f"**/{vo_name}"))[0]))
+        missing = sorted(frontend - backend)
+        assert not missing, f"{iface} 里这些字段后端没有：{missing}"
+
+
+def test_project_page_uses_backend_progress_display() -> None:
+    """零分母显示「暂无事项」而不是 0%：完成率展示串由后端给，页面不自己拼。"""
+    text = read(PAGES / "ProjectPage.vue")
+    assert "progressDisplay" in text, "项目页必须显示后端给的「暂无事项 / 3/8」口径"
+    code = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    code = re.sub(r"<style.*?</style>", "", code, flags=re.DOTALL)
+    assert not re.search(r"row\.done\s*/\s*row\.total", code), (
+        "项目页在自算完成率，零分母时会显示 0%"
+    )
+
+
+def test_schedule_page_uses_backend_status_text() -> None:
+    """日程状态有一组兼容别名（待进行/进行中/已结束 → 正常），归一逻辑只在后端。"""
+    text = read(PAGES / "SchedulePage.vue")
+    assert "statusText" in text, "日程页必须显示后端给的 statusText"
+    # 只看会执行的代码：注释里解释「别名归一在后端」是必要的说明，不该判违规
+    code = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    code = re.sub(r"<!--.*?-->", "", code, flags=re.DOTALL)
+    code = re.sub(r"<style.*?</style>", "", code, flags=re.DOTALL)
+    assert "待进行" not in code and "已结束" not in code, (
+        "日程页自己映射了状态别名，与后端 statusText 口径分叉"
+    )
+
+
+def test_all_nav_pages_are_implemented() -> None:
+    """导航里每一项都应落到真实页面；占位表应已清空。"""
+    app = read(APP)
+    pending_block = app.split("const PENDING: Record<string, string> = {")[1].split("};")[0]
+    assert pending_block.strip() == "", f"仍有占位页未实现：{pending_block.strip()}"

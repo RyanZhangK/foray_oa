@@ -16,8 +16,10 @@ import LoginPage from "./portal/pages/LoginPage.vue";
 import MemberPage from "./portal/pages/MemberPage.vue";
 import MigrationReportPage from "./portal/pages/MigrationReportPage.vue";
 import OverviewPage from "./portal/pages/OverviewPage.vue";
+import ProjectPage from "./portal/pages/ProjectPage.vue";
 import ProcurementPage from "./portal/pages/ProcurementPage.vue";
 import QualityPage from "./portal/pages/QualityPage.vue";
+import SchedulePage from "./portal/pages/SchedulePage.vue";
 import TaskPage from "./portal/pages/TaskPage.vue";
 import WorkbenchPage from "./portal/pages/WorkbenchPage.vue";
 import {
@@ -63,6 +65,8 @@ const PAGES: Record<string, unknown> = {
   "/attendance": AttendancePage,
   "/overview": OverviewPage,
   "/": WorkbenchPage,
+  "/projects": ProjectPage,
+  "/schedule": SchedulePage,
   "/tasks": TaskPage,
   "/procurement": ProcurementPage,
   "/quality": QualityPage,
@@ -75,8 +79,6 @@ const PAGES: Record<string, unknown> = {
  * 「改名要改两地」的债（tests/test_web_scaffold.py 会盯这个）。
  */
 const PENDING: Record<string, string> = {
-  "/projects": "项目与事项的读写接口自阶段 2 起可用，前端列表页排在本阶段之后；当前数据可从工作台与运维看板看到。",
-  "/schedule": "日程接口可用，前端页面与甘特视图待补。",
 };
 
 function go(href: string): void {
