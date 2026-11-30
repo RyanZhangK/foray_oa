@@ -72,10 +72,11 @@ def test_结论4_全站响应式加打卡页():
     assert "44px" in 段, "结论 4 应写明点击区下限 44px"
 
 
-def test_结论5_白标主题():
+def test_结论5_前端改现代框架重制():
     段 = 第7节()
-    assert "4.3-1" in 段 and "白标主题" in 段, "结论 5 应选 4.3-1 白标主题"
-    assert "tokens,base,shell,components" in 段 or "tokens.css" in 段, "结论 5 应指向已落地的设计系统文件"
+    # 已作废「白标主题 / 保留旧门户视觉」的老结论，改为在现代 UI 框架上重制
+    assert "白标" in 段 and "重制" in 段, "结论 5 应记录前端从白标方案改为重制"
+    assert "theme" in 段 and "session" in 段, "结论 5 应保留可复用的 fetch 封装与登录态"
 
 
 def test_字体改为鸿蒙且不迁二进制():
