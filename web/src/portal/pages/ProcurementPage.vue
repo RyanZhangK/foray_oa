@@ -14,13 +14,19 @@
  */
 import { computed, ref } from "vue";
 import {
+  amountInput,
+  FORAY_GROUPS,
+  forayPost,
   formatAmount,
   formatStamp,
+  inputToDateArray,
+  PROCUREMENT_CATEGORIES,
   procurementApprovalText,
   useForayQuery,
   type PageResult,
   type ProcurementRow,
 } from "../../shared/api/foray";
+import FormDialog from "../../shared/ui/FormDialog.vue";
 
 const pageNo = ref(1);
 const pageSize = ref(20);
@@ -55,6 +61,93 @@ function turn(delta: number): void {
   void query.reload();
 }
 
+// --- 新建采购 -------------------------------------------------------------
+
+const thisSeason = `${new Date().getFullYear()}赛季`;
+
+/**
+ * 组下拉只列「我有权申请的组」，值用部门编号。
+ *
+ * 组名到部门编号这层翻译必须由后端给（`/foray/me/depts`）：采购的 group_dept_ids
+ * 存的是 system_dept.id，前端硬编码组名到 id 的映射在换库或加组后会静默错。
+ */
+const depts = useForayQuery<Record<string, number>>(() => "/me/depts");
+const myGroups = computed(() =>
+  FORAY_GROUPS.filter((group) => depts.data.value?.[group.name] !== undefined).map((group) => ({
+    name: group.name,
+    deptId: depts.data.value?.[group.name] as number,
+  })),
+);
+
+const formOpen = ref(false);
+const submitting = ref(false);
+const formError = ref("");
+const formNotice = ref("");
+
+const draft = ref({
+  name: "",
+  groupDeptId: null as number | null,
+  season: thisSeason,
+  category1: "其他",
+  category2: "",
+  quantity: "",
+  unitPrice: "",
+  purpose: "",
+  purchaseLink: "",
+});
+
+function openForm(): void {
+  draft.value = {
+    name: "",
+    groupDeptId: null,
+    season: thisSeason,
+    category1: "其他",
+    category2: "",
+    quantity: "",
+    unitPrice: "",
+    purpose: "",
+    purchaseLink: "",
+  };
+  formError.value = "";
+  formNotice.value = "";
+  formOpen.value = true;
+  void depts.reload();
+}
+
+async function submitForm(): Promise<void> {
+  if (submitting.value) return;
+  formError.value = "";
+  if (myGroups.value.length === 0) {
+    formError.value = "你在任何一个组里都没有采购权限，请找管理员确认你的组。";
+    return;
+  }
+  submitting.value = true;
+  try {
+    const body: Record<string, unknown> = {
+      name: draft.value.name.trim(),
+      season: draft.value.season.trim(),
+      category1: draft.value.category1,
+      category2: draft.value.category2.trim() || null,
+      purpose: draft.value.purpose.trim() || null,
+      purchaseLink: draft.value.purchaseLink.trim() || null,
+      // 单组申请：多组勾选后端支持，但跨组申请需要组长之间先对过预算，先只放单选。
+      groupDeptIds: draft.value.groupDeptId === null ? [] : [draft.value.groupDeptId],
+    };
+    const quantity = amountInput(draft.value.quantity);
+    if (quantity !== null) body.quantity = quantity;
+    const unitPrice = amountInput(draft.value.unitPrice);
+    if (unitPrice !== null) body.unitPrice = unitPrice;
+    await forayPost("/procurement/create", body);
+    formOpen.value = false;
+    formNotice.value = `已新建采购「${draft.value.name.trim()}」，编号由服务端取号，批复走组长待办。`;
+    await query.reload();
+  } catch (problem) {
+    formError.value = problem instanceof Error ? problem.message : String(problem);
+  } finally {
+    submitting.value = false;
+  }
+}
+
 function approvalClass(row: ProcurementRow): string {
   const text = procurementApprovalText(row);
   if (text === "已批复") return "ok";
@@ -69,6 +162,7 @@ function approvalClass(row: ProcurementRow): string {
       <span class="module-tag">物资采购</span>
       <span class="t-sm">{{ total }} 单 · 第 {{ pageNo }} / {{ lastPage }} 页</span>
       <span class="t-num proc-sum">本页已批复 {{ formatAmount(String(approvedTotal)) }} 元</span>
+      <button class="btn" type="button" @click="openForm">新建采购</button>
       <label class="proc-filter t-micro">
         <input v-model="pendingOnly" type="checkbox" />
         只看待批复
@@ -76,6 +170,7 @@ function approvalClass(row: ProcurementRow): string {
     </div>
 
     <div class="module-body">
+      <p v-if="formNotice" class="note-ok">{{ formNotice }}</p>
       <p v-if="query.loading.value" class="t-sm">加载中…</p>
       <p v-else-if="query.error.value" class="note-err">{{ query.error.value }}</p>
 
@@ -119,6 +214,67 @@ function approvalClass(row: ProcurementRow): string {
       </template>
     </div>
   </section>
+
+  <FormDialog
+    :open="formOpen"
+    title="新建采购"
+    :busy="submitting"
+    :error="formError"
+    submit-text="提交申请"
+    @submit="submitForm"
+    @cancel="formOpen = false"
+  >
+    <div class="field">
+      <label for="proc-name">物资名称</label>
+      <input id="proc-name" v-model="draft.name" class="input" maxlength="120" placeholder="例：42 步进电机" />
+    </div>
+    <div class="field">
+      <label for="proc-group">申请组别</label>
+      <select id="proc-group" v-model="draft.groupDeptId" class="select">
+        <option :value="null">请选择</option>
+        <option v-for="group in myGroups" :key="group.deptId" :value="group.deptId">{{ group.name }}</option>
+      </select>
+      <span class="hint">
+        {{ myGroups.length === 0
+          ? "你不在任何组里，需要管理员先把你加入组才能申请采购。"
+          : "只列你有权申请的组；跨组采购请先和对方组长对过预算。" }}
+      </span>
+    </div>
+    <div class="field">
+      <label for="proc-season">赛季</label>
+      <input id="proc-season" v-model="draft.season" class="input" maxlength="32" />
+      <span class="hint">赛季是编号的一部分（{{ draft.season || "赛季" }}-分类-流水号），填错会分到另一段号。</span>
+    </div>
+    <div class="field">
+      <label for="proc-cat1">一级分类</label>
+      <select id="proc-cat1" v-model="draft.category1" class="select">
+        <option v-for="category in PROCUREMENT_CATEGORIES" :key="category.name" :value="category.name">
+          {{ category.name }}（{{ category.abbr }}）
+        </option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="proc-cat2">二级分类（可选）</label>
+      <input id="proc-cat2" v-model="draft.category2" class="input" maxlength="64" placeholder="例：步进电机" />
+    </div>
+    <div class="field">
+      <label for="proc-qty">数量</label>
+      <input id="proc-qty" v-model="draft.quantity" class="input" inputmode="decimal" placeholder="留空按 1 计" />
+    </div>
+    <div class="field">
+      <label for="proc-price">单价（元）</label>
+      <input id="proc-price" v-model="draft.unitPrice" class="input" inputmode="decimal" placeholder="留空则总价也为空" />
+      <span class="hint">总价由服务端算并落快照；前端不显示自算金额，避免和历史对账口径打架。</span>
+    </div>
+    <div class="field">
+      <label for="proc-purpose">用途</label>
+      <input id="proc-purpose" v-model="draft.purpose" class="input" maxlength="200" />
+    </div>
+    <div class="field">
+      <label for="proc-link">购买链接（可选）</label>
+      <input id="proc-link" v-model="draft.purchaseLink" class="input" maxlength="500" placeholder="https://" />
+    </div>
+  </FormDialog>
 </template>
 
 <style scoped>

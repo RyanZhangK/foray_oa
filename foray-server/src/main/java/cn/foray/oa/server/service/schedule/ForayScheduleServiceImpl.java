@@ -33,6 +33,7 @@ import java.util.Set;
 
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.NO_DATA_PERMISSION;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.SCHEDULE_NOT_EXISTS;
+import static cn.foray.oa.server.enums.ForayErrorCodeConstants.SCHEDULE_GROUP_REQUIRED;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.SCHEDULE_TIME_INVALID;
 
 /**
@@ -135,10 +136,11 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
                 return PageResult.empty();
             }
             reqVO.setVisibleDeptIds(visibleDepts);
+            reqVO.setVisibleUserId(userId);
         }
+        // 可见性已经下推到 SQL：total 与分页都由数据库算，不能再拿本页条数当 total
         PageResult<ForayScheduleDO> page = scheduleMapper.selectPage(reqVO);
-        List<ForayScheduleDO> visible = filterByScope(scope, page.getList());
-        return new PageResult<>(buildRespList(visible), (long) visible.size());
+        return new PageResult<>(buildRespList(page.getList()), page.getTotal());
     }
 
     @Override
@@ -168,12 +170,21 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
      *
      * <p>团队日程天然会跨组（全体会议），所以这里只要求「至少命中一个自己的组」，
      * 而不是要求全部命中。
+     *
+     * <p><b>空组别不是「不限组」，而是「没人看得见」</b>：可见性只认「组归属」与「参与人」
+     * 两条（见 {@link #canSee}），两样都没有时连创建者自己都打不开这条日程。
+     * 实测踩过：不带 groupDeptIds 建出来的日程，创建者 get 报 1100009001。
+     * 所以这里拒绝空组别，把选择留给调用方，而不是造一条谁都看不见的记录。
      */
     private void requireGroupsWritable(List<Long> groupDeptIds, Long userId) {
-        if (groupDeptIds == null || groupDeptIds.isEmpty()) {
-            return;
-        }
         ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
+        if (groupDeptIds == null || groupDeptIds.isEmpty()) {
+            if (scope.isAllGroups()) {
+                // 全量可见的人（管理员 / 维护员）本来就能看到任何一条日程，空组别不算隐患
+                return;
+            }
+            throw new ServiceException(SCHEDULE_GROUP_REQUIRED);
+        }
         if (scope.isAllGroups()) {
             return;
         }

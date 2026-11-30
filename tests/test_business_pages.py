@@ -190,3 +190,98 @@ def test_all_nav_pages_are_implemented() -> None:
     app = read(APP)
     pending_block = app.split("const PENDING: Record<string, string> = {")[1].split("};")[0]
     assert pending_block.strip() == "", f"仍有占位页未实现：{pending_block.strip()}"
+
+
+def test_create_forms_only_post_declared_endpoints() -> None:
+    """四个新建表单提交的路径必须在后端控制器里真实存在（拼错就是点了没反应）。"""
+    # 后端是「类上 /foray/xxx + 方法上 /create」两段拼出来的，
+    # 记录集合必须按「类前缀 + 方法路径」拼好后比较，不能直接去源码里搜 "/task/create"。
+    declared: set[str] = set()
+    for file in SERVER.glob("controller/admin/*/*Controller.java"):
+        source = read(file)
+        prefix_match = re.search(r'@RequestMapping\("([^"]+)"\)', source)
+        if not prefix_match:
+            continue
+        prefix = prefix_match.group(1).removeprefix("/foray")
+        for method_path in re.findall(r'@(?:Get|Post|Put|Delete)Mapping\("([^"]+)"\)', source):
+            declared.add(prefix + method_path)
+    for page, path in (
+        ("TaskPage.vue", "/task/create"),
+        ("ProcurementPage.vue", "/procurement/create"),
+        ("ProjectPage.vue", "/project/create"),
+        ("SchedulePage.vue", "/schedule/create"),
+    ):
+        text = read(PAGES / page)
+        assert f'"{path}"' in text, f"{page} 没有提交 {path}"
+        assert path in declared, f"后端没有 {path} 这个接口"
+
+
+def test_create_forms_send_backend_required_fields() -> None:
+    """必填项字段名要和 SaveReqVO 的字段名逐字一致（ownerDeptId / groupDeptIds / startTime）。"""
+    task = read(PAGES / "TaskPage.vue")
+    assert "ownerDeptId" in task, "事项表单必须发 ownerDeptId（后端 @NotNull）"
+    procurement = read(PAGES / "ProcurementPage.vue")
+    assert "groupDeptIds" in procurement, "采购表单必须发 groupDeptIds（后端 @NotNull）"
+    schedule = read(PAGES / "SchedulePage.vue")
+    assert "startTime" in schedule, "日程表单必须发 startTime（后端 @NotNull）"
+
+
+def test_group_selects_use_backend_dept_lookup() -> None:
+    """组下拉的值必须是后端给的 dept id：前端硬编码组名到 id 的映射会在换库后静默错。"""
+    for page in ("ProcurementPage.vue", "ProjectPage.vue"):
+        text = read(PAGES / page)
+        assert '"/me/depts"' in text, f"{page} 没有用 /me/depts 取部门编号"
+        code = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+        assert not re.search(r"(155|156|157|158|159)\b", code), (
+            f"{page} 出现了硬编码的组部门编号"
+        )
+
+
+def test_forms_do_not_invent_validation_messages() -> None:
+    """校验话术只来自后端：前端不自己写「不能为空」这类提示（否则两份措辞会分叉）。"""
+    for page in ("TaskPage.vue", "ProcurementPage.vue", "ProjectPage.vue", "SchedulePage.vue"):
+        text = read(PAGES / page)
+        # 先剥注释：注释里写「让后端回它那句『主责组不能为空』」正是在解释不自己校验
+        code = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+        code = re.sub(r"//[^\n]*", "", code)
+        code = re.sub(r"<!--.*?-->", "", code, flags=re.DOTALL)
+        assert "不能为空" not in code, f"{page} 自己写了「不能为空」校验话术，应交给后端"
+
+
+def test_backend_exposes_my_depts_endpoint() -> None:
+    """详情：/me/depts 只返回本人可见组，不能变成全量部门表。"""
+    controller = read(SERVER / "controller/admin/group/ForayGroupController.java")
+    assert '@GetMapping("/me/depts")' in controller
+    assert "resolveMyDeptIds" in controller
+    service = read(SERVER / "service/group/ForayGroupMappingServiceImpl.java")
+    block = service.split("public Map<String, Long> resolveMyDeptIds(Long userId) {")[1].split("\n    }")[0]
+    assert "getUserGroups(userId)" in block, "必须按本人可见组过滤，不能返回全量部门"
+
+
+def test_schedule_page_filter_is_pushed_into_sql() -> None:
+    """日程可见性必须下推到 SQL：查全量再在内存筛会把 total 算错、分页跳数据。"""
+    mapper = read(SERVER / "dal/mysql/schedule/ForayScheduleMapper.java")
+    block = mapper.split("default PageResult<ForayScheduleDO> selectPage(")[1].split("\n    }")[0]
+    assert "getVisibleDeptIds" in block, "分页 SQL 没读可见组，等于没做数据权限"
+    assert "inSql(" in block, "可见性必须拼进 SQL，不能只在内存过滤"
+    assert "foray_schedule_participant" in block, "「参与人是我」也是可见路径，要算进 SQL"
+
+    service = read(SERVER / "service/schedule/ForayScheduleServiceImpl.java")
+    method = service.split("public PageResult<ForayScheduleRespVO> getSchedulePage")[1].split("\n    }")[0]
+    assert "page.getTotal()" in method, "total 必须用数据库返的，不能拿本页条数凑"
+    assert "setVisibleUserId" in method, "参与人可见路径要把调用者编号传下去"
+
+
+def test_empty_schedule_group_is_rejected_for_regular_users() -> None:
+    """空组别等于「谁都看不见」：普通用户建日程必须被拒，不能造出创建者也打不开的行。"""
+    service = read(SERVER / "service/schedule/ForayScheduleServiceImpl.java")
+    block = service.split("private void requireGroupsWritable(")[1].split("\n    }")[0]
+    assert "SCHEDULE_GROUP_REQUIRED" in block, "空组别要显式拒绝"
+    assert block.index("SCHEDULE_GROUP_REQUIRED") < block.index("return;") or "isAllGroups" in block, (
+        "只有全量可见的人才能跳过组别校验"
+    )
+    codes = read(SERVER / "enums/ForayErrorCodeConstants.java")
+    assert "SCHEDULE_GROUP_REQUIRED" in codes
+
+    page = read(PAGES / "SchedulePage.vue")
+    assert "groupDeptIds" in page, "日程表单必须提交组别"

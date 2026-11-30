@@ -9,16 +9,27 @@
  *
  * 临期 / 逾期标记直接读后端字段：72 小时口径只在阶段 0 对照表里定义过一次，
  * 前端重算一次就会在某个边界上与后端打架。
+ *
+ * 「新建事项」只填业务字段，默认值都取后端口径（优先级 P2、执行状态未开始、
+ * 截止按「仅日期」），不在这里预设任何状态推进——状态怎么变是流程的事。
  */
 import { computed, ref } from "vue";
 import {
+  dateArrayText,
   dueText,
+  forayPost,
   formatStamp,
+  dateArrayToInput,
+  inputToDateArray,
+  localInputToMillis,
+  TASK_PRIORITIES,
   taskStatusText,
   useForayQuery,
   type PageResult,
+  type ProjectRow,
   type TaskRow,
 } from "../../shared/api/foray";
+import FormDialog from "../../shared/ui/FormDialog.vue";
 
 const pageNo = ref(1);
 const pageSize = ref(20);
@@ -40,6 +51,69 @@ function turn(delta: number): void {
   void query.reload();
 }
 
+// --- 新建事项 -------------------------------------------------------------
+
+const projects = useForayQuery<PageResult<ProjectRow>>(
+  () => "/project/page?pageNo=1&pageSize=50",
+  { immediate: false },
+);
+
+const formOpen = ref(false);
+const submitting = ref(false);
+const formError = ref("");
+const formNotice = ref("");
+
+/** 只收后端必填项 + 常用的业务字段；其余字段（协作组、负责人）留到编辑接口再做。 */
+const draft = ref({
+  name: "",
+  priority: "P2",
+  projectId: null as number | null,
+  dueDate: "",
+  description: "",
+});
+
+const projectOptions = computed(() => projects.data.value?.list ?? []);
+
+function openForm(): void {
+  draft.value = { name: "", priority: "P2", projectId: null, dueDate: "", description: "" };
+  formError.value = "";
+  formNotice.value = "";
+  formOpen.value = true;
+  void projects.reload();
+}
+
+async function submitForm(): Promise<void> {
+  if (submitting.value) return;
+  formError.value = "";
+  submitting.value = true;
+  try {
+    // 主责组传「你选的那个项目的主责组」，所以换项目就换主责组；
+    // 没选项目时后端会给它自己那句「主责组不能为空」，前端不复制一份措辞不同的校验话术。
+    const picked = projectOptions.value.find((project) => project.id === draft.value.projectId);
+    const body: Record<string, unknown> = {
+      name: draft.value.name.trim(),
+      priority: draft.value.priority,
+    };
+    if (picked?.ownerDeptId) body.ownerDeptId = picked.ownerDeptId;
+    if (draft.value.projectId !== null) body.projectIds = [draft.value.projectId];
+    if (draft.value.description.trim()) body.description = draft.value.description.trim();
+    const due = inputToDateArray(draft.value.dueDate);
+    if (due) {
+      body.dueDate = due;
+      // 只填到日 → 精确到日，不让后端把 00:00 当精确时刻
+      body.duePrecision = 1;
+    }
+    await forayPost("/task/create", body);
+    formOpen.value = false;
+    formNotice.value = `已新建事项「${draft.value.name.trim()}」，默认「未开始 / P2」；状态的推进走验收流程。`;
+    await query.reload();
+  } catch (problem) {
+    formError.value = problem instanceof Error ? problem.message : String(problem);
+  } finally {
+    submitting.value = false;
+  }
+}
+
 /** 优先级只用 P0~P3 四个值；后端存字符串，`.prio[data-p]` 里按这个属性上色。 */
 function priorityOf(row: TaskRow): string {
   return ["P0", "P1", "P2", "P3"].includes(row.priority) ? row.priority : "P2";
@@ -55,9 +129,11 @@ function priorityOf(row: TaskRow): string {
         <input v-model="onlyLate" type="checkbox" />
         只看临期与逾期
       </label>
+      <button class="btn" type="button" @click="openForm">新建事项</button>
     </div>
 
     <div class="module-body">
+      <p v-if="formNotice" class="note-ok">{{ formNotice }}</p>
       <p v-if="query.loading.value" class="t-sm">加载中…</p>
       <p v-else-if="query.error.value" class="note-err">{{ query.error.value }}</p>
 
@@ -101,6 +177,48 @@ function priorityOf(row: TaskRow): string {
       </template>
     </div>
   </section>
+
+  <FormDialog
+    :open="formOpen"
+    title="新建事项"
+    :busy="submitting"
+    :error="formError"
+    submit-text="新建"
+    @submit="submitForm"
+    @cancel="formOpen = false"
+  >
+    <div class="field">
+      <label for="task-name">事项名称</label>
+      <input id="task-name" v-model="draft.name" class="input" maxlength="120" placeholder="例：机械臂夹爪装配" />
+    </div>
+    <div class="field">
+      <label for="task-project">所属项目（决定主责组）</label>
+      <select id="task-project" v-model="draft.projectId" class="select">
+        <option :value="null">请选择项目</option>
+        <option v-for="project in projectOptions" :key="project.id" :value="project.id">
+          {{ project.name }}（主责组 {{ project.ownerDeptName ?? "未分配" }}）
+        </option>
+      </select>
+      <span class="hint">
+        主责组跟着项目走——只有这样主责组才一定是你有权写的组；没有项目就没有主责组，后端会拒绝。
+      </span>
+    </div>
+    <div class="field">
+      <label for="task-priority">优先级</label>
+      <select id="task-priority" v-model="draft.priority" class="select">
+        <option v-for="level in TASK_PRIORITIES" :key="level" :value="level">{{ level }}</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="task-due">截止日期（可选）</label>
+      <input id="task-due" v-model="draft.dueDate" class="input" type="date" />
+      <span class="hint">只填到日，精确到日；填了日期才参与 72 小时临期与逾期判定。</span>
+    </div>
+    <div class="field">
+      <label for="task-desc">描述（可选）</label>
+      <textarea id="task-desc" v-model="draft.description" class="textarea" maxlength="500"></textarea>
+    </div>
+  </FormDialog>
 </template>
 
 <style scoped>

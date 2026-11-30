@@ -10,12 +10,18 @@
  */
 import { computed, ref } from "vue";
 import {
+  FORAY_GROUPS,
+  forayPost,
   formatStamp,
+  localInputToMillis,
+  millisToLocalInput,
   scheduleSpanText,
   useForayQuery,
   type PageResult,
+  type ProjectRow,
   type ScheduleRow,
 } from "../../shared/api/foray";
+import FormDialog from "../../shared/ui/FormDialog.vue";
 
 const pageNo = ref(1);
 const pageSize = ref(20);
@@ -35,6 +41,90 @@ function turn(delta: number): void {
   void query.reload();
 }
 
+// --- 新建日程 -------------------------------------------------------------
+
+const projects = useForayQuery<PageResult<ProjectRow>>(
+  () => "/project/page?pageNo=1&pageSize=50",
+  { immediate: false },
+);
+const depts = useForayQuery<Record<string, number>>(() => "/me/depts");
+const myGroups = computed(() =>
+  FORAY_GROUPS.filter((group) => depts.data.value?.[group.name] !== undefined).map((group) => ({
+    name: group.name,
+    deptId: depts.data.value?.[group.name] as number,
+  })),
+);
+
+const formOpen = ref(false);
+const submitting = ref(false);
+const formError = ref("");
+const formNotice = ref("");
+
+const draft = ref({
+  name: "",
+  groupDeptId: null as number | null,
+  startInput: "",
+  endInput: "",
+  allDay: false,
+  kind: "其他",
+  location: "",
+  projectId: null as number | null,
+  description: "",
+});
+
+const projectOptions = computed(() => projects.data.value?.list ?? []);
+
+function openForm(): void {
+  draft.value = {
+    name: "",
+    groupDeptId: null,
+    startInput: millisToLocalInput(Date.now()),
+    endInput: "",
+    allDay: false,
+    kind: "其他",
+    location: "",
+    projectId: null,
+    description: "",
+  };
+  formError.value = "";
+  formNotice.value = "";
+  formOpen.value = true;
+  void projects.reload();
+  void depts.reload();
+}
+
+async function submitForm(): Promise<void> {
+  if (submitting.value) return;
+  formError.value = "";
+  submitting.value = true;
+  try {
+    const body: Record<string, unknown> = {
+      name: draft.value.name.trim(),
+      // 开始时间是后端必填项；前端留空就把 null 发过去，让后端回它自己的提示
+      startTime: localInputToMillis(draft.value.startInput),
+      allDay: draft.value.allDay,
+      kind: draft.value.kind,
+      status: 1,
+      // 可见性只认「组归属」与「参与人」：不传组别会建出一条连创建者自己都打不开的日程，
+      // 后端现在会直接拒绝（SCHEDULE_GROUP_REQUIRED），这里默认选自己的组。
+      groupDeptIds: draft.value.groupDeptId === null ? [] : [draft.value.groupDeptId],
+    };
+    const end = localInputToMillis(draft.value.endInput);
+    if (end !== null) body.endTime = end;
+    if (draft.value.location.trim()) body.location = draft.value.location.trim();
+    if (draft.value.projectId !== null) body.projectId = draft.value.projectId;
+    if (draft.value.description.trim()) body.description = draft.value.description.trim();
+    await forayPost("/schedule/create", body);
+    formOpen.value = false;
+    formNotice.value = `已新建日程「${draft.value.name.trim()}」。`;
+    await query.reload();
+  } catch (problem) {
+    formError.value = problem instanceof Error ? problem.message : String(problem);
+  } finally {
+    submitting.value = false;
+  }
+}
+
 /** 已取消的日程仍然列出（历史可查），只是标灰并加删除线样式。 */
 function statusClass(row: ScheduleRow): string {
   return row.status === 2 ? "neutral" : "ok";
@@ -46,9 +136,11 @@ function statusClass(row: ScheduleRow): string {
     <div class="module-head">
       <span class="module-tag">日程</span>
       <span class="t-sm">{{ total }} 条 · 第 {{ pageNo }} / {{ lastPage }} 页</span>
+      <button class="btn" type="button" @click="openForm">新建日程</button>
     </div>
 
     <div class="module-body">
+      <p v-if="formNotice" class="note-ok">{{ formNotice }}</p>
       <p v-if="query.loading.value" class="t-sm">加载中…</p>
       <p v-else-if="query.error.value" class="note-err">{{ query.error.value }}</p>
 
@@ -86,6 +178,68 @@ function statusClass(row: ScheduleRow): string {
       </template>
     </div>
   </section>
+
+  <FormDialog
+    :open="formOpen"
+    title="新建日程"
+    :busy="submitting"
+    :error="formError"
+    submit-text="新建"
+    @submit="submitForm"
+    @cancel="formOpen = false"
+  >
+    <div class="field">
+      <label for="sched-name">日程名称</label>
+      <input id="sched-name" v-model="draft.name" class="input" maxlength="120" placeholder="例：赛前联调" />
+    </div>
+    <div class="field">
+      <label for="sched-group">归属组</label>
+      <select id="sched-group" v-model="draft.groupDeptId" class="select">
+        <option :value="null">请选择</option>
+        <option v-for="group in myGroups" :key="group.deptId" :value="group.deptId">{{ group.name }}</option>
+      </select>
+      <span class="hint">
+        {{ myGroups.length === 0
+          ? "你不在任何组里，需要管理员先把你加入组。"
+          : "只有归属组的人和你指定的参与人能看到这条日程；不选组等于谁都看不见。" }}
+      </span>
+    </div>
+    <div class="field">
+      <label for="sched-start">开始时间</label>
+      <input id="sched-start" v-model="draft.startInput" class="input" type="datetime-local" />
+    </div>
+    <div class="field">
+      <label for="sched-end">结束时间（可选）</label>
+      <input id="sched-end" v-model="draft.endInput" class="input" type="datetime-local" />
+      <span class="hint">结束早于开始会被后端记成数据问题，不会被静默修正。</span>
+    </div>
+    <div class="field">
+      <label class="sched-check">
+        <input v-model="draft.allDay" type="checkbox" />
+        整天日程
+      </label>
+    </div>
+    <div class="field">
+      <label for="sched-kind">类型</label>
+      <input id="sched-kind" v-model="draft.kind" class="input" maxlength="32" />
+      <span class="hint">活动类型存字符串（阶段 0 对照表 §4），不做枚举限制。</span>
+    </div>
+    <div class="field">
+      <label for="sched-loc">地点（可选）</label>
+      <input id="sched-loc" v-model="draft.location" class="input" maxlength="120" />
+    </div>
+    <div class="field">
+      <label for="sched-project">关联项目（可选）</label>
+      <select id="sched-project" v-model="draft.projectId" class="select">
+        <option :value="null">不挂项目</option>
+        <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.name }}</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="sched-desc">说明（可选）</label>
+      <textarea id="sched-desc" v-model="draft.description" class="textarea" maxlength="500"></textarea>
+    </div>
+  </FormDialog>
 </template>
 
 <style scoped>
@@ -101,4 +255,5 @@ function statusClass(row: ScheduleRow): string {
   flex-wrap: wrap;
 }
 .pager-note { color: var(--c-text-3); line-height: 1.6; }
+.sched-check { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 </style>

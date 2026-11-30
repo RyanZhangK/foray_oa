@@ -37,4 +37,13 @@ public class ForaySchedulePageReqVO extends PageParam {
     @Schema(description = "数据权限：可见的部门编号集合（服务层填充）", hidden = true)
     private List<Long> visibleDeptIds;
 
+    /**
+     * 数据权限：调用者本人。
+     *
+     * <p>「参与人是我」是日程的独立可见路径（团队日程常常只挂参与人不挂组），
+     * 所以分页 SQL 除了组归属，还要能按这个编号命中参与人表。
+     */
+    @Schema(hidden = true)
+    private Long visibleUserId;
+
 }

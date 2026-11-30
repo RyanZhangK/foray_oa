@@ -555,6 +555,23 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         }
     }
 
+    /**
+     * 当前用户可见组 → 部门编号，供前端表单把「组名」翻成后端要的 dept_id。
+     *
+     * <p>只返回本人可见的组，避免变成一张全量部门表；解析不到的组直接不出现，
+     * 前端据此把选项藏起来，而不是让人选一个必被后端拒绝的值。
+     */
+    public Map<String, Long> resolveMyDeptIds(Long userId) {
+        Map<String, Long> result = new LinkedHashMap<>();
+        for (ForayGroupEnum group : getUserGroups(userId)) {
+            Long deptId = resolveDeptId(group);
+            if (deptId != null) {
+                result.put(group.getName(), deptId);
+            }
+        }
+        return result;
+    }
+
     @Override
     public Set<ForayGroupEnum> getUserGroups(Long userId) {
         if (userId == null) {

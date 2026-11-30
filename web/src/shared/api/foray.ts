@@ -476,3 +476,80 @@ export function scheduleSpanText(row: ScheduleRow): string {
   }
   return `${formatStamp(row.startTime)} → ${formatStamp(row.endTime)}`;
 }
+
+// --- 组与表单选项 ---------------------------------------------------------
+
+/** 五个固定组。组名就是部门名（阶段 0 对照表 §1.1），英文代号只给 CSS 用。 */
+export const FORAY_GROUPS = [
+  { name: "机械", code: "MECHANICAL" },
+  { name: "硬件", code: "HARDWARE" },
+  { name: "电控", code: "CONTROL" },
+  { name: "算法", code: "ALGORITHM" },
+  { name: "运营", code: "OPERATION" },
+] as const;
+
+export const TASK_PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
+
+/** 采购一级分类与编号缩写（阶段 0 对照表 §2.8 七类）。 */
+export const PROCUREMENT_CATEGORIES = [
+  { name: "电机", abbr: "DJ" },
+  { name: "标准件", abbr: "BZJ" },
+  { name: "加工件", abbr: "JGJ" },
+  { name: "电子元器件", abbr: "DZ" },
+  { name: "线材接插件", abbr: "XC" },
+  { name: "工具耗材", abbr: "GJ" },
+  { name: "其他", abbr: "QT" },
+] as const;
+
+/** 当前登录者：角色与可见组由 `/foray/me/groups` 给，表单的默认主责组用它。 */
+export interface MeGroups {
+  userId: number;
+  role: string;
+  viewableGroups: string[];
+  menus: string[];
+}
+
+/** 组名（中文）→ 组代号；未知返回 null，调用方须显式处理而不是猜。 */
+export function groupCodeOf(me: MeGroups | null, name: string): string | null {
+  const code = FORAY_GROUPS.find((group) => group.name === name)?.code ?? null;
+  if (!me || !code) return null;
+  return me.viewableGroups.includes(code) ? code : null;
+}
+
+/** 把 `datetime-local` 的 "2026-11-30T18:30" 转成本工程约定的毫秒时间戳；空串返回 null。 */
+export function localInputToMillis(value: string): number | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  const millis = parsed.getTime();
+  return Number.isFinite(millis) ? millis : null;
+}
+
+/** 反向：毫秒 → `datetime-local` 需要的本地字符串。 */
+export function millisToLocalInput(value: number | null): string {
+  if (value === null || value === undefined) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** `[年,月,日]` → `<input type="date">` 要的 "YYYY-MM-DD"。 */
+export function dateArrayToInput(value: DateArray | null): string {
+  if (!value || value.length < 3) return "";
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${value[0]}-${pad(value[1])}-${pad(value[2])}`;
+}
+
+/** "YYYY-MM-DD" → 后端认的 `[年,月,日]`；空串返回 null。 */
+export function inputToDateArray(value: string): DateArray | null {
+  if (!value) return null;
+  const parts = value.split("-").map((part) => Number(part));
+  if (parts.length !== 3 || parts.some((part) => !Number.isFinite(part))) return null;
+  return [parts[0], parts[1], parts[2]];
+}
+
+/** 采购金额填写：空串按「未填」处理（后端 quantity 空按 1、unitPrice 空则总价为空）。 */
+export function amountInput(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}

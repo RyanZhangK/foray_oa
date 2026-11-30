@@ -48,6 +48,7 @@ public interface ForayErrorCodeConstants {
     // ========== 日程 1_100_004_0xx ==========
     ErrorCode SCHEDULE_NOT_EXISTS = new ErrorCode(1_100_004_001, "日程不存在");
     ErrorCode SCHEDULE_TIME_INVALID = new ErrorCode(1_100_004_002, "日程结束时间不能早于开始时间");
+    ErrorCode SCHEDULE_GROUP_REQUIRED = new ErrorCode(1_100_004_006, "日程至少要归属一个组，否则没有组员能看到它");
 
     // ========== 物资采购 1_100_005_0xx ==========
     ErrorCode PROCUREMENT_NOT_EXISTS = new ErrorCode(1_100_005_001, "采购单不存在");
