@@ -40,20 +40,21 @@ public class ForayTokenAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
         Long previous = TenantContextHolder.getTenantId();
-        if (previous == null) {
-            TenantContextHolder.setTenantId(DEFAULT_TENANT_ID);
-        }
         TenantContextHolder.setIgnore(false);
         try {
-            chain.doFilter(request, response);
-        } finally {
-            // 认证完成后再读一次：此时 SecurityContext 里已经是真正的登录用户。
-            // 用 SecurityFrameworkUtils 而不是直接摸 SecurityContextHolder——yudao 的
-            // TokenAuthenticationFilter 会把上下文放进它自己的 holder 里，两者不完全等价。
+            // 本过滤器排在 yudao TokenAuthenticationFilter 之后，跑到这里用户已认证完，
+            // SecurityContext 里已是真正的登录用户——必须在 doFilter 之前把租户校正成
+            // LoginUser#getTenantId，业务 SQL（写在 chain 里）才会命中该系统表数据。
+            // 原先把这行放在 finally 里，等 chain 返回后才改，对本次请求完全不生效（且
+            // 紧接着就被 clear() 抹掉），等于白写；单租户下被「默认租户==所有用户租户」掩盖。
             LoginUser loginUser = SecurityFrameworkUtils.getLoginUser();
             if (loginUser != null && loginUser.getTenantId() != null) {
                 TenantContextHolder.setTenantId(loginUser.getTenantId());
+            } else if (previous == null) {
+                TenantContextHolder.setTenantId(DEFAULT_TENANT_ID);
             }
+            chain.doFilter(request, response);
+        } finally {
             TenantContextHolder.clear();
             TenantContextHolder.setTenantId(previous);
         }

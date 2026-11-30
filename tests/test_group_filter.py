@@ -172,6 +172,19 @@ def test_foray_tenant_filter_owns_tenant_context() -> None:
     assert not (SERVICE_DIR / "group/ForayTenantContextFilter.java").exists(), "临时过滤器已被 ForayTokenAuthenticationFilter 取代"
 
 
+def test_tenant_correction_happens_before_dispatch() -> None:
+    """租户校正必须在 doFilter 之前生效，否则业务 SQL 跑完才改，等于没改。
+
+    回归：曾把 LoginUser#getTenantId 的校正放在 finally（chain 返回后）里，
+    对本次请求无效且紧接着被 clear() 抹掉，单租户下被默认租户掩盖。
+    """
+    src = _text(SERVICE_DIR / "group/ForayTokenAuthenticationFilter.java")
+    set_pos = src.index("TenantContextHolder.setTenantId(loginUser.getTenantId())")
+    # 起始 doFilter 是「非 foray 前缀直接放行」的早退，真正调业务链的是 setIgnore(false) 之后那一次
+    dispatch_pos = src.index("chain.doFilter(request, response)", src.index("TenantContextHolder.setIgnore(false)"))
+    assert set_pos < dispatch_pos, "租户校正必须发生在 chain.doFilter 之前"
+
+
 def test_controllers_are_mounted_under_foray_prefix() -> None:
     """五个业务域都挂在 /foray/** 下，由 yudao 的 admin 前缀规则补 /admin-api。
 
