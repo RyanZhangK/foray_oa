@@ -292,3 +292,32 @@ def test_procurement_listener_preserves_total_price() -> None:
     )
     # 先读出来再回填：直接写 update.setTotalPrice(null) 之类的写法不算
     assert "ForayProcurementDO procurement = procurementMapper.selectById(procurementId)" in block
+
+
+def test_process_titles_carry_business_name() -> None:
+    """待办列表只显示流程名时，组长分不清要验收哪一条（实测踩到）。
+
+    修法给两条流程都配流程实例标题模板，模板变量必须在发起时放进 variables，
+    两处名字对不上就会渲染成空串。
+    """
+    deployer = _text(DEPLOYER)
+    assert "titleTemplate" in deployer, "部署规格里没有标题模板"
+    assert "setTitleSetting" in deployer, "没把标题设置写进模型元信息"
+    assert "hasTitleSetting" in deployer, (
+        "幂等判据必须包含标题模板：只看 deploymentId 会让新增标题永远补不上"
+    )
+
+    keys = _text(KEYS)
+    for var in ("VAR_TASK_NAME", "VAR_PROCUREMENT_NAME"):
+        assert var in keys, f"{var} 未声明，标题模板里的占位符没有来源"
+
+    task_service = _text(JAVA / "service" / "task" / "ForayTaskServiceImpl.java")
+    assert "VAR_TASK_NAME" in task_service, "发起验收时没把事项名称放进流程变量"
+    procurement_service = _text(JAVA / "service" / "procurement" / "ForayProcurementServiceImpl.java")
+    assert "VAR_PROCUREMENT_NAME" in procurement_service, "发起批复时没把采购单名称放进流程变量"
+
+    # 标题模板的占位符必须引用变量常量，不要在模板里再写一份字符串字面量
+    for var in ("VAR_TASK_NAME", "VAR_PROCUREMENT_NAME"):
+        assert var in deployer, (
+            f"{var} 没有出现在部署器里：标题模板与流程变量会各写一份字符串，改名时必然漏改一边"
+        )

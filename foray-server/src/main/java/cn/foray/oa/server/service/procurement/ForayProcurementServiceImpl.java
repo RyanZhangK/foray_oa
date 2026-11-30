@@ -190,6 +190,8 @@ public class ForayProcurementServiceImpl implements ForayProcurementService {
         // ForayProcurementApproveStatusListener 在流程结束时回写，
         // 保证「审批列」与「流程终态」只有一个事实来源。
         Map<String, Object> variables = new LinkedHashMap<>();
+        // 只用于渲染流程实例标题，让批复待办显示「采购批复：42 步进电机」
+        variables.put(ForayProcessKeys.VAR_PROCUREMENT_NAME, existing.getName());
         variables.put(ForayProcessKeys.VAR_APPROVED, result == 1);
         if (reqVO.getComment() != null) {
             variables.put(ForayProcessKeys.VAR_COMMENT, reqVO.getComment());

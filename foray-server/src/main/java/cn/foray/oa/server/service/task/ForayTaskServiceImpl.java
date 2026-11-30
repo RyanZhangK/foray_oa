@@ -230,6 +230,8 @@ public class ForayTaskServiceImpl implements ForayTaskService {
         // 统一由 ForayBpmProcessStatusListener 在流程结束时回写，
         // 否则「流程还在跑、数据库已显示完成」就出现两套口径。
         Map<String, Object> variables = new LinkedHashMap<>();
+        // 只用于渲染流程实例标题，让组长的待办显示「事项验收：底盘加固」而不是只有流程名
+        variables.put(ForayProcessKeys.VAR_TASK_NAME, task.getName());
         variables.put(ForayProcessKeys.VAR_APPROVED, acceptResult.isPassed());
         if (reqVO.getComment() != null) {
             variables.put(ForayProcessKeys.VAR_COMMENT, reqVO.getComment());

@@ -1,9 +1,12 @@
 package cn.foray.oa.server.framework.bpm;
 
 import cn.iocoder.yudao.module.bpm.controller.admin.definition.vo.model.BpmModelSaveReqVO;
+import cn.iocoder.yudao.module.bpm.controller.admin.definition.vo.model.BpmModelMetaInfoVO;
 import cn.iocoder.yudao.module.bpm.enums.definition.BpmModelFormTypeEnum;
 import cn.iocoder.yudao.module.bpm.enums.definition.BpmModelTypeEnum;
+import cn.iocoder.yudao.module.bpm.dal.dataobject.definition.BpmProcessDefinitionInfoDO;
 import cn.iocoder.yudao.module.bpm.service.definition.BpmModelService;
+import cn.iocoder.yudao.module.bpm.service.definition.BpmProcessDefinitionService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
@@ -48,16 +51,23 @@ public class ForayProcessDeployer implements ApplicationRunner {
     private static final Map<String, DeploySpec> SPECS = new LinkedHashMap<>();
 
     static {
+        // 标题模板里的变量名必须与发起流程时放进 variables 的键一致
+        // （见 ForayProcessKeys.VAR_TASK_NAME / VAR_PROCUREMENT_NAME），否则渲染成空串。
         SPECS.put(ForayProcessKeys.TASK_ACCEPT,
                 new DeploySpec("bpmn/foray_task_accept.bpmn20.xml", "Foray 事项验收",
-                        "/tasks", "/tasks"));
+                        "/tasks", "/tasks",
+                        "事项验收：{" + ForayProcessKeys.VAR_TASK_NAME + "}"));
         SPECS.put(ForayProcessKeys.PROCUREMENT_APPROVE,
                 new DeploySpec("bpmn/foray_procure_approve.bpmn20.xml", "Foray 采购批复",
-                        "/procurement", "/procurement"));
+                        "/procurement", "/procurement",
+                        "采购批复：{" + ForayProcessKeys.VAR_PROCUREMENT_NAME + "}"));
     }
 
     @Resource
     private BpmModelService modelService;
+
+    @Resource
+    private BpmProcessDefinitionService processDefinitionService;
 
     @Resource
     private RepositoryService repositoryService;
@@ -98,7 +108,10 @@ public class ForayProcessDeployer implements ApplicationRunner {
 
     private void deployIfAbsent(String key, DeploySpec spec) throws IOException {
         Model existing = findModel(key);
-        if (existing != null && existing.getDeploymentId() != null) {
+        // 幂等判据：部署过 且 元信息里有我们要的标题模板。
+        // 只看 deploymentId 会让新增的 titleTemplate 永远补不上——加标题模板之前部署过的模型
+        // 每次启动都被判「已部署，跳过」，重启后待办标题还是老的（实测踩到过）。
+        if (existing != null && existing.getDeploymentId() != null && hasTitleSetting(existing, spec)) {
             log.info("[deployIfAbsent][流程({}) 已部署，跳过（deploymentId={}）]", key, existing.getDeploymentId());
             return;
         }
@@ -216,7 +229,57 @@ public class ForayProcessDeployer implements ApplicationRunner {
         reqVO.setFormCustomViewPath(spec.viewPath());
         reqVO.setVisible(true);
         reqVO.setManagerUserIds(List.of(DEPLOY_OPERATOR_USER_ID));
+        // 自定义标题：待办/已办列表里显示「事项验收：底盘加固」而不是只有流程名
+        if (spec.titleTemplate() != null) {
+            BpmModelMetaInfoVO.TitleSetting titleSetting = new BpmModelMetaInfoVO.TitleSetting();
+            titleSetting.setEnable(true);
+            // title 是 String（不是 List），模板里的 {变量} 由 yudao 用流程变量渲染
+            titleSetting.setTitle(spec.titleTemplate());
+            reqVO.setTitleSetting(titleSetting);
+        }
         return reqVO;
+    }
+
+    /**
+     * 已部署的模型是否已经带上我们要的标题设置。
+     *
+     * <p>幂等判据不能只看 {@code deploymentId != null}：加标题模板之前部署过的模型
+     * 每次启动都会被判成「已部署，跳过」，于是新增的 titleSetting 永远补不上——
+     * 实测踩到过一次，现象是重启后待办标题还是老的。
+     */
+    private boolean hasTitleSetting(Model existing, DeploySpec spec) {
+        if (spec.titleTemplate() == null) {
+            return true;
+        }
+        // META_INFO_ 存在 BpmProcessDefinitionInfoDO 里，主键是**流程定义编号**（ACT_RE_PROCDEF.ID_），
+        // 不是 deploymentId —— 一开始传 deploymentId 查，永远返回 null，于是每次启动都重新部署。
+        String processDefinitionId = findProcessDefinitionId(existing.getDeploymentId());
+        if (processDefinitionId == null) {
+            return false;
+        }
+        BpmProcessDefinitionInfoDO info = processDefinitionService.getProcessDefinitionInfo(processDefinitionId);
+        if (info == null) {
+            return false;
+        }
+        BpmModelMetaInfoVO.TitleSetting titleSetting = info.getTitleSetting();
+        return titleSetting != null
+                && Boolean.TRUE.equals(titleSetting.getEnable())
+                && spec.titleTemplate().equals(titleSetting.getTitle());
+    }
+
+    /**
+     * 按部署编号找最新的流程定义编号（一次部署可能产生多个版本，取最新一条）。
+     *
+     * @param deploymentId 部署编号
+     * @return 流程定义编号；找不到返回 {@code null}
+     */
+    private String findProcessDefinitionId(String deploymentId) {
+        if (deploymentId == null) {
+            return null;
+        }
+        org.flowable.engine.repository.ProcessDefinition definition = repositoryService
+                .createProcessDefinitionQuery().deploymentId(deploymentId).latestVersion().singleResult();
+        return definition == null ? null : definition.getId();
     }
 
     /**
@@ -252,7 +315,21 @@ public class ForayProcessDeployer implements ApplicationRunner {
      * @param createPath 业务表单的发起路由（CUSTOM 表单必填，否则部署校验不过）
      * @param viewPath   业务表单的查看路由（CUSTOM 表单必填，否则部署校验不过）
      */
-    private record DeploySpec(String resource, String name, String createPath, String viewPath) {
+    /**
+     * 部署信息。
+     *
+     * <p>{@code titleTemplate} 是 yudao 的「流程实例自定义标题」模板（{@code titleSetting.title}），
+     * 里面的 {@code {变量名}} 会按流程变量替换。不配的话待办列表只显示流程定义名
+     * （「Foray 事项验收」），组长根本看不出要验收的是哪一条事项——实测踩到过。
+     *
+     * @param resource      流程定义 XML 的 classpath 路径
+     * @param name          流程定义名称
+     * @param createPath    业务表单的发起路由
+     * @param viewPath      业务表单的查看路由
+     * @param titleTemplate 流程实例标题模板，可为 null（回到默认标题）
+     */
+    private record DeploySpec(String resource, String name, String createPath, String viewPath,
+                              String titleTemplate) {
     }
 
 }

@@ -34,6 +34,20 @@ public final class ForayProcessKeys {
      */
     public static final String VAR_COMMENT = "comment";
 
+    /**
+     * 事项名称的流程变量名。
+     *
+     * <p>只用于渲染流程实例标题（{@code titleSetting.title} = 「事项验收：{taskName}」），
+     * 不参与流转。没有它的话组长在待办列表里只看到「Foray 事项验收」，
+     * 分不清要验收的是哪一条事项。
+     */
+    public static final String VAR_TASK_NAME = "taskName";
+
+    /**
+     * 采购单名称的流程变量名，用途同 {@link #VAR_TASK_NAME}。
+     */
+    public static final String VAR_PROCUREMENT_NAME = "procurementName";
+
     private ForayProcessKeys() {
     }
 
