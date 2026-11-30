@@ -48,15 +48,34 @@ public class ForayMigrationIssueService {
         ForayMigrationIssueDO existing = issueMapper.selectOneByKind(
                 table.getLegacyTable(), legacyId, kind.getCode());
         if (existing != null) {
-            // 已解决过的问题再次出现：说明源数据又变回去了，重新打开并更新细节。
-            if (Boolean.TRUE.equals(existing.getResolved())) {
-                existing.setResolved(false);
-                existing.setResolveNote(null);
-                existing.setBatchNo(batchNo);
-                existing.setDetail(detail);
-                issueMapper.updateById(existing);
-                log.warn("[record] 已处理的问题再次出现，已重新打开: {} {} {}", table.getLegacyTable(), legacyId, kind.getCode());
+            if (!Boolean.TRUE.equals(existing.getResolved())) {
+                return existing;
             }
+            // 已签认的问题在下一轮又被报了出来，有两种完全不同的情况，必须分开处理：
+            //
+            // ① detail 一样——问题没变，只是重新扫到了。这是误报，
+            //    绝不能动 resolved。签认是人工投入：把 resolve_note 抹掉等于让人把
+            //    同样的话再说一遍，而那时他多半已经忘了自己当时是怎么判断的。
+            //    （实测踩到：改了 detail 文案后重跑，三条已签认的条目被一次全清空。）
+            //
+            // ② detail 变了——问题内容确实变了（数据被改坏、或描述换了一种情况），
+            //    这才值得重新打开，并把新的描述写进去。
+            String incoming = truncate(detail);
+            String current = existing.getDetail();
+            boolean sameDetail = current == null ? incoming == null : current.equals(incoming);
+            existing.setBatchNo(batchNo);
+            if (sameDetail) {
+                issueMapper.updateById(existing);
+                log.info("[record] 已签认的问题再次出现但描述未变，保持已签认: {} {} {}",
+                        table.getLegacyTable(), legacyId, kind.getCode());
+                return existing;
+            }
+            existing.setResolved(false);
+            existing.setResolveNote(null);
+            existing.setDetail(incoming);
+            issueMapper.updateById(existing);
+            log.warn("[record] 已签认的问题描述变了，重新打开: {} {} {} 旧={} 新={}",
+                    table.getLegacyTable(), legacyId, kind.getCode(), current, incoming);
             return existing;
         }
         ForayMigrationIssueDO issue = new ForayMigrationIssueDO();

@@ -95,7 +95,10 @@ public final class LegacyRecord {
             first = false;
             LegacyCellJson.writeStringLiteral(sb, entry.getKey());
             sb.append(':');
-            LegacyCellJson.writeStringLiteral(sb, entry.getValue().getRawText());
+            // 必须走 writeCell 而不是直接取 rawText：
+            // 列表单元格的 rawText 是一段**字符串化后的 JSON**（如 "[\"a\"]"），
+            // 直接写会把所有列表列都压成字符串，类型差异在 checksum 里就消失了。
+            LegacyCellJson.writeCell(sb, entry.getValue());
         }
         sb.append('}');
         sb.append(',');

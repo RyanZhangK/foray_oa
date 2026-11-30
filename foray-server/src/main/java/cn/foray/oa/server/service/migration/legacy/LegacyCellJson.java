@@ -65,7 +65,7 @@ final class LegacyCellJson {
         sb.append('}');
     }
 
-    private static void writeCell(StringBuilder sb, LegacyCell cell) {
+    static void writeCell(StringBuilder sb, LegacyCell cell) {
         if (cell == null) {
             sb.append("null");
             return;
