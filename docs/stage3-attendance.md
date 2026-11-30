@@ -215,6 +215,13 @@ seed 里三个坑是同一处代码引起的，全部踩过：
   触发时刻与生产一致（cron 与 zone 都有测试锁）。
 - **前端页面未做**：本轮只交付接口；移动端轻量打卡页按 `plan.md` 第 7 节排在这一阶段之后。
 - **交叉组的下钻**：组长同时属于多个组时，`team-week` 默认取第一个组，更细的组切换留到前端路由。
+- **打工人维度没有兜底**：`foray_attendance_*` 五张表不进 `yudao.tenant.ignore-tables`，
+  租户由 `TenantBaseDO` 自动补；Job 线程靠 `ForayAttendanceSettleJob` 显式设置
+  `TenantContextHolder`（单租户 `foray.attendance.tenant-id`，默认 1）。多租户部署时这个值必须按实例配置，
+  否则结算会写到别人的账上。
+- **非本机时区**：`cron` 已绑定 `zone = Asia/Shanghai`，但 `LocalDate.now(ZONE)` 与数据库
+  `DATETIME(3)` 的写入都假定 JVM 与 MySQL 的会话时区一致（本机 MySQL 以 `--default-time-zone=+08:00` 启动）。
+  部署到 UTC 容器时需同时确认 `connectionTimeZone`。
 
 ---
 
