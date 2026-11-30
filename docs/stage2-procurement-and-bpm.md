@@ -325,3 +325,41 @@ yudao 的「通过」和「退回」是两个接口——`PUT /admin-api/bpm/tas
 
 结论读不到时监听器 `isFailOnException()` 返回 `true` 让事务回滚——
 流程停在网关、报错可见，比静默把退回记成通过要好查得多。
+
+### 11.1 结论读不到的两个坑
+
+**坑一：按 `executionId` 读任务局部变量永远为空。**
+`taskService.setVariableLocal(id, ...)` 的 `id` 是**任务编号**，变量挂在任务自己的执行上；
+而 `TASK_COMPLETED` 事件里 `getExecutionId()` 返回的是**流程实例那条执行**，两者不是同一个。
+按它读必然返回 null，网关随即抛 `Unknown property used in expression: ${forayPassed}`。
+
+可靠路径只有历史：按节点取最近一次 `ACT_HI_ACTINST`，拿到它记录的 `TASK_ID_`，
+再用 `historyService.createHistoricVariableInstanceQuery().taskId(...)` 读 `TASK_STATUS`。
+
+**坑二：历史查询不能加 `.finished()`。**
+监听器是在 `taskService.complete()` 的过程中被调用的，那一刻 `ACT_HI_ACTINST` 的
+`END_TIME_` 可能还没落库。加了 `.finished()` 就一条都查不到。
+
+### 11.2 改 BPMN 必须重新部署
+
+`deployIfAbsent` 原来的幂等判据只有「部署过 + 标题配置对」，于是**改了 BPMN 资源永远不生效**：
+线上继续跑老版本定义，而日志一切正常，启动时只打印「已部署，跳过」。
+
+实测付出的代价：把网关变量从 `approved` 改成 `forayPassed` 后重新构建、重启，
+界面上的待办还是挂在 `foray_task_accept:2`（读 `approved` 的老版本），
+组长一点通过就 500。
+
+判据补成三条，其中第三条读**部署产物**（`ACT_GE_BYTEARRAY`）而不是模型草稿——
+真正被执行的只有部署产物：
+
+```java
+if (existing != null && existing.getDeploymentId() != null && hasTitleSetting(existing, spec)
+        && isDeployedContentCurrent(existing.getDeploymentId(), spec.resource(), bpmnXml)) { ... }
+```
+
+比较前做行级归一化（统一换行、去行首尾空白），避免 CRLF/LF 差异导致每次启动都重复部署；
+但大小写、标签、属性、文本的任何改动都会触发重新部署。
+
+> 注意：重新部署只会产生**新版本定义**，已经挂在旧版本上的流程实例不受影响。
+> 改完 BPMN 后如果要验证，得把旧实例取消掉（`DELETE /admin-api/bpm/process-instance/cancel-by-admin`，
+> 需 `bpm:process-instance:cancel` 权限）再重新发起。

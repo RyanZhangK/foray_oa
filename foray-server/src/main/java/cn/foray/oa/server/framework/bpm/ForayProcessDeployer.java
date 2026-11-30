@@ -108,14 +108,19 @@ public class ForayProcessDeployer implements ApplicationRunner {
 
     private void deployIfAbsent(String key, DeploySpec spec) throws IOException {
         Model existing = findModel(key);
-        // 幂等判据：部署过 且 元信息里有我们要的标题模板。
-        // 只看 deploymentId 会让新增的 titleTemplate 永远补不上——加标题模板之前部署过的模型
-        // 每次启动都被判「已部署，跳过」，重启后待办标题还是老的（实测踩到过）。
-        if (existing != null && existing.getDeploymentId() != null && hasTitleSetting(existing, spec)) {
-            log.info("[deployIfAbsent][流程({}) 已部署，跳过（deploymentId={}）]", key, existing.getDeploymentId());
+        String bpmnXml = resolveRoleParams(readResource(spec.resource()));
+        // 幂等判据三条：
+        // 1. 部署过；
+        // 2. 元信息里有我们要的标题模板（只看 deploymentId 会让新增的 titleTemplate 永远补不上——
+        //    加标题模板之前部署过的模型每次启动都被判「已部署，跳过」，重启后待办标题还是老的）；
+        // 3. 部署产物里的 BPMN 与资源文件一致（只看前两条会让改了 BPMN 永远不生效——
+        //    实测踩到：网关变量从 approved 改成 forayPassed，线上还在跑读 approved 的老版本，
+        //    组长一点通过就抛 Unknown property 报 500）。
+        if (existing != null && existing.getDeploymentId() != null && hasTitleSetting(existing, spec)
+                && isDeployedContentCurrent(existing.getDeploymentId(), spec.resource(), bpmnXml)) {
+            log.info("[deployIfAbsent][流程({}) 已部署且内容未变，跳过（deploymentId={}）]", key, existing.getDeploymentId());
             return;
         }
-        String bpmnXml = resolveRoleParams(readResource(spec.resource()));
         BpmModelSaveReqVO reqVO = buildModelReqVO(key, spec, bpmnXml);
         String modelId;
         if (existing == null) {
@@ -247,6 +252,48 @@ public class ForayProcessDeployer implements ApplicationRunner {
      * 每次启动都会被判成「已部署，跳过」，于是新增的 titleSetting 永远补不上——
      * 实测踩到过一次，现象是重启后待办标题还是老的。
      */
+    /**
+     * 部署产物里的 BPMN 是否与当前资源一致。
+     *
+     * <p>比的是部署产物（{@code ACT_GE_BYTEARRAY}）而不是模型草稿：真正执行的是部署产物，
+     * 模型草稿可能已被改过却没重新部署。比较前做行级归一化，
+     * 避免 CRLF/LF 或行尾空白差异导致每次启动都重复部署。
+     *
+     * @param deploymentId 部署编号
+     * @param resourceName 资源名（如 {@code foray_task_accept.bpmn20.xml}）
+     * @param expected     本次准备部署的内容
+     * @return true=内容一致，可以跳过部署
+     */
+    private boolean isDeployedContentCurrent(String deploymentId, String resourceName, String expected) {
+        try {
+            String deployed = new String(repositoryService.getResourceAsStream(deploymentId, resourceName).readAllBytes(),
+                    StandardCharsets.UTF_8);
+            return normalize(deployed).equals(normalize(expected));
+        } catch (Exception ex) {
+            // 读不出来就当作不一致，重新部署一次。重复部署只是多一个版本，不破坏数据。
+            log.warn("[isDeployedContentCurrent][流程({}) 读取部署产物失败，按需要重新部署处理：{}]",
+                    resourceName, ex.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 比较 BPMN 内容前的归一化：统一换行、去掉每行首尾空白。
+     *
+     * <p>不做 XML 语义比较——资源文件是我们自己维护的，排版差异不该触发部署，
+     * 但标签、属性、文本的任何改动都必须触发。
+     *
+     * @param xml 原始文本
+     * @return 归一化后的文本
+     */
+    private static String normalize(String xml) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : xml.replace("\r\n", "\n").split("\n", -1)) {
+            sb.append(line.strip()).append('\n');
+        }
+        return sb.toString();
+    }
+
     private boolean hasTitleSetting(Model existing, DeploySpec spec) {
         if (spec.titleTemplate() == null) {
             return true;

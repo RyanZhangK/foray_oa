@@ -382,3 +382,44 @@ def test_accept_start_is_rejected_while_a_process_is_running() -> None:
     assert "foray_task" not in service.split("private boolean hasRunningAcceptProcess")[1].split("}")[0], "判据要问 Flowable，不要在业务表上加「流程中」列"
     codes = (ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "enums" / "ForayErrorCodeConstants.java").read_text(encoding="utf-8")
     assert "TASK_ACCEPT_IN_PROGRESS" in codes
+
+
+def test_deployer_redeploys_when_bpmn_content_changes() -> None:
+    """BPMN 资源改了必须重新部署。
+
+    只看 deploymentId 会让人以为「部署是幂等的」，代价是改了 BPMN 永远不生效：
+    实测把网关变量从 approved 改成 forayPassed 后，线上还在跑老版本，
+    组长一点通过就抛 Unknown property 报 500。
+    """
+    deployer = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "framework" / "bpm" / "ForayProcessDeployer.java"
+    text = strip_comments(deployer.read_text(encoding="utf-8"))
+
+    assert "isDeployedContentCurrent(existing.getDeploymentId(), spec.resource(), bpmnXml)" in text, \
+        "幂等判据必须比较部署产物内容"
+    assert "repositoryService.getResourceAsStream(deploymentId, resourceName)" in text, \
+        "要读部署产物，不能读模型草稿"
+    assert "normalize(deployed).equals(normalize(expected))" in text
+
+    # 归一化只统一换行与行首尾空白，不能把内容差异也吃掉
+    normalize_body = text.split("private static String normalize(String xml)")[1].split("\n    }")[0]
+    assert 'replace("\\r\\n", "\\n")' in normalize_body
+    assert "strip()" in normalize_body
+    assert "toLowerCase" not in normalize_body, "大小写敏感，别把差异吃掉"
+
+
+def test_listener_reads_decision_from_history_not_execution_id() -> None:
+    """任务局部变量挂在任务自己的执行上，按事件里的 executionId 读必然为空。
+
+    实测：REJECT 分支 500，日志「办结但读不到结论」+ 网关 Unknown property。
+    """
+    listener = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "framework" / "bpm" / "ForayBpmTaskActionListener.java"
+    text = strip_comments(listener.read_text(encoding="utf-8"))
+
+    assert 'runtimeService.getVariableLocal(executionId, TASK_VARIABLE_STATUS)' not in text, \
+        "不能按流程实例的 executionId 读任务局部变量"
+    assert "resolveStatusFromHistory(processInstanceId, taskDefinitionKey)" in text
+    assert ".taskId(latest.getTaskId()).variableName(TASK_VARIABLE_STATUS)" in text
+
+    history_body = text.split("private Object resolveStatusFromHistory")[1]
+    assert ".finished()" not in history_body, \
+        "事件发生在 complete 过程中，ACT_HI_ACTINST 的 END_TIME_ 可能还没落，加 .finished() 会一条都查不到"

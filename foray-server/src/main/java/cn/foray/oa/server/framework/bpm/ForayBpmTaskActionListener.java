@@ -146,12 +146,10 @@ public class ForayBpmTaskActionListener implements ApplicationListener<ContextRe
      * @return true=通过，false=退回/退回修改，null=读不到
      */
     private Boolean resolvePassed(String processInstanceId, String executionId, String taskDefinitionKey) {
-        // 任务局部变量挂在「任务所在的执行」上；事件里的 executionId 正是那条执行
-        Object raw = runtimeService.getVariableLocal(executionId, TASK_VARIABLE_STATUS);
-        if (raw == null) {
-            // 少数情况执行已被清理：退回到历史活动上按任务编号找回同一个变量
-            raw = resolveStatusFromHistory(processInstanceId, taskDefinitionKey);
-        }
+        // 任务局部变量挂在「任务自己的执行」上，而事件里的 executionId 是流程实例那条执行，
+        // 两者不是同一个，按 executionId 读必然为空（实测踩到，网关因此抛 Unknown property）。
+        // 可靠来源只有历史：先按节点找最近办结的任务编号，再用任务编号读历史变量。
+        Object raw = resolveStatusFromHistory(processInstanceId, taskDefinitionKey);
         if (raw == null) {
             return null;
         }
@@ -172,17 +170,18 @@ public class ForayBpmTaskActionListener implements ApplicationListener<ContextRe
     }
 
     /**
-     * 执行已被清理时的兜底：按历史活动找最近办结的审批任务，再取它的 TASK_STATUS 任务局部变量。
+     * 按历史活动找最近一次审批节点的任务，再取它写下的 TASK_STATUS 任务局部变量。
      *
      * @param processInstanceId 流程实例编号
      * @param taskDefinitionKey 审批节点标识
      * @return 原始状态值，读不到返回 null
      */
     private Object resolveStatusFromHistory(String processInstanceId, String taskDefinitionKey) {
+        // 注意：不要加 .finished()。事件是在 complete 的过程中发出的，
+        // 那一刻 ACT_HI_ACTINST 的 END_TIME_ 可能还没落库，加了就一条都查不到（实测踩到）。
         HistoricActivityInstance latest = historyService.createHistoricActivityInstanceQuery()
                 .processInstanceId(processInstanceId)
                 .activityId(taskDefinitionKey)
-                .finished()
                 .orderByHistoricActivityInstanceEndTime().desc()
                 .list().stream().findFirst().orElse(null);
         if (latest == null || latest.getTaskId() == null) {
