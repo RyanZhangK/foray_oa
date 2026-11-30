@@ -86,6 +86,9 @@ public class ForayTaskRespVO {
     @Schema(description = "阻塞说明")
     private String blockerNote;
 
+    @Schema(description = "来源：旧飞书记录编号；为空表示新系统内新建", example = "recmc-proj-001")
+    private String legacyId;
+
     @Schema(description = "创建时间")
     private LocalDateTime createTime;
 

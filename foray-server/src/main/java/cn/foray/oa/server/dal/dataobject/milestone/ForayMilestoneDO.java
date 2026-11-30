@@ -56,4 +56,14 @@ public class ForayMilestoneDO extends BaseDO {
 
     private String description;
 
+    /**
+     * 来源：旧飞书记录编号；NULL 表示新系统内新建。
+     *
+     * <p>与 foray_legacy_id_map 的分工：那张表回答「这条旧记录迁成了谁」，这一列回答
+     * 「这一行是不是迁来的」。旧门户只读窗口做差异回查时两者都要用。
+     *
+     * <p>这一列由迁移器写入，且只在插入时写、更新时不动——见各 MigrationHandler 的注释。
+     */
+    private String legacyId;
+
 }

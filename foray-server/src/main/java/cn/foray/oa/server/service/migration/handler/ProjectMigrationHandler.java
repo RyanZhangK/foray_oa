@@ -115,6 +115,10 @@ public class ProjectMigrationHandler implements MigrationTableHandler {
         row.setPlanStart(planStart);
         row.setPlanEnd(planEnd);
         row.setStatus(status.getValue());
+        // 只在插入时写来源列：复用分支（断点重跑命中的已有行）绝不能覆盖它，
+        // 否则一条本来是新系统里手填的记录，会因为名字碰巧相同被改写成「迁移来的」。
+        // 这个方向必须单向：来源是历史事实，只能由第一次写入时确定。
+        row.setLegacyId(record.getRecordId());
         projectMapper.insert(row);
         ctx.countInserted();
         syncChildRows(row.getId(), record, ctx);

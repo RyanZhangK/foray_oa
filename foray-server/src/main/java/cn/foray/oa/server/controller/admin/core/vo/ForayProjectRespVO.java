@@ -60,6 +60,9 @@ public class ForayProjectRespVO {
     @Schema(description = "展示文案：百分比或「暂无事项」", example = "60%")
     private String progressDisplay;
 
+    @Schema(description = "来源：旧飞书记录编号；为空表示新系统内新建", example = "recmc-proj-001")
+    private String legacyId;
+
     @Schema(description = "创建时间")
     private LocalDateTime createTime;
 

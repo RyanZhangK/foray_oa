@@ -84,6 +84,9 @@ public class ForayProcurementRespVO {
     @Schema(description = "当前登录人能否审批这张单", example = "true")
     private Boolean canApprove;
 
+    @Schema(description = "来源：旧飞书记录编号；为空表示新系统内新建", example = "recmc-proj-001")
+    private String legacyId;
+
     @Schema(description = "创建时间")
     private LocalDateTime createTime;
 
