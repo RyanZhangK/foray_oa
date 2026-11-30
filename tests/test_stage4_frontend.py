@@ -208,3 +208,38 @@ def test_login_page_does_not_hardcode_environment_check() -> None:
     code = re.sub(r"//[^\n]*", "", code)
     assert "import.meta.env" not in code, "登录页不应按前端构建环境判断飞书是否可用"
     assert "target.mock" in code, "mock 提示要读后端返回的 mock 标记"
+
+
+def test_process_target_endpoint_exists() -> None:
+    """待办 VO 不带 businessKey，前端「从待办点进去看那一条」只能靠这个反查接口。"""
+    controller = (
+        SERVER / "controller" / "admin" / "task" / "ForayProcessTargetController.java"
+    )
+    assert controller.is_file(), "缺 /foray/process/target：前端无法把流程实例落回业务对象"
+    text = controller.read_text(encoding="utf-8")
+    assert '@RequestMapping("/foray/process")' in text
+    assert '@GetMapping("/target")' in text
+    # 运行的实例与已办完的实例都要能查，只查 RuntimeService 会让「我的已办」点不进去
+    assert "HistoryService" in text and "createHistoricProcessInstanceQuery" in text
+    assert "bpm:task:query" in text, "能看待办的人才需要这个解析"
+
+
+def test_frontend_pages_read_process_instance_from_url() -> None:
+    """待办点进来带的是 processInstanceId，不是业务 id；页面必须先换一次业务编号。"""
+    api = read(API)
+    assert "export async function fetchProcessTarget" in api
+    assert "/process/target?processInstanceId=" in api
+    page = read(PAGES / "TaskPage.vue")
+    assert "fetchProcessTarget" in page
+    assert 'new URLSearchParams(window.location.search).get("processInstanceId")' in page
+    # 定位失败必须静默回落，不能把用户从「验收」流程里甩出去
+    assert "detailError" in page
+
+
+def test_requested_id_is_cleared_after_close() -> None:
+    """?id= 不清掉的话，关掉详情一刷新又弹出来。"""
+    api = read(API)
+    assert "export function clearRequestedId" in api
+    assert "window.history.replaceState" in api.split("export function clearRequestedId")[1].split("\n}")[0]
+    page = read(PAGES / "TaskPage.vue")
+    assert "clearRequestedId()" in page

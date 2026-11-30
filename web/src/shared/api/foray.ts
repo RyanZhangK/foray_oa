@@ -411,12 +411,54 @@ export const WEEKDAY_TEXT: Record<number, string> = {
   7: "周日",
 };
 
+/** 一次性的只读查询：给「按编号取一条」这类场景用，失败时把后端 msg 原样抛出。 */
+export async function forayGet<T>(path: string): Promise<T> {
+  return forayFetch<T>(path);
+}
+
 /** 写操作：与只读查询分开，失败时把后端 msg 原样抛出。 */
 export async function forayPost<T>(path: string, body?: unknown): Promise<T> {
   return forayFetch<T>(path, {
     method: "POST",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+}
+
+/**
+ * 流程实例 → 业务对象。
+ *
+ * yudao 的待办 VO 不带 businessKey，所以「从待办点进去看那一条」只能靠这个接口反查。
+ * 换思路之前先看这里为什么不用 businessKey：它没被序列化出来。
+ */
+export interface ProcessTarget {
+  processInstanceId: string;
+  processDefinitionKey: string | null;
+  businessKey: string | null;
+  /** task / procurement / unknown */
+  bizType: string;
+  businessId: number | null;
+}
+
+export async function fetchProcessTarget(processInstanceId: string): Promise<ProcessTarget> {
+  return forayFetch<ProcessTarget>(
+    `/process/target?processInstanceId=${encodeURIComponent(processInstanceId)}`,
+  );
+}
+
+/** 当前地址栏里的 ?id=，用于「从待办跳过来直接打开那一条」。 */
+export function requestedId(): number | null {
+  const raw = new URLSearchParams(window.location.search).get("id");
+  if (!raw) return null;
+  const id = Number(raw);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/** 详情看完关掉时把 ?id= 从地址栏移除，刷新不会再次弹出。 */
+export function clearRequestedId(): void {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("id")) return;
+  url.searchParams.delete("id");
+  window.history.replaceState(null, "", url.pathname + url.search);
 }
 
 /** 删除：路径带编号，后端是软删除（deleted=1），所以误删可以从库里找回。 */

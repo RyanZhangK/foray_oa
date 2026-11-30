@@ -13,8 +13,11 @@
  * 「新建事项」只填业务字段，默认值都取后端口径（优先级 P2、执行状态未开始、
  * 截止按「仅日期」），不在这里预设任何状态推进——状态怎么变是流程的事。
  */
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import {
+  clearRequestedId,
+  fetchProcessTarget,
+  requestedId,
   dateArrayText,
   dueText,
   FORAY_GROUPS,
@@ -25,6 +28,7 @@ import {
   localInputToMillis,
   TASK_PRIORITIES,
   taskStatusText,
+  forayGet,
   useForayQuery,
   type PageResult,
   type ProjectRow,
@@ -32,6 +36,51 @@ import {
 } from "../../shared/api/foray";
 import DeleteButton from "../../shared/ui/DeleteButton.vue";
 import FormDialog from "../../shared/ui/FormDialog.vue";
+
+/**
+ * 从待办跳过来的详情。
+ *
+ * 两种入口都要认：
+ * - `?id=32`：业务页自己带过来的（比如别处点了链接）；
+ * - `?processInstanceId=...`：从 BPM 待办点进来，待办 VO 不带 businessKey，
+ *   得先向后端换一次业务编号。换不到就静默回落成普通列表，不弹错——
+ *   用户点的是「验收」，不是「打开详情」，跳转失败不该比验收本身更显眼。
+ */
+const detail = ref<TaskRow | null>(null);
+const detailError = ref("");
+
+onMounted(async () => {
+  const byId = requestedId();
+  if (byId !== null) {
+    await openDetail(String(byId));
+    return;
+  }
+  const processInstanceId = new URLSearchParams(window.location.search).get("processInstanceId");
+  if (!processInstanceId) return;
+  try {
+    const target = await fetchProcessTarget(processInstanceId);
+    if (target.bizType === "task" && target.businessId !== null) {
+      await openDetail(String(target.businessId));
+    }
+  } catch {
+    // 定位失败就留在列表页：待办本身还能正常办理
+  }
+});
+
+async function openDetail(id: string): Promise<void> {
+  try {
+    detail.value = await forayGet<TaskRow>(`/task/get?id=${encodeURIComponent(id)}`);
+    detailError.value = "";
+  } catch (problem) {
+    detailError.value = problem instanceof Error ? problem.message : String(problem);
+  }
+}
+
+function closeDetail(): void {
+  detail.value = null;
+  detailError.value = "";
+  clearRequestedId();
+}
 
 const pageNo = ref(1);
 const pageSize = ref(20);
@@ -216,6 +265,45 @@ function priorityOf(row: TaskRow): string {
             验收走流程：组长在「待办」里通过或退回，驳回要写原因；这里只读不写，避免前端复制一份权限规则。
           </span>
         </div>
+      </template>
+    </div>
+  </section>
+
+  <section v-if="detail || detailError" class="card task-detail">
+    <div class="module-head">
+      <span class="module-tag">事项详情</span>
+      <button class="btn sec" type="button" @click="closeDetail">关闭</button>
+    </div>
+    <div class="module-body">
+      <p v-if="detailError" class="note-err">{{ detailError }}</p>
+      <template v-else-if="detail">
+        <div class="kv">
+          <span class="t-micro">名称</span>
+          <strong>{{ detail.name }}</strong>
+        </div>
+        <div class="kv">
+          <span class="t-micro">状态</span>
+          <span class="badge" :class="detail.acceptResult === 1 ? 'ok' : detail.overdue ? 'danger' : 'neutral'">
+            {{ taskStatusText(detail) }}
+          </span>
+        </div>
+        <div class="kv">
+          <span class="t-micro">主责组</span>
+          <span>{{ detail.ownerDeptName ?? "未分配组" }}</span>
+        </div>
+        <div class="kv">
+          <span class="t-micro">项目</span>
+          <span>{{ detail.projectName ?? "未挂项目" }}</span>
+        </div>
+        <div class="kv">
+          <span class="t-micro">截止</span>
+          <span class="t-num">{{ dueText(detail) }}</span>
+        </div>
+        <div class="kv">
+          <span class="t-micro">优先级</span>
+          <span>{{ detail.priority ?? "—" }}</span>
+        </div>
+        <p v-if="detail.blockerNote" class="t-sm task-blocker">受阻原因：{{ detail.blockerNote }}</p>
       </template>
     </div>
   </section>
