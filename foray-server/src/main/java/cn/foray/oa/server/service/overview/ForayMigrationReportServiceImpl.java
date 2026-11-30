@@ -99,12 +99,25 @@ public class ForayMigrationReportServiceImpl implements ForayMigrationReportServ
         long unresolved = issueMapper.countUnresolved();
         resp.setUnresolvedIssues(unresolved);
         resp.setMappedRows(mappedRows);
+        // 失败行的口径必须是「源条数 - 成功条数」，而不是去数某个字段。
+        //
+        // 实测踩到的坑：原来只累加 failedCount，而落库时 droppedCount 与 failedCount
+        // 被赋成了同一个数（ForayLegacyMigrator#recordBatch），于是 4 条被丢弃的花名册/值日记录
+        // 在 failedCount 上是 0、在 droppedCount 上是 4。闸门因此判绿，
+        // 而计划阶段 4 的出口条件是「差异清单为空」——被丢弃的记录也是差异。
+        //
+        // 用恒等式 sources - success 来数：无论下游哪个计数器被写错，只要
+        // 「进 5 条、成 2 条」，差就是 3，藏不住。
         long failedRows = 0L;
+        long droppedRows = 0L;
         for (ForayMigrationReportRespVO.TableReport table : tables) {
-            failedRows += table.getFailedCount();
+            int source = table.getSourceCount() == null ? 0 : table.getSourceCount();
+            int success = table.getSuccessCount() == null ? 0 : table.getSuccessCount();
+            failedRows += Math.max(0, source - success);
+            droppedRows += table.getDroppedCount() == null ? 0 : table.getDroppedCount();
         }
         resp.setFailedRows(failedRows);
-        resp.setSettled(failedTotal == 0 && unresolved == 0);
+        resp.setSettled(failedRows == 0 && unresolved == 0);
 
         List<ForayMigrationIssueDO> issues = issueMapper.selectRecentUnresolvedList(ISSUE_PREVIEW_LIMIT);
         List<ForayMigrationReportRespVO.IssueRow> issueRows = new ArrayList<>(issues.size());

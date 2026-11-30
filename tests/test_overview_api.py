@@ -129,7 +129,11 @@ def test_quality_checks_cover_seven_rules_and_never_fail_whole_endpoint():
 def test_report_is_settled_only_when_no_failure_and_no_unresolved():
     """迁移报告的收口判据：失败 0 且未解决 0；空库也要返回结构完整的空报告。"""
     service = _read(REPORT_SERVICE)
-    assert "failedTotal == 0 && unresolved == 0" in service
+    # 旧断言钉的是字面量 "failedTotal == 0 && unresolved == 0"，而那个写法本身就是 bug：
+    # failedTotal 在 failedRows 赋值之前就读好了，settled 用的是旧值。
+    # 现在改成断言行为契约（settled 由 failedRows 与 unresolved 共同决定），
+    # 而不是钉一个可能再次写错的中间变量名。
+    assert re.search(r"setSettled\(failedRows == 0 && unresolved == 0\)", service)
     assert "emptyReport()" in service
     assert "ISSUE_PREVIEW_LIMIT = 50" in service
     # 「已映射」必须跨批次数：重跑命中的是历史映射行，按本批次会读成 0（踩过）

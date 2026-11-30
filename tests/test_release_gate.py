@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_IMPL = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "service" / "overview" / "ForayReleaseGateServiceImpl.java"
 GATE_VO = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "controller" / "admin" / "migration" / "vo" / "ForayReleaseGateRespVO.java"
 CONTROLLER = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "controller" / "admin" / "migration" / "ForayMigrationController.java"
+REPORT_IMPL = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "service" / "overview" / "ForayMigrationReportServiceImpl.java"
 
 
 def strip_comments(source: str) -> str:
@@ -90,3 +91,43 @@ def test_gate_vo_declares_blocking_and_hint() -> None:
                   "private List<Gate> gates", "private Boolean passed",
                   "private Boolean blocking", "private String hint", "private String expected"):
         assert field in vo, f"缺少字段 {field}"
+
+
+def test_failed_rows_counts_dropped_rows_via_the_row_identity() -> None:
+    """失败行必须用「源条数 - 成功条数」数，不能去数某个计数器字段。
+
+    实测踩到的坑：落库时 droppedCount 与 failedCount 被赋成同一个数
+    （ForayLegacyMigrator#recordBatch），于是 4 条被丢弃的花名册/值日记录
+    在 failedCount 上是 0、在 droppedCount 上是 4，闸门只累加 failedCount 就判绿了。
+    计划里阶段 4 的出口条件是「差异清单为空」，被丢弃的记录也是差异。
+    """
+    source = REPORT_IMPL.read_text(encoding="utf-8")
+    # 定位 failedRows 的计算段
+    start = source.index("long failedRows = 0L")
+    end = source.index("resp.setSettled", start)
+    seg = source[start:end]
+    assert "getSuccessCount()" in seg, "必须用成功条数参与计算"
+    assert "getSourceCount()" in seg, "必须用源条数做被减数"
+    assert "source - success" in seg or "source-success" in seg, "失败行要按恒等式算"
+    assert "getFailedCount()" not in seg, "不能再靠 failedCount 数失败行（它可能恒为 0）"
+
+
+def test_settled_is_computed_from_the_same_failed_rows() -> None:
+    """settled 必须用刚算出来的 failedRows，不能用一个更早的变量。
+
+    原来 settled 用的是 failedTotal，而 failedTotal 在 failedRows 赋值之前就读好了，
+    属于同一类「读旧值」的缺陷。
+    """
+    source = REPORT_IMPL.read_text(encoding="utf-8")
+    start = source.index("long failedRows = 0L")
+    end = source.index("resp.setSettled", start) + 200
+    seg = source[start:end]
+    assert "setSettled(failedRows == 0" in seg, "settled 必须由 failedRows 决定"
+
+
+def test_gate_reports_failed_rows_as_blocking() -> None:
+    """batch_rows 是阻断项，不是提示。"""
+    source = GATE_IMPL.read_text(encoding="utf-8")
+    start = source.index("batch_rows")
+    seg = source[max(0, start - 400):start + 400]
+    assert "true," in seg, "batch_rows 必须是阻断项"
