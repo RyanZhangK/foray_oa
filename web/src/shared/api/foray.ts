@@ -250,6 +250,8 @@ export interface TaskRow {
   ownerUserIds: number[];
   description: string | null;
   blockerNote: string | null;
+  /** 来源：旧飞书记录编号；为空表示新系统内新建（后端 legacy_id，NULL 保留语义） */
+  legacyId: string | null;
   createTime: number;
 }
 
@@ -273,6 +275,8 @@ export interface ProcurementRow {
   groupNames: string[];
   /** 后端已按「组长且本组」判定过，页面只用来决定按钮显不显示。 */
   canApprove: boolean;
+  /** 来源：旧飞书记录编号；为空表示新系统内新建（后端 legacy_id，NULL 保留语义） */
+  legacyId: string | null;
   createTime: number;
 }
 
@@ -486,6 +490,8 @@ export interface ProjectRow {
   percent: number | null;
   /** 后端已经算好「3/8」或「暂无事项」这类展示串，页面直接显示。 */
   progressDisplay: string;
+  /** 来源：旧飞书记录编号；为空表示新系统内新建（后端 legacy_id，NULL 保留语义） */
+  legacyId: string | null;
   createTime: number;
 }
 
@@ -505,6 +511,8 @@ export interface ScheduleRow {
   groupDeptIds: number[];
   participantUserIds: number[];
   description: string | null;
+  /** 来源：旧飞书记录编号；为空表示新系统内新建（后端 legacy_id，NULL 保留语义） */
+  legacyId: string | null;
   createTime: number;
 }
 

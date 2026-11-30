@@ -167,6 +167,7 @@ function statusClass(row: ScheduleRow): string {
               <span class="t-mono sched-time">{{ scheduleSpanText(row) }}</span>
               <strong class="sched-name">{{ row.name }}</strong>
               <span class="badge" :class="statusClass(row)">{{ row.statusText }}</span>
+              <span v-if="row.legacyId" class="badge neutral" :title="`来源：旧飞书记录 ${row.legacyId}`">迁入</span>
               <span v-if="row.allDay" class="badge neutral">全天</span>
             </div>
             <div class="row-side">

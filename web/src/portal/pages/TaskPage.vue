@@ -199,6 +199,9 @@ function priorityOf(row: TaskRow): string {
               </span>
               <span v-if="row.dueSoon" class="badge warn">临期</span>
               <span v-if="row.overdue" class="badge danger">逾期</span>
+              <!-- 来源标记：旧门户只读窗口做差异回查时要一眼看出这条是飞书里就有的还是新填的。
+                   title 里带旧记录编号，点开浏览器提示就能回到旧门户对上那一条。 -->
+              <span v-if="row.legacyId" class="badge neutral" :title="`来源：旧飞书记录 ${row.legacyId}`">迁入</span>
             </div>
             <div class="row-side">
               <span class="t-micro">{{ row.ownerDeptName ?? "未分配组" }}</span>

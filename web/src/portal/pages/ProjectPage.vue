@@ -168,6 +168,7 @@ async function submitForm(): Promise<void> {
               <strong class="proj-name">{{ row.name }}</strong>
               <span class="badge" :class="projectStatusClass(row.status)">{{ row.status }}</span>
               <span class="t-micro proj-progress">{{ row.progressDisplay }}</span>
+              <span v-if="row.legacyId" class="badge neutral" :title="`来源：旧飞书记录 ${row.legacyId}`">迁入</span>
             </div>
             <div class="row-side">
               <span class="t-micro">{{ row.ownerDeptName ?? "未分配组" }}</span>
