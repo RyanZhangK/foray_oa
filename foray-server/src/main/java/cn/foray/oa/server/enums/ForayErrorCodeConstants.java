@@ -36,7 +36,6 @@ public interface ForayErrorCodeConstants {
     ErrorCode TASK_NOT_EXISTS = new ErrorCode(1_100_002_001, "事项不存在");
     ErrorCode TASK_DUE_PRECISION_INVALID = new ErrorCode(1_100_002_002, "截止时间精度取值非法");
     ErrorCode TASK_DUE_DATE_REQUIRED = new ErrorCode(1_100_002_003, "纯日期精度必须填写截止日期");
-    ErrorCode TASK_DONE_TIME_BEFORE_SUBMIT = new ErrorCode(1_100_002_004, "完成时间不能早于提交验收时间");
     ErrorCode TASK_ALREADY_ACCEPTED = new ErrorCode(1_100_002_005, "该事项已验收通过，不能重复验收");
     ErrorCode TASK_ACCEPT_RESULT_INVALID = new ErrorCode(1_100_002_006, "验收结论只能是 1通过 / 2退回 / 3取消");
     ErrorCode TASK_BLOCKER_NOTE_REQUIRED = new ErrorCode(1_100_002_007, "置为「受阻」时必须填写阻塞说明");

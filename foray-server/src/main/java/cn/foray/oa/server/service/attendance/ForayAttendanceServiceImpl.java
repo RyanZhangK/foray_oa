@@ -541,10 +541,6 @@ public class ForayAttendanceServiceImpl implements ForayAttendanceService {
         return ForayAttendanceCalculator.weekStartOf(weekStart == null ? LocalDate.now(ZONE) : weekStart);
     }
 
-    private ForayAttendanceWeekDO findSettled(Long userId, LocalDate start) {
-        return weekMapper.selectByUserAndWeek(userId, start);
-    }
-
     private BigDecimal weekBaseOf(ForayAttendanceWeekDO settled) {
         return settled == null || settled.getWeekBase() == null ? BigDecimal.ZERO : settled.getWeekBase();
     }

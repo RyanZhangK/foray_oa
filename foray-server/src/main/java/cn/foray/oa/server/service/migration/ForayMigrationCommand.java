@@ -6,7 +6,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
+
 
 /**
  * 迁移命令行入口：{@code java -jar foray-server.jar --foray.migration.run=true ...}
@@ -82,13 +82,6 @@ public class ForayMigrationCommand implements ApplicationRunner {
         }
         return "auto-" + java.time.LocalDateTime.now().format(
                 java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
-    }
-
-    /**
-     * 仅统计口径用（避免在命令里直接碰 Spring 上下文）。
-     */
-    List<String> summary(ForayMigrationRunner.Report report) {
-        return report.tables().stream().map(ForayMigrationRunner.TableReport::toString).toList();
     }
 
     private void exitWith(int code) {

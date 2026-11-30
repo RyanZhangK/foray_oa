@@ -7,7 +7,7 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
+
 import java.util.List;
 
 /**
@@ -199,18 +199,6 @@ public class ForayMigrationIssueService {
      */
     public record PendingIssue(String legacyId, String targetTable, Long targetId,
                                ForayMigrationIssueKind kind, String detail) {
-
-        public static PendingIssue of(String legacyId, ForayMigrationIssueKind kind, String detail) {
-            return new PendingIssue(legacyId, null, null, kind, detail);
-        }
-
-    }
-
-    /**
-     * 便捷构造空列表（迁移器里用来起手累积）。
-     */
-    public static List<PendingIssue> newPendingList() {
-        return new ArrayList<>();
     }
 
 }

@@ -20,7 +20,7 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDate;
+
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -312,13 +312,6 @@ public class TaskMigrationHandler implements MigrationTableHandler {
             }
         }
         return null;
-    }
-
-    /**
-     * 无主项目时按纯日期兜底的口径（供文档与测试引用）。
-     */
-    static LocalDate dateOnly(LocalDateTime time) {
-        return time == null ? null : time.toLocalDate();
     }
 
 }

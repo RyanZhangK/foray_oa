@@ -147,14 +147,6 @@ public class ForayMigrationReportServiceImpl implements ForayMigrationReportServ
         return resp;
     }
 
-    private static List<String> legacyTables() {
-        List<String> names = new ArrayList<>();
-        for (LegacyTable table : LegacyTable.values()) {
-            names.add(table.getLegacyTable());
-        }
-        return names;
-    }
-
     private static String labelOf(String legacyTable) {
         for (LegacyTable table : LegacyTable.values()) {
             if (table.getLegacyTable().equals(legacyTable)) {

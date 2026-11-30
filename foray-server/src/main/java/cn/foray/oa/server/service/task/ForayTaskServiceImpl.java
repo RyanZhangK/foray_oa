@@ -42,7 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -58,7 +58,7 @@ import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_ACCEPT_IN_PR
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_ACCEPT_RESULT_INVALID;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_ALREADY_ACCEPTED;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_BLOCKER_NOTE_REQUIRED;
-import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_DONE_TIME_BEFORE_SUBMIT;
+
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_DUE_DATE_REQUIRED;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.TASK_DUE_PRECISION_INVALID;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.PROJECT_NOT_EXISTS;
@@ -653,13 +653,6 @@ public class ForayTaskServiceImpl implements ForayTaskService {
             return number.intValue();
         }
         return value == null ? 0 : Integer.parseInt(value.toString());
-    }
-
-    /**
-     * 当前时间的毫秒时间戳（供 {@link ForayDueRule} 判定使用）。
-     */
-    static long nowMillis() {
-        return LocalDateTime.now().atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
     }
 
 }

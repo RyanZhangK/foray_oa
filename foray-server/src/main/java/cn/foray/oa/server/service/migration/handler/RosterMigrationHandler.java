@@ -1,6 +1,6 @@
 package cn.foray.oa.server.service.migration.handler;
 
-import cn.foray.oa.module.core.group.ForayGroupEnum;
+
 import cn.foray.oa.server.service.migration.ForayLegacyFieldReader;
 import cn.foray.oa.server.service.migration.ForayMigrationIssueKind;
 import cn.foray.oa.server.service.migration.MigrationContext;
@@ -12,7 +12,7 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
+
 
 /**
  * roster（花名册）→ 人工确认清单，不写业务表。
@@ -90,16 +90,6 @@ public class RosterMigrationHandler implements MigrationTableHandler {
             case "访客", "外部" -> "foray_guest";
             default -> null;
         };
-    }
-
-    /**
-     * 花名册里出现的组别全集（供迁移报告展示「涉及哪些组」）。
-     */
-    public List<ForayGroupEnum> groupsOf(LegacyRecord record) {
-        return reader.allTexts(record.cell("group")).stream()
-                .map(groupResolver::matchedGroup)
-                .filter(java.util.Objects::nonNull)
-                .toList();
     }
 
 }
