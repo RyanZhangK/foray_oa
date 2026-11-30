@@ -165,6 +165,10 @@ yudao:
       - foray_legacy_id_map
       - foray_migration_issue
       - foray_migration_batch
+      # 阶段 5 切流台账（sql/foray-legacy-cutover-schema.sql）：同样不带 tenant_id。
+      # 这张表记录的是「哪个编号的用户在旧门户只读」，跨租户本来就是同一个物理用户，
+      # 加租户维度会对不上旧门户传来的 userId。
+      - foray_legacy_cutover
   # 本地开发放行 mock 登录：官方 local 档同款，方便不接飞书时调接口。
   # 注意 SecurityProperties.mockSecret 带 @NotEmpty（即使 mock 关闭也会校验），
   # 所以这里必须有非空值；生产环境请注入真实密钥，不要沿用这个默认占位。

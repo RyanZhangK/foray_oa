@@ -47,9 +47,14 @@ def test_runbook_documents_all_three_endpoints() -> None:
 def test_runbook_states_the_default_is_nobody_cut_over() -> None:
     """默认一个都不切，是这条试行路径唯一让人敢开的前提。"""
     text = _doc()
-    assert "默认一个都没有" in text or "默认一个都不切" in text
+    # 断言语义而不是某句措辞：手册要说明「只有明确记着 true 才拦」，
+    # 因为这才是代码里的真实行为（见 ForayLegacyCutoverServiceImpl.probe）。
+    # 上一版钉的是「默认一个都没有」这句字面量，实现改成「台账为空即放行」后
+    # 措辞跟着变了，测试就误报——钉字面量的测试会在改文案时骗人。
+    assert "cutover = true` 才拦" in text or "默认一个都没有" in text or "默认一个都不切" in text
+    assert "一律放行" in text, "手册必须写清兜底方向：拿不准就放行"
     # 必须写清「怎么退」，否则读者只会前进不敢回退
-    assert "cutover: false" in text or "`cutover` 改回" in text
+    assert "cutover: false" in text or "`cutover` 改回" in text or "`cutover` 改成 false" in text
 
 
 def test_runbook_says_rollback_is_one_step_at_a_time() -> None:
@@ -97,3 +102,47 @@ def test_plan_points_stage_five_at_both_docs() -> None:
     assert "stage5-release.md" in row5.group(2)
     assert "stage5-cutover-runbook.md" in row5.group(2)
     assert row5.group(1).strip() != "已完成", "真实切流未执行，不能标已完成"
+
+def test_documented_endpoints_exist_in_the_backend_source() -> None:
+    """手册里写的每一个端点，后端必须有对应实现。
+
+    这条是补一个真事故：上一版手册写了 /foray/legacy/readonly、/foray/legacy/cutover
+    和 /foray/legacy/cutover/rehearse 三个端点，讲得有模有样，还配了鉴权缺口分析——
+    而后端**一行实现都没有**、库里也没有 foray_legacy_cutover 这张表。
+    当时之所以没被发现，是因为测试只校验文档里出现了某些字符串，
+    从不检查「文档说的东西是不是真的存在」。
+
+    教训：文档测试只校验字句 = 给幻觉发绿灯。
+    """
+    text = _doc()
+    # 从手册里抠出所有 /admin-api/... 路径（去掉查询串与占位符）
+    paths = set()
+    for raw in re.findall(r"/admin-api/[A-Za-z0-9/_{}-]+", text):
+        cleaned = raw.replace("_{用户编号}", "").rstrip("/").replace("/{", "/")
+        paths.add(cleaned)
+    assert paths, "手册里没有出现任何端点，说明格式变了，请更新本测试"
+
+    sources = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (ROOT / "foray-server" / "src" / "main" / "java").rglob("*.java")
+    )
+    missing = []
+    for path in sorted(paths):
+        # 控制器用 @RequestMapping("/foray/xxx") + @GetMapping("/yyy") 拼路径，
+        # 这里按「去掉 /admin-api 前缀后的最后两级」在源码里找，宽松但要能抓住整段缺失
+        tail = path.removeprefix("/admin-api/")
+        parts = [seg for seg in tail.split("/") if seg]
+        if not parts:
+            continue
+        last = parts[-1]
+        if last in sources:
+            continue
+        # 允许 @RequestMapping 与 @GetMapping 分开写：末段出现在任一 mapping 注解里即算存在
+        if re.search(rf'@(?:Get|Post|Put|Delete|Request)Mapping\("(?:/)?{re.escape(last)}', sources):
+            continue
+        missing.append(path)
+    assert not missing, (
+        "手册描述的端点在后端找不到实现：\n  "
+        + "\n  ".join(missing)
+        + "\n要么补实现，要么把手册改成描述真实存在的东西。"
+    )
