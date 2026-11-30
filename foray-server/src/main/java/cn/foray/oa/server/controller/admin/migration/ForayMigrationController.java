@@ -3,9 +3,11 @@ package cn.foray.oa.server.controller.admin.migration;
 import cn.foray.oa.server.controller.admin.migration.vo.ForayMigrationIssueRespVO;
 import cn.foray.oa.server.controller.admin.migration.vo.ForayMigrationQualityRespVO;
 import cn.foray.oa.server.controller.admin.migration.vo.ForayMigrationReportRespVO;
+import cn.foray.oa.server.controller.admin.migration.vo.ForayReleaseGateRespVO;
 import cn.foray.oa.server.service.overview.ForayMigrationQualityService;
 import cn.foray.oa.server.service.support.ForayDataScopeHelper;
 import cn.foray.oa.server.service.overview.ForayMigrationReportService;
+import cn.foray.oa.server.service.overview.ForayReleaseGateService;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import io.swagger.v3.oas.annotations.Operation;
@@ -55,6 +57,9 @@ public class ForayMigrationController {
     private ForayMigrationReportService reportService;
 
     @Resource
+    private ForayReleaseGateService releaseGateService;
+
+    @Resource
     private ForayMigrationIssueService issueService;
 
     @Resource
@@ -83,6 +88,15 @@ public class ForayMigrationController {
             return success(reportService.getLatestReport());
         }
         return success(reportService.getReport(batchNo.trim()));
+    }
+
+    @GetMapping("/gate")
+    @Operation(summary = "获得上线准入检查（能不能切流，逐项可数）")
+    @PreAuthorize("@ss.hasPermission('foray:migration:query')")
+    public CommonResult<ForayReleaseGateRespVO> getReleaseGate() {
+        // 只读：准入判断不该有副作用，也不提供「一键放行」——
+        // 放行的方式是把剩下的条目签认掉，而不是把它标成通过。
+        return success(releaseGateService.getGate());
     }
 
     @GetMapping("/issue/list")

@@ -158,9 +158,11 @@ def test_plan_progress_marks_stage_four_done():
     assert match.group(1).strip() == "已完成"
     assert "docs/stage4-migration-and-overview.md" in match.group(2)
 
-    # 阶段 5 仍未开始：不要顺手把它标成完成
+    # 阶段 5 不能因为「阶段 4 做完了」就被顺手标成已完成：
+    # 真实切流与关旧门户属组织动作，进度表必须如实反映（当前是「进行中」）。
     row5 = re.search(r"^\| 5 上线 \| (.+?) \|", progress, re.MULTILINE)
-    assert row5 and row5.group(1).strip() == "未开始"
+    assert row5, "进度表缺少阶段 5"
+    assert row5.group(1).strip() != "已完成", "阶段 5 的真实切流未执行，不能标已完成"
 
 
 def test_document_has_no_credentials():

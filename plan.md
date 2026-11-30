@@ -153,7 +153,7 @@ yudao 前端（`yudao-ui-admin-vue3`）是 Vue3 + Element Plus + Vite，与旧�
 | 2 核心业务 | 已完成 | 事项 / 项目 / 日程 / 里程碑见 `docs/stage2-core-business.md`；物资采购与 Flowable 验收/批复流见 `docs/stage2-procurement-and-bpm.md` |
 | 3 考勤 | 已完成 | 纯函数周结算、打卡录入、幂等结算任务、请假周与值日表见 `docs/stage3-attendance.md` |
 | 4 汇总与迁移 | 已完成 | 总览 / 工作台 / 数据质量 / 迁移报告四个后端接口，一次性迁移命令与校验清单见 `docs/stage4-migration-and-overview.md`（前端页面待阶段 5 前补） |
-| 5 上线 | 未开始 | — |
+| 5 上线 | 进行中 | 准入检查接口 `GET /foray/migration/gate` + 切流清单与回滚口径见 `docs/stage5-release.md`；真实切流与关旧门户属组织动作，待执行 |
 
 ---
 
