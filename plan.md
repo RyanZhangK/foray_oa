@@ -155,7 +155,7 @@ yudao 前端（`yudao-ui-admin-vue3`）是 Vue3 + Element Plus + Vite，与旧�
 | 3 考勤 | 已完成 | 纯函数周结算、打卡录入、幂等结算任务、请假周与值日表见 `docs/stage3-attendance.md` |
 | 4 汇总与迁移 | 已完成 | 总览 / 工作台 / 数据质量 / 迁移报告四个后端接口与四个前端页面，一次性迁移命令与校验清单见 `docs/stage4-migration-and-overview.md` |
 | 5 验收 | 已完成 | 服务端 `foray-server`（48080）与前端（5173）均启动成功、账号可登录、核心页面可打开；475 Python 测试 + 72 Java 测试全绿 |
-| 6 部署 | 进行中 | 部署准入 `GET /foray/migration/gate` 与切流清单/回滚口径见 `docs/stage5-release.md`；逐批试行与反悔演练见 `docs/stage5-cutover-runbook.md`；实际部署至局域网服务器待执行，5 条迁移签认待定 |
+| 6 部署 | 进行中 | 部署准入 `GET /foray/migration/gate` 与切流清单/回滚口径见 `docs/stage5-release.md`；逐批试行与反悔演练见 `docs/stage5-cutover-runbook.md`；局域网部署手册与 nginx 反代示例见 `docs/stage6-deploy.md`；实际部署至局域网服务器待执行，5 条迁移签认待定 |
 
 ---
 
