@@ -153,7 +153,7 @@ yudao 前端（`yudao-ui-admin-vue3`）是 Vue3 + Element Plus + Vite，与旧�
 | 1 底座 | 已完成 | 设计系统 `docs/design-system.md`；骨架与数据层接线 `docs/stage1-skeleton.md`、`docs/stage1-data.md`；飞书 SSO / 组角色 / 白标 `docs/stage1-auth-and-theme.md` |
 | 2 核心业务 | 已完成 | 事项 / 项目 / 日程 / 里程碑见 `docs/stage2-core-business.md`；物资采购与 Flowable 验收/批复流见 `docs/stage2-procurement-and-bpm.md` |
 | 3 考勤 | 已完成 | 纯函数周结算、打卡录入、幂等结算任务、请假周与值日表见 `docs/stage3-attendance.md` |
-| 4 汇总与迁移 | 已完成 | 总览 / 工作台 / 数据质量 / 迁移报告四个后端接口，一次性迁移命令与校验清单见 `docs/stage4-migration-and-overview.md`（前端页面待阶段 5 前补） |
+| 4 汇总与迁移 | 已完成 | 总览 / 工作台 / 数据质量 / 迁移报告四个后端接口与四个前端页面，一次性迁移命令与校验清单见 `docs/stage4-migration-and-overview.md` |
 | 5 验收 | 已完成 | 服务端 `foray-server`（48080）与前端（5173）均启动成功、账号可登录、核心页面可打开；475 Python 测试 + 72 Java 测试全绿 |
 | 6 部署 | 进行中 | 部署准入 `GET /foray/migration/gate` 与切流清单/回滚口径见 `docs/stage5-release.md`；逐批试行与反悔演练见 `docs/stage5-cutover-runbook.md`；实际部署至局域网服务器待执行，5 条迁移签认待定 |
 

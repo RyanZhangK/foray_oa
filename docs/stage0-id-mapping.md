@@ -40,7 +40,7 @@ CREATE TABLE foray_legacy_id_map (
 - `uk_table_legacy` 是幂等基石：重复导入到已存在的 `(legacy_table, legacy_id)` 时，脚本走 **update 分支**而不是 insert。
 - `checksum` 对旧记录规范化后的 JSON 做 sha256；再次导入若 checksum 变化，说明源数据在迁移期间被改过，进冲突清单（第 5 节）而不是静默覆盖。
 - `batch_no` 让「整批回滚」成为一条 SQL：`DELETE ... WHERE batch_no = ?`（需先确认这些 `target_id` 在本次迁移后才创建）。
-- 迁移完成、稳定 1 个月后归档本表到一个只读 schema（plan.md 阶段 5 收口项）。
+- 迁移完成、稳定 1 个月后归档本表到一个只读 schema（上线收口项）。
 
 ### 2.1 关联字段的转换顺序
 
@@ -164,7 +164,7 @@ CREATE TABLE foray_legacy_id_map (
 | --- | --- | --- |
 | L1 单批回滚 | 某张表校验失败 | `DELETE FROM foray_legacy_id_map WHERE batch_no=? AND target_table=?` 与对应业务行（按 `target_id`）同事务删除；重跑导入 |
 | L2 整阶段回滚 | 阶段 0 迁移在预发被否 | 预发库整体从快照恢复（t0 备份点），业务无感知——**上线前所有迁移只在预发做** |
-| L3 上线后回滚 | 生产发现口径错误 | 旧门户保持只读运行 2 周（plan.md 阶段 5 的切换窗口）；新系统停止写入，旧门户恢复读写，`foray_legacy_id_map` 用于把新系统里产生的增量数据反向导出 |
+| L3 上线后回滚 | 生产发现口径错误 | 旧门户保持只读运行 2 周（plan.md §7 第 1 条决定的切换窗口）；新系统停止写入，旧门户恢复读写，`foray_legacy_id_map` 用于把新系统里产生的增量数据反向导出 |
 
 回滚不做「删除全部新表」，而是按批次与时间窗裁剪，避免误伤迁移后在线上新产生的数据。
 
