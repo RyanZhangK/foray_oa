@@ -155,11 +155,12 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
     // ==================== 内部方法 ====================
 
     /**
-     * 写单条日程前的组权限校验：全量可见角色放行，其余人必须与其中至少一个相关组重合。
+     * 写单条日程前的组权限校验：只有站长跨组可写（维护员虽可见全部组，但跨部门只读，见 plan §6.2），
+     * 其余人必须与其中至少一个相关组重合。
      */
     private void requireScheduleWritable(Long scheduleId, Long userId) {
         ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
-        if (scope.isAllGroups()) {
+        if (scope.getRole() != null && scope.getRole().canWriteAllGroups()) {
             return;
         }
         if (!canSee(scope, scheduleId)) {

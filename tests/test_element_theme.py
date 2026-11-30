@@ -18,7 +18,6 @@ STYLES = WEB / "src/shared/styles"
 ELEMENT_CSS = STYLES / "element/index.css"
 INDEX_CSS = STYLES / "index.css"
 THEME_TS = WEB / "src/shared/element/theme.ts"
-MEMBER_PAGE = WEB / "src/portal/pages/MemberPage.vue"
 MAIN_TS = WEB / "src/main.ts"
 PACKAGE_JSON = WEB / "package.json"
 
@@ -111,20 +110,3 @@ def test_element_plus_is_a_declared_dependency() -> None:
     """依赖必须进 package.json，否则 CI 装不上（node_modules 不入库）。"""
     package = _text(PACKAGE_JSON)
     assert '"element-plus"' in package, "package.json 缺 element-plus 依赖"
-
-
-def test_demo_page_follows_design_system() -> None:
-    """示范页只用 Element 组件与设计系统类名：不内联样式、不写裸色值。"""
-    page = _text(MEMBER_PAGE)
-    assert "el-table" in page and "el-tag" in page and "el-button" in page, "示范页应展示 Element 组件"
-    assert "forayFetch" in page, "示范页应走统一的 forayFetch 而不是裸 fetch"
-    assert "style=" not in page, "示范页不得内联样式（会绕过主题层）"
-    raw = re.findall(r"#[0-9a-fA-F]{3,8}\b", page)
-    assert not raw, f"示范页出现裸色值：{raw[:5]}"
-
-
-def test_demo_page_is_wired_into_the_app() -> None:
-    """白标主题要有可看的落点：App.vue 必须挂载示范页，否则主题层无人验证。"""
-    app_vue = _text(WEB / "src/App.vue")
-    assert "MemberPage" in app_vue, "App.vue 未挂载示范页"
-    assert 'import MemberPage from "./portal/pages/MemberPage.vue"' in app_vue

@@ -42,7 +42,9 @@ public class ForayDataScopeHelper {
     public DataScope resolve(Long userId) {
         ForayRoleEnum role = groupMappingService.resolveRole(userId);
         Set<ForayGroupEnum> groups = new HashSet<>(groupMappingService.getUserGroups(userId));
-        boolean allGroups = role != null && role.canWriteAllGroups();
+        // 可见范围用 canViewAllGroups()（站长 + 维护员都能看全部组，后者跨部门只读）；
+        // 跨组「写」用 canWriteAllGroups()（仅站长），别在这里用错——否则维护员会被授跨组写权。
+        boolean allGroups = role != null && role.canViewAllGroups();
         Set<Long> deptIds = new HashSet<>();
         for (ForayGroupEnum group : groups) {
             Long deptId = groupMappingService.resolveDeptId(group);
@@ -75,7 +77,7 @@ public class ForayDataScopeHelper {
     /**
      * 写操作的部门校验：必须是有权写入该部门的角色。
      *
-     * <p>站长 / 维护员可写全部组；组长与队员只能写自己所属组的数据。
+     * <p>站长可写全部组；维护员、组长与队员只能写自己所属组的部门（维护员跨部门只读，见 plan §6.2）。
      */
     public void requireDeptWritable(Long userId, Long deptId) {
         ForayRoleEnum role = groupMappingService.resolveRole(userId);

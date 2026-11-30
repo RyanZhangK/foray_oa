@@ -64,7 +64,7 @@ public class ForayLegacyCutoverController {
 
     @PutMapping("/cutover")
     @Operation(summary = "修改某人是否已切（追加一行台账）")
-    @PreAuthorize("@ss.hasPermission('foray:migration:query')")
+    @PreAuthorize("@ss.hasPermission('foray:migration:write')")
     public CommonResult<ForayLegacyCutoverRespVO> change(@Valid @RequestBody ForayLegacyCutoverSaveReqVO reqVO) {
         return success(cutoverService.change(
                 reqVO.getUserId(), reqVO.getCutover(), reqVO.getBatchNo(), reqVO.getNote()));
@@ -73,7 +73,7 @@ public class ForayLegacyCutoverController {
     @PostMapping("/cutover/rehearse")
     @Operation(summary = "反悔演练：从最后切的一个人开始，逐个回退")
     @Parameter(name = "steps", description = "回退几步，默认 1", example = "3")
-    @PreAuthorize("@ss.hasPermission('foray:migration:query')")
+    @PreAuthorize("@ss.hasPermission('foray:migration:write')")
     public CommonResult<ForayLegacyCutoverRespVO.RehearseRespVO> rehearse(
             @Valid @RequestBody RehearseReqVO reqVO) {
         return success(cutoverService.rehearse(reqVO.getBatchNo(), reqVO.getSteps()));

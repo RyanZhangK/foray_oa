@@ -7,8 +7,6 @@ import { computed, onMounted, ref } from "vue";
 import { NAV, navNo, type NavItem } from "./portal/nav";
 import AttendancePage from "./portal/pages/AttendancePage.vue";
 import LoginPage from "./portal/pages/LoginPage.vue";
-import MemberPage from "./portal/pages/MemberPage.vue";
-import MigrationReportPage from "./portal/pages/MigrationReportPage.vue";
 import OverviewPage from "./portal/pages/OverviewPage.vue";
 import ProjectPage from "./portal/pages/ProjectPage.vue";
 import ProcurementPage from "./portal/pages/ProcurementPage.vue";

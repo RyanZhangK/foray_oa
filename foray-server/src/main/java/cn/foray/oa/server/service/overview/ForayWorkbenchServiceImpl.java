@@ -33,7 +33,7 @@ import java.util.Map;
  * </ol>
  *
  * <p>口径复用：未完成判定 = {@code accept_result <> 1 AND exec_status <> 4}；
- * 逾期 / 临期边界与 {@link ForayOverviewServiceImpl} 完全一致（同为 72 小时、纯日期按当天 00:00）。
+ * 逾期 / 临期边界与 {@link ForayOverviewServiceImpl} 完全一致（同为 72 小时、纯日期按次日 00:00）。
  * 两处口径若有差异，页面上的「逾期 2 个」和列表里能点开的条目就会对不上。
  */
 @Slf4j
@@ -100,7 +100,9 @@ public class ForayWorkbenchServiceImpl implements ForayWorkbenchService {
     }
 
     private Long nextDueBoundary(String condition, LocalDateTime now) {
-        String sql = "SELECT MIN(COALESCE(t.due_time, CAST(t.due_date AS DATETIME))) FROM foray_task t WHERE "
+        // 纯日期按「哪天算逾期」口径取次日 00:00（DATE_ADD 1 day），与 resolveDue/overdueClause/dueSoonClause 一致；
+        // 否则纯日期 due_date = 今天 会被 CAST 成当天 00:00，导致「下次到期」比真实逾期点早 24 小时。
+        String sql = "SELECT MIN(COALESCE(t.due_time, DATE_ADD(CAST(t.due_date AS DATETIME), INTERVAL 1 DAY))) FROM foray_task t WHERE "
                 + condition;
         try {
             Object value = jdbcTemplate.queryForObject(sql, Object.class);

@@ -1,18 +1,15 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { formatStamp, useForayQuery, type QualityResp } from "../../shared/api/foray";
+import {
+  formatStamp,
+  useForayQuery,
+  type MigrationReportResp,
+  type MigrationTableRow,
+  type QualityResp,
+} from "../../shared/api/foray";
 
 const CHECKS = useForayQuery<QualityResp>(() => "/migration/quality");
-const REPORT = useForayQuery<{
-  batchNo: string | null;
-  settled: boolean;
-  unresolvedIssues: number;
-  mappedRows: number;
-  failedRows: number;
-  tables: unknown[];
-  issues: unknown[];
-  sampledAt: number;
-}>(() => "/migration/report");
+const REPORT = useForayQuery<MigrationReportResp>(() => "/migration/report");
 
 function checkTagType(check: { count: number; passed: boolean }): "info" | "danger" | "success" {
   if (check.count < 0) return "info";
@@ -31,6 +28,18 @@ const settledText = computed(() => {
     ? `批次 ${report.batchNo} 已收口，可以进阶段 5`
     : `批次 ${report.batchNo} 尚未收口：未解决 ${report.unresolvedIssues} 条，失败 ${report.failedRows} 条`;
 });
+
+function conserveText(row: MigrationTableRow): string {
+  if (row.beforeRows === null || row.afterRows === null) return "—";
+  return `${row.beforeRows} → ${row.afterRows}`;
+}
+
+function tableStatusText(status: number | null): string {
+  if (status === 1) return "进行中";
+  if (status === 2) return "成功";
+  if (status === 3) return "有失败";
+  return "—";
+}
 </script>
 
 <template>
@@ -102,7 +111,24 @@ const settledText = computed(() => {
             <el-statistic title="统计时刻" :formatter="() => formatStamp(REPORT.data.value ? REPORT.data.value.sampledAt : 0)" />
           </el-col>
         </el-row>
-        <p class="t-sm" style="color: var(--c-text-3)">表级前后行数与守恒结论见「迁移报告」页。</p>
+        <el-table :data="REPORT.data.value.tables" size="small" class="dq-kinds">
+          <el-table-column label="旧表" width="120">
+            <template #default="{ row }"><span class="t-sm" style="color: var(--c-text-2)">{{ row.legacyTableLabel }}</span></template>
+          </el-table-column>
+          <el-table-column label="状态" width="96">
+            <template #default="{ row }">{{ tableStatusText(row.status) }}</template>
+          </el-table-column>
+          <el-table-column label="表行数（前 → 后）" min-width="140">
+            <template #default="{ row }">
+              <span :class="row.conserved ? 't-num' : 't-num note-err'">{{ conserveText(row) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="增 / 改 / 丢" width="120" align="right">
+            <template #default="{ row }">
+              <span class="t-num">{{ row.insertedCount }} / {{ row.updatedCount }} / {{ row.droppedCount }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
       </template>
     </section>
   </div>

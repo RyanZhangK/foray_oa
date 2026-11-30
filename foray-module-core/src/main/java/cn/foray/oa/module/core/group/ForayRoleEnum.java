@@ -19,7 +19,7 @@ public enum ForayRoleEnum {
     /** 组长：本组读写、其他组只读；采购审批的唯一授予者 */
     LEADER("leader", "组长", "foray_leader", 40),
 
-    /** 维护员：本组读写，采购可录不可批（对应旧门户 leader_approval 是唯一受限列） */
+    /** 维护员：本组读写、其他组只读，采购可录不可批；数据质量页访问（对应旧门户 leader_approval 是唯一受限列，见 plan §6.2「维护者=跨部门只读」） */
     MAINTAINER("maintainer", "维护员", "foray_maintainer", 30),
 
     /** 队员：本组只读 + 个人工作台可写 */
@@ -110,13 +110,26 @@ public enum ForayRoleEnum {
     }
 
     /**
-     * 是否拥有跨组写权限（站长与组长）。
+     * 是否可见全部组（站长与维护员）。
+     *
+     * <p>「看得见全部组」与「写得动全部组」是两个能力，不能混用：维护员按 plan §6.2 是
+     * <b>跨部门只读</b>（能看全部组、连数据质量页），但没有跨组写权限。所以可见范围
+     * 用本方法，写范围用 {@link #canWriteAllGroups()}。
+     */
+    public boolean canViewAllGroups() {
+        return this == ADMIN || this == MAINTAINER;
+    }
+
+    /**
+     * 是否拥有跨组写权限（仅站长）。
+     *
+     * <p>只能显式列举，不能用等级比较：{@code atLeast(MAINTAINER)} 会把组长也包含进来，
+     * 让组长跑到别的组建项目（实测越权）；而「维护员与站长」这个集合又是把维护员的
+     * 跨组<b>读</b>错当成了跨组<b>写</b>，与 plan §6.2「维护者 = 跨部门只读」冲突。
+     * 收敛后：跨组写只有站长一人，维护员/组长/队员都只能写本组。
      */
     public boolean canWriteAllGroups() {
-        // 只能显式列举：level 越大权限越大（ADMIN 50 > LEADER 40 > MAINTAINER 30），
-        // 所以 atLeast(MAINTAINER) 会把 LEADER 也包含进来——组长因此能在别的组建项目（实测越权）。
-        // 这里要表达的是「维护员与站长」这个非连续集合，不能用等级比较。
-        return this == ADMIN || this == MAINTAINER;
+        return this == ADMIN;
     }
 
     /**

@@ -14,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "stage5-cutover-runbook.md"
 RELEASE = ROOT / "docs" / "stage5-release.md"
 PLAN = ROOT / "plan.md"
+CUTOVER_CTRL = (
+    ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server"
+    / "controller" / "admin" / "legacy" / "ForayLegacyCutoverController.java"
+)
 
 
 def _doc() -> str:
@@ -42,6 +46,23 @@ def test_runbook_documents_all_three_endpoints() -> None:
         "/admin-api/foray/legacy/cutover/rehearse",
     ):
         assert path in text, f"手册没有记录端点 {path}"
+
+
+def test_cutover_write_uses_a_write_permission_not_query() -> None:
+    """切流写操作用写权限码，不能拿读码（query）放行——否则任何能看台账的人都能改切流态。"""
+    src = CUTOVER_CTRL.read_text(encoding="utf-8")
+
+    def perm_after(method: str, path: str) -> str:
+        """取 @<method>Mapping(path) 之后第一条 @PreAuthorize 里的权限码。"""
+        anchor = f'@{method}("{path}")'
+        idx = src.index(anchor)
+        m = re.search(r'@PreAuthorize\("@ss\.hasPermission\(\'([^\']+)\'\)"\)', src[idx:])
+        assert m, f"{method} {path} 后面缺少 @PreAuthorize 权限码"
+        return m.group(1)
+
+    assert perm_after("GetMapping", "/cutover") == "foray:migration:query"
+    assert perm_after("PutMapping", "/cutover") == "foray:migration:write"
+    assert perm_after("PostMapping", "/cutover/rehearse") == "foray:migration:write"
 
 
 def test_runbook_states_the_default_is_nobody_cut_over() -> None:

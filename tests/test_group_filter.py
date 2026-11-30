@@ -35,9 +35,10 @@ FEATURES = {
     "procurement": ["query", "create", "update", "delete", "approve"],
     "attendance": ["punch", "query", "leave", "team"],
     "duty": ["query", "write"],
-    # 阶段 4 的迁移运维台：数据质量清单 + 迁移报告 + 逐条签认，只授给站长与维护员。
+    # 阶段 4 的迁移运维台：数据质量清单 + 迁移报告 + 切流台账 + 逐条签认，只授给站长与维护员。
     # resolve 单独成码的理由：签认会把条目从收口清单里划掉，能看的人不一定有权替全队签字。
-    "migration": ["query", "resolve"],
+    # write 单独成码的理由：切流会真改「谁还能用旧门户」，是写操作，不能拿 query（读）码去放行。
+    "migration": ["query", "write", "resolve"],
 }
 
 # foray_* 业务表一律不带 tenant_id，必须整体进 ignore-tables
@@ -141,12 +142,16 @@ def test_group_scope_is_applied_in_service_layer() -> None:
 
 
 def test_write_permission_is_layered_by_role() -> None:
-    """写权限分层：访客只读、组长限本组、维护员与站长跨组。"""
+    """写权限分层：访客只读、组长限本组、维护员跨组只读、仅站长跨组写。"""
     role_enum = _text(CORE_GROUP / "ForayRoleEnum.java")
-    body = role_enum.split("canWriteAllGroups()", 1)[1].split("}", 1)[0]
-    body = re.sub(r"//[^\n]*", "", body)  # 注释里会引用被废弃的写法
-    assert "this == ADMIN" in body and "this == MAINTAINER" in body
-    assert "atLeast(MAINTAINER)" not in body, "等级比较会把 LEADER 一并放行（历史越权）"
+    write = role_enum.split("public boolean canWriteAllGroups()", 1)[1].split("}", 1)[0]
+    write = re.sub(r"//[^\n]*", "", write)  # 注释里会引用被废弃的写法
+    assert "this == ADMIN" in write and "this == MAINTAINER" not in write, "跨组写只能站长（维护员跨组只读）"
+    assert "atLeast(MAINTAINER)" not in write, "等级比较会把 LEADER 一并放行（历史越权）"
+
+    view = role_enum.split("public boolean canViewAllGroups()", 1)[1].split("}", 1)[0]
+    view = re.sub(r"//[^\n]*", "", view)
+    assert "this == ADMIN" in view and "this == MAINTAINER" in view, "可见全部组 = 站长 + 维护员"
 
     helper = _text(SERVICE_DIR / "support/ForayDataScopeHelper.java")
     assert "WRITE_FORBIDDEN" in helper, "访客写入必须被明确拒绝"

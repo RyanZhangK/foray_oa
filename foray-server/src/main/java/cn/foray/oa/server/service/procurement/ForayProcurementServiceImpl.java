@@ -156,7 +156,7 @@ public class ForayProcurementServiceImpl implements ForayProcurementService {
     public void deleteProcurement(Long id, Long userId) {
         ForayProcurementDO existing = validateExists(id);
         ForayDataScopeHelper.DataScope scope = dataScopeHelper.resolve(userId);
-        // 删除只给站长 / 维护员 / 组长：队员误删采购单会直接丢对账凭证
+        // 删除只给站长 / 组长：维护员虽可见全部组但跨部门只读（plan §6.2），队员误删采购单会直接丢对账凭证
         ForayRoleEnum role = scope.getRole();
         if (orgResolver.canApprove(role) == false) {
             throw new ServiceException(NO_DATA_PERMISSION);
@@ -343,10 +343,11 @@ public class ForayProcurementServiceImpl implements ForayProcurementService {
     }
 
     /**
-     * 写权限：全量可写角色放行；否则采购单至少有一个申请组落在可见集合里。
+     * 写权限：只有站长能跨组写（维护员虽可见全部组，但跨部门只读，见 plan §6.2）；其余角色
+     * 采购单至少有一个申请组落在可见集合里才放行。
      */
     private void requireProcurementWritable(Long procurementId, ForayDataScopeHelper.DataScope scope) {
-        if (scope.isAllGroups()) {
+        if (scope.getRole() != null && scope.getRole().canWriteAllGroups()) {
             return;
         }
         if (!hitVisibleGroup(procurementId, scope.getDeptFilter())) {

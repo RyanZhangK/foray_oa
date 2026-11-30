@@ -108,20 +108,25 @@ def test_group_resolution_uses_orm_under_tenant_ignore() -> None:
 
 
 def test_leader_cannot_write_other_groups() -> None:
-    """越权回归：组长只能写本组，跨组写必须被拒。
+    """越权回归：组长与维护员只能写本组，跨组写只有站长。
 
     实测（2026-11-29）：ForayRoleEnum.canWriteAllGroups() 曾写成 atLeast(MAINTAINER)，
     而 level 是 ADMIN 50 > LEADER 40 > MAINTAINER 30，等级比较把 LEADER 也包含进来，
     机械组组长因此在算法组成功建了项目。集合不连续时必须显式列举。
+    审计（2026-12-01）再发现：canWriteAllGroups() 还曾返回 MAINTAINER，与 plan §6.2
+    「维护者 = 跨部门只读」冲突；收敛后跨组写只有站长，维护员只有跨组读（canViewAllGroups）。
     """
     role_enum = _text(ROLE_ENUM)
     assert "canWriteAllGroups" in role_enum
-    body = role_enum.split("canWriteAllGroups()", 1)[1]
-    body = body.split("}", 1)[0]
+    assert "canViewAllGroups" in role_enum
+    write = role_enum.split("public boolean canWriteAllGroups()", 1)[1].split("}", 1)[0]
+    view = role_enum.split("public boolean canViewAllGroups()", 1)[1].split("}", 1)[0]
     # 先剥注释：修复说明里会引用被废弃的写法，不能把它当成实际代码
-    body = re.sub(r"//[^\n]*", "", body)
-    assert "atLeast(MAINTAINER)" not in body, "等级比较会把 LEADER 一并放行，属于越权"
-    assert "this == ADMIN" in body and "this == MAINTAINER" in body
+    write = re.sub(r"//[^\n]*", "", write)
+    view = re.sub(r"//[^\n]*", "", view)
+    assert "atLeast(MAINTAINER)" not in write, "等级比较会把 LEADER 一并放行，属于越权"
+    assert "this == ADMIN" in write and "this == MAINTAINER" not in write, "跨组写只能站长"
+    assert "this == ADMIN" in view and "this == MAINTAINER" in view, "可见全部组 = 站长 + 维护员"
 
 
 def test_idempotent_seed_reports_created_only() -> None:

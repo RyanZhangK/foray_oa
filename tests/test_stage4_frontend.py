@@ -25,8 +25,7 @@ SERVER = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa"
 STAGE4_PAGES = {
     "OverviewPage.vue": "/overview",
     "WorkbenchPage.vue": "/workbench",
-    "QualityPage.vue": "/migration",
-    "MigrationReportPage.vue": "/migration",
+    "QualityPage.vue": "/quality",
 }
 
 

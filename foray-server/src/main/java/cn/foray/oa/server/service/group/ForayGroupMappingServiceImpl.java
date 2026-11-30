@@ -136,10 +136,11 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
                 "leave:请假录入", "team:按组查看"});
         // 值日表是全队公共配置：读全队可读，写只给站长与维护员（见 isActionAllowed）
         FORAY_MENU_ACTIONS.put("值日表", new String[]{"query:查询", "write:维护"});
-        // 迁移运维台：数据质量清单 + 迁移报告。只授给站长与维护员（见 isActionAllowed），
+        // 迁移运维台：数据质量清单 + 迁移报告 + 切流台账。只授给站长与维护员（见 isActionAllowed），
         // 因为它会暴露旧数据的人员待确认清单与金额差异，属于运维视角，
         // 不能和「队员也能看的业务数据」混在同一个权限里。
-        FORAY_MENU_ACTIONS.put("迁移运维", new String[]{"query:查询", "resolve:签认"});
+        // write 单独成码的理由：切流会真改「谁还能用旧门户」，是写操作，不能拿 query（读）码去放行。
+        FORAY_MENU_ACTIONS.put("迁移运维", new String[]{"query:查询", "write:维护台账", "resolve:签认"});
     }
 
     /** 「迁移运维」功能名：权限面只给站长与维护员。 */
