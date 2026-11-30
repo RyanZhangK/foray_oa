@@ -26,6 +26,7 @@ import {
   type PageResult,
   type ProcurementRow,
 } from "../../shared/api/foray";
+import DeleteButton from "../../shared/ui/DeleteButton.vue";
 import FormDialog from "../../shared/ui/FormDialog.vue";
 
 const pageNo = ref(1);
@@ -114,6 +115,17 @@ function openForm(): void {
   void depts.reload();
 }
 
+function onDeleted(): void {
+  formNotice.value = "已删除，列表已刷新。";
+  formError.value = "";
+  void query.reload();
+}
+
+function onDeleteFailed(message: string): void {
+  formNotice.value = "";
+  formError.value = message;
+}
+
 async function submitForm(): Promise<void> {
   if (submitting.value) return;
   formError.value = "";
@@ -193,6 +205,7 @@ function approvalClass(row: ProcurementRow): string {
                 {{ formatAmount(row.unitPrice) }} × {{ row.quantity ?? "—" }} =
                 <b>{{ formatAmount(row.totalPrice) }}</b> 元
               </span>
+              <DeleteButton :path="`/procurement/delete?id=${row.id}`" :label="row.name" @deleted="onDeleted" @failed="onDeleteFailed" />
             </div>
             <p class="t-micro proc-meta">
               {{ row.season ?? "—" }} · {{ row.purchaserName ?? "未指定采购人" }} · 创建

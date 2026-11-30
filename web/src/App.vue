@@ -78,8 +78,10 @@ const PAGES: Record<string, unknown> = {
  * 刻意不写页面名——菜单文案单一来源在 portal/nav.ts，这里重复一次就等于埋了一处
  * 「改名要改两地」的债（tests/test_web_scaffold.py 会盯这个）。
  */
-const PENDING: Record<string, string> = {
-};
+/**
+ * 导航里每一项目前都有真实页面（见上方 PAGES）。这里刻意不留「占位页」机制：
+ * 留一个空表意味着以后可以悄悄把某项接回占位而不被测试发现。
+ */
 
 function go(href: string): void {
   current.value = href;
@@ -145,15 +147,14 @@ const page = computed(() => PAGES[current.value]);
       <div class="page-body">
         <component :is="page" v-if="page" />
 
-        <section v-else-if="PENDING[current]" class="card">
+        <section v-else class="card">
           <div class="module-head">
-            <span class="module-tag">PENDING PAGE</span>
-            <span class="t-sm">接口已通，页面待补</span>
+            <span class="module-tag">未知页面</span>
+            <span class="t-sm">导航里没有这一项</span>
           </div>
           <div class="module-body">
-            <p class="t-sm">{{ PENDING[current] }}</p>
+            <p class="t-sm">导航里没有这个入口，可能是旧书签。请从左侧导航重新进入。</p>
             <p class="t-sm">
-              这一页没有数据源问题：后端接口已在使用中，缺的只是前端列表/表单。
               占位页刻意不画空表格，避免把「没做」伪装成「没有数据」。
             </p>
           </div>

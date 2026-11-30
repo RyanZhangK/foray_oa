@@ -83,15 +83,17 @@ def test_new_pages_are_routed_from_nav_hrefs() -> None:
     assert not unknown, f"这些路径不在导航里，用户点不到：{unknown}"
 
 
-def test_pending_notes_are_not_repeated_for_routed_pages() -> None:
-    """已接入的页面不能再留在 PENDING 里——否则说明两处配置打架。"""
+def test_nav_and_page_registry_agree() -> None:
+    """导航与页面注册表必须一一对应：只登记不接页面会白屏，只接不登记则点不到。"""
     app = read(APP)
     pages_block = app.split("const PAGES: Record<string, unknown> = {")[1].split("};")[0]
-    pending_block = app.split("const PENDING: Record<string, string> = {")[1].split("};")[0]
     routed = set(re.findall(r'"([^"]+)":\s*\w+Page', pages_block))
-    pending = set(re.findall(r'"([^"]+)":', pending_block))
-    overlap = sorted(routed & pending)
-    assert not overlap, f"这些路径同时登记为已接入和占位：{overlap}"
+    nav = read(ROOT / "web" / "src" / "portal" / "nav.ts")
+    nav_hrefs = set(re.findall(r'href:\s*"([^"]+)"', nav))
+    missing = sorted(nav_hrefs - routed)
+    extra = sorted(routed - nav_hrefs)
+    assert not missing, f"导航里有这些入口但没接页面（会白屏）：{missing}"
+    assert not extra, f"这些页面登记了但导航里点不到：{extra}"
 
 
 def test_attendance_page_fields_match_backend_vo() -> None:
@@ -188,8 +190,8 @@ def test_schedule_page_uses_backend_status_text() -> None:
 def test_all_nav_pages_are_implemented() -> None:
     """导航里每一项都应落到真实页面；占位表应已清空。"""
     app = read(APP)
-    pending_block = app.split("const PENDING: Record<string, string> = {")[1].split("};")[0]
-    assert pending_block.strip() == "", f"仍有占位页未实现：{pending_block.strip()}"
+    # 占位页机制已整体删除：留一个空表，以后就能悄悄把某项接回占位而不被测试发现
+    assert "PENDING" not in app, "App.vue 又出现了占位页机制"
 
 
 def test_create_forms_only_post_declared_endpoints() -> None:
@@ -303,3 +305,37 @@ def test_task_form_does_not_invent_member_picker() -> None:
     assert "ownerUserIds" not in task.split("<template>")[0], (
         "事项表单出现了 ownerUserIds，说明在前端自己挑负责人"
     )
+
+
+def test_delete_permission_follows_stage0_spec() -> None:
+    """删除按阶段 0 对照表 §2.8.2 给到组长/维护者，不是只有 ADMIN。
+
+    收窄到 ADMIN 会让组长建错一条就删不掉（权限码 403，接口层却已放行）。
+    """
+    service = read(SERVER / "service/group/ForayGroupMappingServiceImpl.java")
+    block = service.split("private static boolean isActionAllowed(")[1].split("\n    }")[0]
+    assert 'return !"delete".equals(action);' not in block, "删除又被收窄成只有 ADMIN"
+    assert "return true;" in block.split('if ("approve".equals(action))')[1], (
+        "组长与维护员应拿到删除权限"
+    )
+    # 队员仍然不删：MEMBER 分支只给 query/create/punch
+    member_block = block.split("if (roleEnum == ForayRoleEnum.MEMBER) {")[1].split("}")[0]
+    assert '"delete"' not in member_block, "队员不应有删除权限"
+
+
+def test_list_pages_offer_delete_entry() -> None:
+    """四个列表页都要能删：否则用户手动测试时建错的数据永远留在库里。"""
+    for page in ("TaskPage.vue", "ProcurementPage.vue", "ProjectPage.vue", "SchedulePage.vue"):
+        text = read(PAGES / page)
+        assert "DeleteButton" in text, f"{page} 没有删除入口"
+        assert re.search(r"/\w+/delete\?id=\$\{row\.id\}", text), f"{page} 的删除路径没带行编号"
+
+
+def test_delete_button_uses_backend_message() -> None:
+    """删不掉时显示后端 msg：前端不自己编「无权限」类文案。"""
+    button = read(ROOT / "web" / "src" / "shared" / "ui" / "DeleteButton.vue")
+    assert "forayDelete" in button
+    assert 'emit("failed"' in button, "失败要抛给父页面展示后端 msg"
+    code = re.sub(r"/\*.*?\*/", "", button, flags=re.DOTALL)
+    code = re.sub(r"//[^\n]*", "", code)
+    assert "无权限" not in code

@@ -30,6 +30,7 @@ import {
   type ProjectRow,
   type TaskRow,
 } from "../../shared/api/foray";
+import DeleteButton from "../../shared/ui/DeleteButton.vue";
 import FormDialog from "../../shared/ui/FormDialog.vue";
 
 const pageNo = ref(1);
@@ -108,6 +109,17 @@ function openForm(): void {
   formOpen.value = true;
   void projects.reload();
   void depts.reload();
+}
+
+function onDeleted(): void {
+  formNotice.value = "已删除，列表已刷新。";
+  formError.value = "";
+  void query.reload();
+}
+
+function onDeleteFailed(message: string): void {
+  formNotice.value = "";
+  formError.value = message;
 }
 
 async function submitForm(): Promise<void> {
@@ -189,6 +201,7 @@ function priorityOf(row: TaskRow): string {
               <span class="t-micro">{{ row.ownerDeptName ?? "未分配组" }}</span>
               <span class="t-micro">{{ row.projectName ?? "未挂项目" }}</span>
               <span class="t-num">截止 {{ dueText(row) }}</span>
+              <DeleteButton :path="`/task/delete?id=${row.id}`" :label="row.name" @deleted="onDeleted" @failed="onDeleteFailed" />
             </div>
             <p v-if="row.blockerNote" class="t-sm task-blocker">受阻原因：{{ row.blockerNote }}</p>
           </article>

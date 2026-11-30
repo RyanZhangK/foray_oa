@@ -427,11 +427,15 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             return "query".equals(action) || "create".equals(action)
                     || "punch".equals(action);
         }
-        // LEADER / MAINTAINER：读写但不含删除；MAINTAINER 不含批复（canApproveProcurement 的分界在 LEADER）
+        // LEADER / MAINTAINER：读写；MAINTAINER 不含批复（canApproveProcurement 的分界在 LEADER）
         if ("approve".equals(action)) {
             return roleEnum.canApproveProcurement();
         }
-        return !"delete".equals(action);
+        // 删除按阶段 0 对照表 §2.8.2 的口径给到「组长 / 维护者」，
+        // 不是「只有 ADMIN」：旧门户里组长本来就能删自己组的记录，
+        // 收窄到 ADMIN 会让组长建错一条就再也删不掉（权限码层 403，接口层却没拦）。
+        // 组维度的隔离仍由服务层的数据权限负责——组长只能删本组的行。
+        return true;
     }
 
     private Long findRoleIdByCode(String code) {

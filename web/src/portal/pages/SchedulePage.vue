@@ -21,6 +21,7 @@ import {
   type ProjectRow,
   type ScheduleRow,
 } from "../../shared/api/foray";
+import DeleteButton from "../../shared/ui/DeleteButton.vue";
 import FormDialog from "../../shared/ui/FormDialog.vue";
 
 const pageNo = ref(1);
@@ -93,6 +94,17 @@ function openForm(): void {
   void depts.reload();
 }
 
+function onDeleted(): void {
+  formNotice.value = "已删除，列表已刷新。";
+  formError.value = "";
+  void query.reload();
+}
+
+function onDeleteFailed(message: string): void {
+  formNotice.value = "";
+  formError.value = message;
+}
+
 async function submitForm(): Promise<void> {
   if (submitting.value) return;
   formError.value = "";
@@ -158,6 +170,7 @@ function statusClass(row: ScheduleRow): string {
               <span v-if="row.allDay" class="badge neutral">全天</span>
             </div>
             <div class="row-side">
+              <DeleteButton :path="`/schedule/delete?id=${row.id}`" :label="row.name" @deleted="onDeleted" @failed="onDeleteFailed" />
               <span class="t-micro">{{ row.kind ?? "其他" }}</span>
               <span class="t-micro">{{ row.location ?? "未填写地点" }}</span>
               <span class="t-micro">{{ row.projectName ?? "不挂项目" }}</span>

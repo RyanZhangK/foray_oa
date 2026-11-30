@@ -180,9 +180,12 @@ def test_seed_writes_foray_permissions_and_grants_roles() -> None:
     assert "findMenuId" in service
     assert "menuService.createMenu" in service
 
-    # 授权矩阵：GUEST 只看日程查询；MEMBER 只读；LEADER/MAINTAINER 不含删除
+    # 授权矩阵：GUEST 只看日程查询；MEMBER 只读；LEADER/MAINTAINER 按阶段 0 对照表 §2.8.2
+    # 拿到删除（收窄到 ADMIN 会让组长建错一条就删不掉），但队员仍然不删
     assert "isActionAllowed" in service
-    assert '"delete".equals(action)' in service
+    block = service.split("private static boolean isActionAllowed(")[1]
+    member_block = block.split("if (roleEnum == ForayRoleEnum.MEMBER) {")[1].split("}")[0]
+    assert '"delete"' not in member_block, "队员不应有删除权限"
 
 
 def test_foray_permissions_match_controller_preauthorize() -> None:

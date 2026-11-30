@@ -419,6 +419,11 @@ export async function forayPost<T>(path: string, body?: unknown): Promise<T> {
   });
 }
 
+/** 删除：路径带编号，后端是软删除（deleted=1），所以误删可以从库里找回。 */
+export async function forayDelete<T = boolean>(path: string): Promise<T> {
+  return forayFetch<T>(path, { method: "DELETE" });
+}
+
 // --- 项目与日程 -----------------------------------------------------------
 
 export interface ProjectRow {
