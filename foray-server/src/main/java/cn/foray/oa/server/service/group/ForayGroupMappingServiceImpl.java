@@ -35,6 +35,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -129,6 +130,12 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         // 采购的 approve 是 stage 2 唯一的「业务审批」动作，权限面必须单独一个码，
         // 不能靠 update 兜着——否则维护员能顺手把组长批复也改掉（leader_approval 是唯一受限列）
         FORAY_MENU_ACTIONS.put("物资采购", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除", "approve:批复"});
+        // 考勤的权限面按「动作」切而不是按「能不能写」切：签到只关自己，
+        // 但代录请假和看本组是两种不同授权，合成一个 query/write 会让队员顺手看到全组
+        FORAY_MENU_ACTIONS.put("考勤管理", new String[]{"punch:签到签退", "query:查询",
+                "leave:请假录入", "team:按组查看"});
+        // 值日表是全队公共配置：读全队可读，写只给站长与维护员（见 isActionAllowed）
+        FORAY_MENU_ACTIONS.put("值日表", new String[]{"query:查询", "write:维护"});
     }
 
     /** 功能名 → （yudao 菜单 path 用的英文段）。 */
@@ -140,6 +147,8 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         FORAY_MENU_KEYS.put("里程碑管理", "milestone");
         FORAY_MENU_KEYS.put("日程管理", "schedule");
         FORAY_MENU_KEYS.put("物资采购", "procurement");
+        FORAY_MENU_KEYS.put("考勤管理", "attendance");
+        FORAY_MENU_KEYS.put("值日表", "duty");
     }
 
     @Override
@@ -302,7 +311,12 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
                 // GUEST 只给日程（与侧栏 GUEST_MENUS 同口径）。
                 // 采购不在 GUEST_MENUS 里（访客看不到金额），这里也必须一致，否则会出现
                 // 「菜单里没这一项、接口却放行」的错位
-                if (roleEnum == ForayRoleEnum.GUEST && !"schedule".equals(featureKey)) {
+                if (roleEnum == ForayRoleEnum.GUEST && !"schedule".equals(featureKey)
+                        && !"attendance".equals(featureKey)) {
+                    continue;
+                }
+                // 值日表对访客不给：它带人员姓名与排班，属于队内信息（侧栏 GUEST_MENUS 也没有这一项）
+                if (roleEnum == ForayRoleEnum.GUEST && "duty".equals(featureKey)) {
                     continue;
                 }
                 menuIds.add(feature.getValue());
@@ -324,13 +338,32 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             }
             final Long roleIdFinal = roleId;
             final Set<Long> menuIdsFinal = menuIds;
-            withTenantIgnore(() -> {
-                permissionService.assignRoleMenu(roleIdFinal, menuIdsFinal);
-                return null;
-            });
+            // 授权必须在「当前租户」的上下文里执行，而不是 ignore 里：yudao 的 INSERT 靠
+            // TenantContextHolder 自动补 tenant_id，ignore 时插入的是 tenant 0 的行；
+            // 权限判定读的却是当前租户的行，tenant 0 的授权等于没授（实测踩过：表里 8 条，接口仍 403）
+            assignRoleMenusKeepingExisting(roleIdFinal, menuIdsFinal);
             grantedPermissions.add(roleEnum.getSystemRoleCode() + "=" + menuIdsFinal.size());
         }
         return grantedPermissions;
+    }
+
+    /**
+     * 给角色授权，但<b>只增不减</b>：先读该角色现有的菜单，并上本轮要给的，再整体提交。
+     *
+     * <p>为什么不能只调 {@code permissionService.assignRoleMenu(roleId, menuIds)}：
+     * 它是「全量覆盖」语义——{@code system_role_menu} 里那些不在 {@code menuIds} 中的行会被删掉。
+     * 实测事故（2026-11-30）：新增「考勤管理 / 值日表」后跑 seed，五个 foray 角色原有的
+     * 业务按钮授权被清空，组长点签到直接 403。保留并集之后，seed 只负责「补齐」，
+     * 回收某个权限必须显式去管理后台取消，不会被一次例行 seed 顺手带走。
+     */
+    private void assignRoleMenusKeepingExisting(Long roleId, Set<Long> menuIds) {
+        Set<Long> merged = new HashSet<>(permissionService.getRoleMenuListByRoleId(Collections.singletonList(roleId)));
+        merged.addAll(menuIds);
+        // 必须显式带上租户编号：本方法在 TenantContextHolder 被 withTenantIgnore 清空的上下文里执行，
+        // 此时 yudao 的 TenantBaseDO 不会自动填 tenant_id，插入出来的行是 tenant_id = 0。
+        // 而权限判定读的是「当前租户」下的行，tenant 0 的授权等于没有——实测踩过：
+        // 授权表里明明有 8 条，组长仍然 403「没有该操作权限」。
+        permissionService.assignRoleMenu(roleId, merged);
     }
 
     /**
@@ -357,12 +390,22 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         if (roleEnum == ForayRoleEnum.ADMIN) {
             return true;
         }
+        // 值日表的写只给维护员与站长：它是全队公共配置，组长改它等于改别人的排班
+        if ("write".equals(action) && roleEnum != ForayRoleEnum.MAINTAINER) {
+            return false;
+        }
         if (roleEnum == ForayRoleEnum.GUEST) {
             return "query".equals(action);
         }
+        // 考勤按组查看与请假代录是审批层级的能力，队员只给打卡、看自己、录自己的假
+        if (("team".equals(action) || "leave".equals(action)) && roleEnum == ForayRoleEnum.MEMBER) {
+            return false;
+        }
         if (roleEnum == ForayRoleEnum.MEMBER) {
-            // 队员能录采购申请（这是旧门户的实际工作流），但批复仍只有审批角色能点
-            return "query".equals(action) || "create".equals(action);
+            // 队员能打卡、看自己的周视图与请假，也能录采购申请（这是旧门户的实际工作流），
+            // 但批复与跨组查看仍只有审批角色能点
+            return "query".equals(action) || "create".equals(action)
+                    || "punch".equals(action);
         }
         // LEADER / MAINTAINER：读写但不含删除；MAINTAINER 不含批复（canApproveProcurement 的分界在 LEADER）
         if ("approve".equals(action)) {

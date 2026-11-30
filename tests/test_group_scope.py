@@ -190,16 +190,17 @@ def test_foray_permissions_match_controller_preauthorize() -> None:
     controller_dir = ROOT / "foray-server/src/main/java/cn/foray/oa/server/controller/admin"
     declared = set()
     for path in controller_dir.rglob("Foray*Controller.java"):
-        declared.update(re.findall(r"foray:[a-z]+:(?:query|create|update|delete|accept|approve)", _text(path)))
+        declared.update(re.findall(r"foray:[a-z]+:(?:query|create|update|delete|accept|approve|punch|leave|team|write)", _text(path)))
     assert declared, "没有从 Controller 里解析到任何 foray 权限码"
 
     service = _text(SERVER_GROUP / "ForayGroupMappingServiceImpl.java")
-    seed_actions = re.findall(r'"(query|create|update|delete|accept|approve):', service)
-    assert set(seed_actions) == {"query", "create", "update", "delete", "accept", "approve"}, \
+    seed_actions = re.findall(r'"(query|create|update|delete|accept|approve|punch|leave|team|write):', service)
+    assert set(seed_actions) == {"query", "create", "update", "delete", "accept", "approve",
+                                 "punch", "leave", "team", "write"}, \
         f"seed 支持的动作集不全：{sorted(set(seed_actions))}"
 
     feature_keys = set(re.findall(r'FORAY_MENU_KEYS\.put\("[^"]+", "([a-z]+)"\)', service))
-    assert feature_keys == {"project", "task", "milestone", "schedule", "procurement"}, \
+    assert feature_keys == {"project", "task", "milestone", "schedule", "procurement", "attendance", "duty"}, \
         f"seed 支持的功能集不对：{sorted(feature_keys)}"
 
     for code in declared:

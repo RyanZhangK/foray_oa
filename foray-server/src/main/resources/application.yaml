@@ -155,6 +155,12 @@ yudao:
       - foray_procurement_file
       - foray_procurement_approve_log
       - foray_proc_code_seq
+      # 阶段 3 考勤（sql/foray-attendance-schema.sql）：同样不带 tenant_id
+      - foray_attendance_punch
+      - foray_attendance_week
+      - foray_attendance_leave
+      - foray_attendance_duty
+      - foray_attendance_duty_person
   # 本地开发放行 mock 登录：官方 local 档同款，方便不接飞书时调接口。
   # 注意 SecurityProperties.mockSecret 带 @NotEmpty（即使 mock 关闭也会校验），
   # 所以这里必须有非空值；生产环境请注入真实密钥，不要沿用这个默认占位。

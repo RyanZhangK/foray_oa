@@ -17,3 +17,6 @@ target/
 docker/foray.env
 # Spring Boot 缺少 logging.file.name 时产生的误命名日志
 LOG_FILE_IS_UNDEFINED
+
+# 本地 Redis 快照（start-infra.sh 在该目录启动 redis-server）
+dump.rdb

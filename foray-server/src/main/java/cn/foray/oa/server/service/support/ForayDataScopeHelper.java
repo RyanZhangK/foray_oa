@@ -119,6 +119,49 @@ public class ForayDataScopeHelper {
     }
 
     /**
+     * 判断某个部门是否在「按组查看」的范围内：全组可见直接放行，否则要求该部门在可见集合里。
+     *
+     * <p>这只回答「能不能看」，不回答「能不能改」——考勤的周视图、值日表的读取
+     * 都是跨组只读场景（组长看本组、维护员看全部），所以不复用 {@link #requireDeptWritable}。
+     *
+     * @param scope  已解析的可见范围（避免一次请求里重复解析）
+     * @param deptId 目标部门编号
+     * @return 可见返回 {@code true}
+     */
+    public boolean canViewDept(DataScope scope, Long deptId) {
+        if (scope == null) {
+            return false;
+        }
+        if (scope.isAllGroups()) {
+            return true;
+        }
+        return deptId != null && scope.getDeptIds().contains(deptId);
+    }
+
+    /**
+     * 按可见范围筛出可查看的部门编号；全组可见时返回全部组部门（不含父部门）。
+     *
+     * <p>调用方拿到集合后直接作为查询条件，不要再各自判断 {@code allGroups}，
+     * 否则「站长看全部」这条会散落在每个服务里，改一次口径要改 N 处。
+     */
+    public Set<Long> viewableDeptIds(DataScope scope) {
+        if (scope == null) {
+            return Set.of();
+        }
+        if (!scope.isAllGroups()) {
+            return scope.getDeptIds();
+        }
+        Set<Long> deptIds = new HashSet<>();
+        for (ForayGroupEnum group : ForayGroupEnum.list()) {
+            Long deptId = groupMappingService.resolveDeptId(group);
+            if (deptId != null) {
+                deptIds.add(deptId);
+            }
+        }
+        return deptIds;
+    }
+
+    /**
      * 数据可见范围。
      */
     @Data

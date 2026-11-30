@@ -62,4 +62,31 @@ public interface ForayErrorCodeConstants {
     ErrorCode PROCUREMENT_APPROVE_RESULT_INVALID =
             new ErrorCode(1_100_005_010, "批复结论只能是 1通过 / 2退回 / 3取消");
 
+    // ========== 考勤与值日 1_100_006_0xx ==========
+    ErrorCode ATTENDANCE_ALREADY_CHECKED_IN = new ErrorCode(1_100_006_001, "今天已签到，请先签退");
+    ErrorCode ATTENDANCE_NOT_CHECKED_IN = new ErrorCode(1_100_006_002, "尚未签到，无法签退");
+    ErrorCode ATTENDANCE_LEAVE_DATE_OUT_OF_RANGE =
+            new ErrorCode(1_100_006_003, "请假日期超出可登记范围");
+    ErrorCode ATTENDANCE_LEAVE_KIND_INVALID = new ErrorCode(1_100_006_004, "请假类型只能是 1事假 / 2病假 / 3公出 / 4其他");
+    ErrorCode ATTENDANCE_DUTY_MODE_INVALID =
+            new ErrorCode(1_100_006_005, "值日登记必须在「按日期」与「按星期」中二选一");
+    ErrorCode ATTENDANCE_DUTY_PERSON_REQUIRED = new ErrorCode(1_100_006_006, "值日登记至少填写一名值日人员");
+    ErrorCode ATTENDANCE_DUTY_NOT_EXISTS = new ErrorCode(1_100_006_007, "值日登记不存在");
+    ErrorCode ATTENDANCE_USER_NOT_IN_SCOPE = new ErrorCode(1_100_006_008, "目标人员不在可见范围内");
+    // ========== 考勤与值日 1-100-006-009 ~ 011 ==========
+    /**
+     * 值日人员必须是本队在职成员。
+     *
+     * <p>值日表会出现在每个人的周视图里，把队外账号（或已离职的人）排进去等于给全队派了一个查不到人的岗。
+     */
+    ErrorCode ATTENDANCE_DUTY_USER_NOT_IN_TEAM = new ErrorCode(1_100_006_009, "值日人员必须是本队在职成员");
+    /**
+     * 同一人不可能同时值两天：按星期登记时，同一个人重复出现只保留一次。
+     */
+    ErrorCode ATTENDANCE_DUTY_USER_DUPLICATED = new ErrorCode(1_100_006_010, "同一名值日人员不能重复登记");
+    /**
+     * 值日表的手动补算入口：只接受已经结束的周。
+     */
+    ErrorCode ATTENDANCE_SETTLE_WEEK_NOT_FINISHED = new ErrorCode(1_100_006_011, "只能结算已经结束的周");
+
 }

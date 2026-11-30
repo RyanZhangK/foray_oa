@@ -87,7 +87,9 @@ def test_approve_has_its_own_permission_code_not_reusing_update() -> None:
 
 def test_seed_grants_create_to_members_but_not_approve() -> None:
     body = _read(GROUP_MAPPING).split("private static boolean isActionAllowed")[1]
-    member_branch = body.split("ForayRoleEnum.MEMBER")[1].split("}")[0]
+    # 取 MEMBER 的**最后一个**分支体：阶段 3 在 MEMBER 分支之前插了考勤的队内校验，
+    # 按「第一个 MEMBER 出现处」切片会切到那段校验而不是权限返回式
+    member_branch = body.split("if (roleEnum == ForayRoleEnum.MEMBER) {")[1].split("}")[0]
     assert '"create".equals(action)' in member_branch, "队员必须能录采购申请"
     assert '"approve"' not in member_branch, "队员不得拥有批复权限"
 

@@ -33,6 +33,8 @@ FEATURES = {
     "milestone": ["query", "create", "update", "delete"],
     "schedule": ["query", "create", "update", "delete"],
     "procurement": ["query", "create", "update", "delete", "approve"],
+    "attendance": ["punch", "query", "leave", "team"],
+    "duty": ["query", "write"],
 }
 
 # foray_* 业务表一律不带 tenant_id，必须整体进 ignore-tables
