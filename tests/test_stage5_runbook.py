@@ -94,14 +94,14 @@ def test_release_doc_links_to_the_runbook() -> None:
     assert "stage5-cutover-runbook.md" in release, "stage5-release.md 没有指向试行手册"
 
 
-def test_plan_points_stage_five_at_both_docs() -> None:
+def test_plan_points_stage_six_at_both_docs() -> None:
     plan = PLAN.read_text(encoding="utf-8")
     progress = plan.split("### 5.1 交付进度")[1]
-    row5 = re.search(r"^\| 5 上线 \| (.+?) \| (.+?) \|", progress, re.MULTILINE)
-    assert row5, "进度表缺少阶段 5"
-    assert "stage5-release.md" in row5.group(2)
-    assert "stage5-cutover-runbook.md" in row5.group(2)
-    assert row5.group(1).strip() != "已完成", "真实切流未执行，不能标已完成"
+    row6 = re.search(r"^\| 6 部署 \| (.+?) \| (.+?) \|", progress, re.MULTILINE)
+    assert row6, "进度表缺少阶段 6"
+    assert "stage5-release.md" in row6.group(2)
+    assert "stage5-cutover-runbook.md" in row6.group(2)
+    assert row6.group(1).strip() != "已完成", "真实部署未执行，不能标已完成"
 
 def test_documented_endpoints_exist_in_the_backend_source() -> None:
     """手册里写的每一个端点，后端必须有对应实现。

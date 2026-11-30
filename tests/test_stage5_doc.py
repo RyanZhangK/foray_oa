@@ -62,15 +62,15 @@ def test_doc_does_not_claim_release_is_done() -> None:
     assert "组织动作" in text
 
 
-def test_plan_progress_marks_stage5_in_progress_not_done() -> None:
+def test_plan_progress_marks_stage6_in_progress_not_done() -> None:
     plan = PLAN.read_text(encoding="utf-8")
-    # plan.md 有两处「| 5 上线 |」：阶段表（第 143 行，写的是做什么）与进度表（§5.1，写的是做到哪）。
-    # 不切片就会匹配到阶段表那一行，报出与事实无关的失败。
+    # plan.md 有两处「| 6 部署 |」：阶段表（写的是做什么）与进度表（§5.1，写的是做到哪）。
+    # 只取进度表那一行，避免误匹配阶段表。
     assert "### 5.1 交付进度" in plan
     progress = plan.split("### 5.1 交付进度")[1]
-    row = [line for line in progress.splitlines() if line.startswith("| 5 上线 |")]
-    assert row, "plan.md 进度表缺少阶段 5"
-    assert "进行中" in row[0], "真实切流未执行，不能标已完成"
+    row = [line for line in progress.splitlines() if line.startswith("| 6 部署 |")]
+    assert row, "plan.md 进度表缺少阶段 6"
+    assert "进行中" in row[0], "真实部署未执行，不能标已完成"
     assert "docs/stage5-release.md" in row[0]
 
 

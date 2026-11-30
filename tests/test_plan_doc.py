@@ -74,8 +74,8 @@ def test_阶段表含工期与出口条件():
     内容 = 读取()
     assert "| 阶段 |" in 内容, "缺少阶段计划表"
     assert "出口条件" in 内容, "阶段表应含出口条件列"
-    行数 = len(re.findall(r"^\| [0-5] ", 内容, re.MULTILINE))
-    assert 行数 >= 6, f"阶段行数不足: {行数}"
+    行数 = len(re.findall(r"^\| [0-6] ", 内容, re.MULTILINE))
+    assert 行数 >= 7, f"阶段行数不足: {行数}"
 
 
 def test_范围排除项已声明():
