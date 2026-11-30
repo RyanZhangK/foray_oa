@@ -50,21 +50,24 @@
 
 ## B. 过度设计 / 为复刻旧逻辑而多余实现的复杂度（重点）
 
-### B1. 金额「先 2 位归一再乘」的旧口径在三条路径里不一致复刻
+### B1. 金额「先 2 位归一再乘」的旧口径在三条路径里不一致复刻 — ✅ 已修
 - 位置：`foray-module-procurement/.../ForayProcurementAmount.java:53-77`（BigDecimal 路径，不先归一）、`:83-85`（String 路径，先 `decimal()` 归一再乘）、`foray-server/.../service/migration/handler/ProcurementMigrationHandler.java:166-171`（第三处复制，也不先归一）。
 - 问题：`ForayProcurementAmount.total(String,String)` 走「先 2 位归一再乘」，`total(BigDecimal,BigDecimal)` 却直接 `unitPrice.multiply(qty).setScale(2,HALF_UP)`。于是 `total(BigDecimal("1.115"), 3) == 3.35`，而 `total("1.115","3") == 3.36`。Service 层的 `applyEditableFields`（`ForayProcurementServiceImpl.java:285`）走的是 BigDecimal 路径，迁移处理器 `computeTotal` 又抄了一份。
 - 为什么这是「复刻旧逻辑而变复杂」：列定义是 `decimal(12,2)`，单价本身只可能有两位小数，**「先归一再乘」是防御一个不可能出现的第三位小数**，却催生了三种实现 + 一个真实的分歧（3.35 vs 3.36）。
 - 简化建议：删除 `ForayProcurementAmount` 的 String 路径（或让 BigDecimal 路径也先归一），让 `ProcurementMigrationHandler.computeTotal` 复用 `ForayProcurementAmount.total(BigDecimal,BigDecimal)`；保留一套、一个口径。
+- **收敛结果**：删除 `total(String,String)`/`decimal`/`display`/`plus`/`sameAmount`/`isZeroOrNull` 等死方法，`computeTotal` 改为直接 `return ForayProcurementAmount.total(unitPrice, quantity)`；脏金额的 `IllegalArgumentException` 由 migrate 捕获记 `amount_mismatch`、总价按空，不整单中断。
 
-### B2. 进度百分比 `(done*200+total)/(2*total)` 在三处重复
+### B2. 进度百分比 `(done*200+total)/(2*total)` 在三处重复 — ✅ 已修
 - 位置：`foray-module-core/.../business/ForayProjectProgressCalculator.java`（权威纯函数）、`foray-server/.../service/task/ForayTaskServiceImpl.java:309`（getProjectProgress 里用 SQL `selectAcceptStats` 的结果**再算一次**）、`foray-server/.../service/overview/ForayOverviewServiceImpl.java:202-207`（rate 方法同公式）。
 - 问题：同一取整公式（`(done*200+total)/(2*total)`，n=0 返回 null）散布三处。`ForayTaskServiceImpl.getProjectProgress` 已经拿到了 `total/done`，却不用现成的 `ForayProjectProgressCalculator.calculate`（其实就在 classpath 上、同一个 Core DTO）。
 - 简化建议：`getProjectProgress` 直接调 `ForayProjectProgressCalculator`（它接受 TaskRow 或装成等价输入），`ForayOverviewServiceImpl.rate` 里若语义完全一致也可收敛到同一 helper。至少把 309 行替换为复用，就消除一个漂移风险点。
+- **收敛结果**：`ForayProjectProgressCalculator` 新增 `fromCounts(int,int)`/`intOf(Map,String)`；`ForayTaskServiceImpl.getProjectProgress` 与 `ForayProjectServiceImpl.fillProgress` 都改为调它，删各自重复的 toInt。`ForayOverviewServiceImpl.rate` 语义不同（分母含「已取消」），保持独立并加了注释。
 
-### B3. 「逾期/临期边界」一套规则在 Java/SQL/Java 里三次实现
+### B3. 「逾期/临期边界」一套规则在 Java/SQL/Java 里三次实现 — ✅ 已修
 - 位置：`foray-module-core/.../business/ForayDueRule.java`（权威）、`ForayOverviewServiceImpl`（SQL 里 dueBefore/dueBetween）、`ForayWorkbenchServiceImpl.resolveDue + overdueClause/dueSoonClause`（Java 重算）。
 - 问题：同一个「纯日期次日 00:00 排他、精确时刻直接比」的规则，纯函数层、总览 SQL、工作台 Java 各写一遍，且工作台已经写错（见 A1）。三版一旦有一处改了（比如改成 48h），其余两处不会跟着变。
 - 简化建议：让总览/工作台的对事项判定要么统一走 `ForayDueRule`，要么统一走一段 SQL 视图；至少工作台应复用模块已有的边界函数而非自己重算。
+- **收敛结果**：新建 `ForayDueSqlClause`（`overdue`/`dueSoon` 两个 SQL 子句），总览与工作台共用它；72h 常量统一为 `ForayDueRule.DUE_SOON_HOURS`；总览 `dueBefore/dueBetween` 与工作台 `overdueClause/dueSoonClause` 的重复实现删除。
 
 ### B4. 采购流水号「FOR UPDATE 行锁取号」逻辑重复两份 — ✅ 已修
 - 位置：`foray-server/.../service/procurement/ForayProcurementServiceImpl.java` 的 `nextCode()`，与 `foray-server/.../service/migration/ForayMigrationCodeService.java:61`。
@@ -72,10 +75,11 @@
 - 简化建议：抽一个 `ForayProcCodeGenerator`（或让迁移 Service 复用既有取号方法），保留单一实现。若担心耦合，至少把两者的事务传播语义统一并写清。
 - **收敛结果**：新建 `foray-server/.../service/procurement/ForayProcurementCodeGenerator.java` 作为唯一取号落点（`@Transactional(REQUIRED)`），采购 Service 与迁移处理器都注入它；`ForayMigrationCodeService.java` 已删除。
 
-### B5. 值日「工作日/星期别名表」重复维护两份
+### B5. 值日「工作日/星期别名表」重复维护两份 — ✅ 已修
 - 位置：`foray-module-attendance/.../ForayAttendanceDutyModeEnum.parseWeekday`（认 周一/一/mon/monday/1 … 周日/天/7），与 `foray-server/.../service/migration/handler/DutyMigrationHandler.java` 的 `WEEKDAY_ALIASES`（再写一遍同样的别名映射）。
 - 问题：两份「中文/英文/数字 → 1-7」的映射，改一处可能漏另一处。
 - 简化建议：迁移处理器调用 `ForayAttendanceDutyModeEnum` 现有的 `parseWeekday`，删掉 `DutyMigrationHandler.WEEKDAY_ALIASES`。
+- **收敛结果**：`parseWeekday` 补齐并集（星期一~六/星期日/星期天/七/周七），`DutyMigrationHandler.resolveWeekday` 直接 `return ForayAttendanceDutyModeEnum.parseWeekday(raw);`，`WEEKDAY_ALIASES` 与 `buildWeekdayAliases()` 已删。
 
 ---
 
