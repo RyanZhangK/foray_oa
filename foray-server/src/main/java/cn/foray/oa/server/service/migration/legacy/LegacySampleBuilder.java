@@ -217,6 +217,17 @@ public final class LegacySampleBuilder {
                 "owner", person("mec001", "ou-mech-001"),
                 "exec_status", option("已完成"),
                 "accept_result", option("通过"))));
+        // 脏：完成判定与验收结论互相矛盾（旧库里两个下拉框各填各的，没人校验）
+        // 原样迁进去会变成 exec_status=1 而 final_status=3：看板算它已完成，
+        // 事项列表把它列在进行中。迁移器按 plan.md:36 以验收结论为准归一，并记 issue。
+        list.add(record("rectask-006", Map.of(
+                "name", text("矛盾事项-进行中却通过了"),
+                "project", link("recmc-proj-001"),
+                "owner_group", multi("机械组"),
+                "owner", person("mec001", "ou-mech-001"),
+                "priority", option("P2"),
+                "exec_status", option("进行中"),
+                "accept_result", option("通过"))));
         // 脏：非法标记（旧系统自己判过）
         list.add(new LegacyRecord("rectask-005", fields(
                 "name", text("电机测试"),

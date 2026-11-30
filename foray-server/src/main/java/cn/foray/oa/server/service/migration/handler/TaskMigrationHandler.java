@@ -192,6 +192,56 @@ public class TaskMigrationHandler implements MigrationTableHandler {
                     "验收结论「" + rawAccept + "」无法识别，已置空");
         }
         row.setAcceptResult(accept == null ? null : accept.getValue());
+        reconcileCompletion(row, ctx, legacyId);
+    }
+
+    /**
+     * 让「完成判定」与「验收结论」互相对得上（plan.md:36 与 §9「状态与验收不一致」）。
+     *
+     * <p>旧库里这两个字段是手工填的两个下拉框，没人保证它们一致：真实样本里就有
+     * 「执行状态=进行中 + 验收结论=通过」。原样迁进去会在新系统里长成一条
+     * exec_status=1 而 final_status=3 的事项——看板按「已完成」统计它，
+     * 事项列表却把它列在「进行中」里，同一张表两个答案。
+     *
+     * <p>以验收结论为准，因为 plan.md:36 写死了「只有验收结论=通过才算完成，不是勾选」，
+     * 验收结论是走过审批流留下的事实，执行状态只是人随手改的标记。三条归一：
+     * <ul>
+     *   <li>验收=通过 → 执行状态必为已完成；</li>
+     *   <li>验收=退回/取消 → 执行状态不能是已完成（退回的活还没完）；</li>
+     *   <li>验收为空但执行状态=已完成 → 那是「勾了完成但没走验收」，按 plan.md 不算完成，
+     *       打回进行中并记一条待办清单。</li>
+     * </ul>
+     *
+     * <p>凡是动过原值的都记 issue：迁移的口径是「可疑就报出来给人看」，不是悄悄改完就算。
+     */
+    private void reconcileCompletion(ForayTaskDO row, MigrationContext ctx, String legacyId) {
+        Integer accept = row.getAcceptResult();
+        Integer exec = row.getExecStatus();
+        if (exec == null) {
+            return;
+        }
+        if (accept != null && accept == ForayAcceptResultEnum.PASSED.getValue()
+                && exec != ForayTaskStatusEnum.DONE.getValue()) {
+            row.setExecStatus(ForayTaskStatusEnum.DONE.getValue());
+            ctx.addIssue(table().getLegacyTable(), legacyId, table().getTargetTable(), null,
+                    ForayMigrationIssueKind.DATA_ISSUE.getCode(),
+                    "验收结论=通过但执行状态为 " + exec + "，已按完成判定归一为已完成");
+            return;
+        }
+        if (accept != null && accept != ForayAcceptResultEnum.PASSED.getValue()
+                && exec == ForayTaskStatusEnum.DONE.getValue()) {
+            row.setExecStatus(ForayTaskStatusEnum.IN_PROGRESS.getValue());
+            ctx.addIssue(table().getLegacyTable(), legacyId, table().getTargetTable(), null,
+                    ForayMigrationIssueKind.DATA_ISSUE.getCode(),
+                    "执行状态=已完成但验收结论为 " + accept + "（非通过），已按完成判定打回进行中");
+            return;
+        }
+        if (accept == null && exec == ForayTaskStatusEnum.DONE.getValue()) {
+            row.setExecStatus(ForayTaskStatusEnum.IN_PROGRESS.getValue());
+            ctx.addIssue(table().getLegacyTable(), legacyId, table().getTargetTable(), null,
+                    ForayMigrationIssueKind.DATA_ISSUE.getCode(),
+                    "执行状态=已完成但从未提交验收，按「只有验收通过才算完成」打回进行中，需补走审批");
+        }
     }
 
     private void applyPriority(ForayTaskDO row, LegacyRecord record, MigrationContext ctx, String legacyId) {
