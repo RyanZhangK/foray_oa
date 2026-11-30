@@ -223,3 +223,95 @@ export function formatHours(value: string | number | null | undefined): string {
   if (Number.isNaN(hours)) return String(value);
   return `${hours.toFixed(2)} h`;
 }
+// --- 事项与采购：列表页需要的形状 -----------------------------------------
+
+/** 事项分页的一行。字段名与 ForayTaskRespVO 一一对应，不要在这里改名。 */
+export interface TaskRow {
+  id: number;
+  name: string;
+  projectId: number | null;
+  projectName: string | null;
+  ownerDeptId: number | null;
+  ownerDeptName: string | null;
+  priority: string;
+  execStatus: number;
+  acceptResult: number | null;
+  finalStatus: number;
+  startTime: number | null;
+  /** 精确时刻：duePrecision=2 时后端给这个。 */
+  dueTime: number | null;
+  /** 纯日期：后端序列化成 [年, 月, 日] 数组，不是字符串。 */
+  dueDate: number[] | null;
+  duePrecision: number | null;
+  /** 临期 / 逾期都由后端按 72 小时口径算好，页面不重算。 */
+  overdue: boolean;
+  dueSoon: boolean;
+  doneTime: number | null;
+  ownerUserIds: number[];
+  description: string | null;
+  blockerNote: string | null;
+  createTime: number;
+}
+
+/** 采购分页的一行。金额三兄弟是 BigDecimal 序列化的字符串或数字，统一走 formatAmount。 */
+export interface ProcurementRow {
+  id: number;
+  name: string;
+  code: string | null;
+  season: string | null;
+  category1: string | null;
+  category2: string | null;
+  purpose: string | null;
+  purchaseLink: string | null;
+  leaderApproval: boolean | null;
+  purchased: boolean;
+  invoiceDone: boolean;
+  unitPrice: number | string | null;
+  quantity: number | null;
+  totalPrice: number | string | null;
+  purchaserName: string | null;
+  groupNames: string[];
+  /** 后端已按「组长且本组」判定过，页面只用来决定按钮显不显示。 */
+  canApprove: boolean;
+  createTime: number;
+}
+
+/** yudao 分页壳。 */
+export interface PageResult<T> {
+  total: number;
+  list: T[];
+}
+
+/** 事项与采购的状态文案。数字与后端枚举对齐，改枚举时这里要跟着改（有测试盯着）。 */
+export const TASK_STATUS_TEXT: Record<number, string> = {
+  0: "未开始",
+  1: "进行中",
+  2: "受阻",
+  3: "已完成",
+  4: "已取消",
+};
+
+/** 事项的「实际状态」：通过验收优先于执行状态，与后端 final_status 生成列同口径。 */
+export function taskStatusText(row: TaskRow): string {
+  if (row.acceptResult === 1) return "已通过";
+  if (row.acceptResult === 3) return "已取消";
+  if (row.acceptResult === 2) return "已退回";
+  return TASK_STATUS_TEXT[row.execStatus] ?? `状态 ${row.execStatus}`;
+}
+
+/** 截止时间统一成一行：精确时刻显示到分钟，纯日期只显示日期。 */
+export function dueText(row: TaskRow): string {
+  if (row.dueTime !== null) return formatStamp(row.dueTime);
+  if (row.dueDate && row.dueDate.length === 3) {
+    const [year, month, day] = row.dueDate;
+    return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+  return "—";
+}
+
+/** 采购批复状态：未批复 / 已通过 / 已退回 / 已取消。 */
+export function procurementApprovalText(row: ProcurementRow): string {
+  if (row.leaderApproval === true) return "已批复";
+  if (row.leaderApproval === false) return "已退回";
+  return "待批复";
+}

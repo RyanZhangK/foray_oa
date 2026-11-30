@@ -15,7 +15,9 @@ import LoginPage from "./portal/pages/LoginPage.vue";
 import MemberPage from "./portal/pages/MemberPage.vue";
 import MigrationReportPage from "./portal/pages/MigrationReportPage.vue";
 import OverviewPage from "./portal/pages/OverviewPage.vue";
+import ProcurementPage from "./portal/pages/ProcurementPage.vue";
 import QualityPage from "./portal/pages/QualityPage.vue";
+import TaskPage from "./portal/pages/TaskPage.vue";
 import WorkbenchPage from "./portal/pages/WorkbenchPage.vue";
 import {
   clearSession,
@@ -59,6 +61,8 @@ const currentNo = computed(() => navNo(current.value));
 const PAGES: Record<string, unknown> = {
   "/overview": OverviewPage,
   "/": WorkbenchPage,
+  "/tasks": TaskPage,
+  "/procurement": ProcurementPage,
   "/quality": QualityPage,
 };
 
@@ -71,8 +75,6 @@ const PAGES: Record<string, unknown> = {
 const PENDING: Record<string, string> = {
   "/attendance": "对应的后端接口在阶段 3 已交付（签到 / 签退 / 本人周视图 / 组长按组查看），前端页面属于该阶段记录里的已知缺口。",
   "/projects": "项目与事项的读写接口自阶段 2 起可用，前端列表页排在本阶段之后；当前数据可从工作台与运维看板看到。",
-  "/tasks": "事项的提交与验收已走 Flowable 流程，页面待补；验收动作本身在待办里完成。",
-  "/procurement": "采购单的读写与批复接口可用，组长批复走 BPM 待办；前端页面待补。",
   "/schedule": "日程接口可用，前端页面与甘特视图待补。",
 };
 
