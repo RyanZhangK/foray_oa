@@ -63,6 +63,23 @@ const emit = defineEmits<{ (event: "submit"): void; (event: "cancel"): void }>()
   box-shadow: 0 8px 32px color-mix(in srgb, var(--c-ink) 22%, transparent);
 }
 .form-body { display: grid; gap: var(--sp-2); }
+/* 多选组：一行组名各自的勾选框，跨组的写操作由后端裁决，前端只负责让人选 */
+.form-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.form-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: var(--bd-1) solid var(--c-divider);
+  background: var(--c-white);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.form-check:hover { border-color: var(--c-text-4); }
 .form-foot {
   display: flex;
   justify-content: flex-end;

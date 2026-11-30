@@ -285,3 +285,21 @@ def test_empty_schedule_group_is_rejected_for_regular_users() -> None:
 
     page = read(PAGES / "SchedulePage.vue")
     assert "groupDeptIds" in page, "日程表单必须提交组别"
+
+
+def test_create_forms_support_collaboration() -> None:
+    """协作组与参与人是「别的组也能看到」的唯一途径，表单必须能填。"""
+    task = read(PAGES / "TaskPage.vue")
+    assert "collabDeptIds" in task, "事项表单缺协作组：别的组看不到这条事项"
+    project = read(PAGES / "ProjectPage.vue")
+    assert "collabDeptIds" in project, "项目表单缺协作组"
+    schedule = read(PAGES / "SchedulePage.vue")
+    assert "draft.groupDeptIds" in schedule, "日程应支持多组（团队日程天然跨组）"
+
+
+def test_task_form_does_not_invent_member_picker() -> None:
+    """负责人下拉需要组→成员接口，这一轮没有；不允许前端自己拼一个成员列表。"""
+    task = read(PAGES / "TaskPage.vue")
+    assert "ownerUserIds" not in task.split("<template>")[0], (
+        "事项表单出现了 ownerUserIds，说明在前端自己挑负责人"
+    )

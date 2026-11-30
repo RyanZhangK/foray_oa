@@ -62,7 +62,7 @@ const formNotice = ref("");
 
 const draft = ref({
   name: "",
-  groupDeptId: null as number | null,
+  groupDeptIds: [] as number[],
   startInput: "",
   endInput: "",
   allDay: false,
@@ -77,7 +77,7 @@ const projectOptions = computed(() => projects.data.value?.list ?? []);
 function openForm(): void {
   draft.value = {
     name: "",
-    groupDeptId: null,
+    groupDeptIds: [],
     startInput: millisToLocalInput(Date.now()),
     endInput: "",
     allDay: false,
@@ -106,8 +106,8 @@ async function submitForm(): Promise<void> {
       kind: draft.value.kind,
       status: 1,
       // 可见性只认「组归属」与「参与人」：不传组别会建出一条连创建者自己都打不开的日程，
-      // 后端现在会直接拒绝（SCHEDULE_GROUP_REQUIRED），这里默认选自己的组。
-      groupDeptIds: draft.value.groupDeptId === null ? [] : [draft.value.groupDeptId],
+      // 后端现在会直接拒绝（SCHEDULE_GROUP_REQUIRED）。
+      groupDeptIds: draft.value.groupDeptIds,
     };
     const end = localInputToMillis(draft.value.endInput);
     if (end !== null) body.endTime = end;
@@ -193,15 +193,17 @@ function statusClass(row: ScheduleRow): string {
       <input id="sched-name" v-model="draft.name" class="input" maxlength="120" placeholder="例：赛前联调" />
     </div>
     <div class="field">
-      <label for="sched-group">归属组</label>
-      <select id="sched-group" v-model="draft.groupDeptId" class="select">
-        <option :value="null">请选择</option>
-        <option v-for="group in myGroups" :key="group.deptId" :value="group.deptId">{{ group.name }}</option>
-      </select>
+      <span class="label">归属组</span>
+      <div class="form-checks">
+        <label v-for="group in myGroups" :key="group.deptId" class="form-check">
+          <input v-model="draft.groupDeptIds" type="checkbox" :value="group.deptId" />
+          {{ group.name }}
+        </label>
+      </div>
       <span class="hint">
         {{ myGroups.length === 0
           ? "你不在任何组里，需要管理员先把你加入组。"
-          : "只有归属组的人和你指定的参与人能看到这条日程；不选组等于谁都看不见。" }}
+          : "团队日程常常跨组（全体会议），所以可以多选；一个都不选等于谁都看不见，后端会拒绝。" }}
       </span>
     </div>
     <div class="field">

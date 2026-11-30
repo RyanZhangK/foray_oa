@@ -17,6 +17,7 @@ import { computed, ref } from "vue";
 import {
   dateArrayText,
   dueText,
+  FORAY_GROUPS,
   forayPost,
   formatStamp,
   dateArrayToInput,
@@ -68,18 +69,45 @@ const draft = ref({
   name: "",
   priority: "P2",
   projectId: null as number | null,
+  collabDeptIds: [] as number[],
   dueDate: "",
   description: "",
 });
 
+const depts = useForayQuery<Record<string, number>>(() => "/me/depts");
+
+/** 可选的组：我可见的那几个。主责组跟着项目走，这里只选协作组。 */
+const collabOptions = computed(() =>
+  FORAY_GROUPS.filter((group) => depts.data.value?.[group.name] !== undefined).map((group) => ({
+    name: group.name,
+    deptId: depts.data.value?.[group.name] as number,
+  })),
+);
+
+/**
+ * 事项页不做负责人多选。
+ *
+ * 能选的负责人得是「本项目所在组的成员」，而组→成员的接口这一轮没有开；
+ * 硬塞一个成员下拉就得在前端复制一份权限判断。负责人留到编辑接口或由组长在事项详情里指定，
+ * 所以提交时不发「负责人」字段，后端就不写负责人，负责人留空不影响事项本身。
+ */
+
 const projectOptions = computed(() => projects.data.value?.list ?? []);
 
 function openForm(): void {
-  draft.value = { name: "", priority: "P2", projectId: null, dueDate: "", description: "" };
+  draft.value = {
+    name: "",
+    priority: "P2",
+    projectId: null,
+    collabDeptIds: [],
+    dueDate: "",
+    description: "",
+  };
   formError.value = "";
   formNotice.value = "";
   formOpen.value = true;
   void projects.reload();
+  void depts.reload();
 }
 
 async function submitForm(): Promise<void> {
@@ -95,6 +123,7 @@ async function submitForm(): Promise<void> {
       priority: draft.value.priority,
     };
     if (picked?.ownerDeptId) body.ownerDeptId = picked.ownerDeptId;
+    if (draft.value.collabDeptIds.length > 0) body.collabDeptIds = draft.value.collabDeptIds;
     if (draft.value.projectId !== null) body.projectIds = [draft.value.projectId];
     if (draft.value.description.trim()) body.description = draft.value.description.trim();
     const due = inputToDateArray(draft.value.dueDate);
@@ -208,6 +237,16 @@ function priorityOf(row: TaskRow): string {
       <select id="task-priority" v-model="draft.priority" class="select">
         <option v-for="level in TASK_PRIORITIES" :key="level" :value="level">{{ level }}</option>
       </select>
+    </div>
+    <div class="field">
+      <span class="label">协作组（可选）</span>
+      <div class="form-checks">
+        <label v-for="group in collabOptions" :key="group.deptId" class="form-check">
+          <input v-model="draft.collabDeptIds" type="checkbox" :value="group.deptId" />
+          {{ group.name }}
+        </label>
+      </div>
+      <span class="hint">协作组的人也能在列表里看到这条事项，但改不了它的状态。</span>
     </div>
     <div class="field">
       <label for="task-due">截止日期（可选）</label>

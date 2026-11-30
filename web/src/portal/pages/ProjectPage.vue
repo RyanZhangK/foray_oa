@@ -71,17 +71,31 @@ const formNotice = ref("");
 const draft = ref({
   name: "",
   ownerDeptId: null as number | null,
+  collabDeptIds: [] as number[],
   status: "筹备中",
   planStart: "",
   planEnd: "",
   description: "",
 });
 
+/** 协作组只列我可见的组，且不能把主责组重复选进来（后端会当成「自己协作自己」）。 */
+const collabOptions = computed(() =>
+  myGroups.value.filter((group) => group.deptId !== draft.value.ownerDeptId),
+);
+
 /** 项目状态是字符串四态（阶段 0 对照表 §2.1），不是数字。 */
 const PROJECT_STATUSES = ["筹备中", "进行中", "已结束", "已归档"];
 
 function openForm(): void {
-  draft.value = { name: "", ownerDeptId: null, status: "筹备中", planStart: "", planEnd: "", description: "" };
+  draft.value = {
+    name: "",
+    ownerDeptId: null,
+    collabDeptIds: [],
+    status: "筹备中",
+    planStart: "",
+    planEnd: "",
+    description: "",
+  };
   formError.value = "";
   formNotice.value = "";
   formOpen.value = true;
@@ -102,6 +116,7 @@ async function submitForm(): Promise<void> {
     const end = inputToDateArray(draft.value.planEnd);
     if (start) body.planStart = start;
     if (end) body.planEnd = end;
+    if (draft.value.collabDeptIds.length > 0) body.collabDeptIds = draft.value.collabDeptIds;
     if (draft.value.description.trim()) body.description = draft.value.description.trim();
     await forayPost("/project/create", body);
     formOpen.value = false;
@@ -189,6 +204,20 @@ async function submitForm(): Promise<void> {
         {{ myGroups.length === 0
           ? "你不在任何组里，需要管理员先把你加入组。"
           : "主责组决定谁能写这个项目；组长只能写本组的项目。" }}
+      </span>
+    </div>
+    <div class="field">
+      <span class="label">协作组（可选）</span>
+      <div class="form-checks">
+        <label v-for="group in collabOptions" :key="group.deptId" class="form-check">
+          <input v-model="draft.collabDeptIds" type="checkbox" :value="group.deptId" />
+          {{ group.name }}
+        </label>
+      </div>
+      <span class="hint">
+        {{ collabOptions.length === 0
+          ? "你只有一个组，没有可选的协作组。"
+          : "协作组能在这个项目里看到并写事项，但项目本身归主责组。" }}
       </span>
     </div>
     <div class="field">
