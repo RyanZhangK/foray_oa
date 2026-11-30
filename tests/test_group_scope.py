@@ -200,7 +200,8 @@ def test_foray_permissions_match_controller_preauthorize() -> None:
         f"seed 支持的动作集不全：{sorted(set(seed_actions))}"
 
     feature_keys = set(re.findall(r'FORAY_MENU_KEYS\.put\("[^"]+", "([a-z]+)"\)', service))
-    assert feature_keys == {"project", "task", "milestone", "schedule", "procurement", "attendance", "duty"}, \
+    assert feature_keys == {"project", "task", "milestone", "schedule", "procurement", "attendance",
+                            "duty", "migration"}, \
         f"seed 支持的功能集不对：{sorted(feature_keys)}"
 
     for code in declared:

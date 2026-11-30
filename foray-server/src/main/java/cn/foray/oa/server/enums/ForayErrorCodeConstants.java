@@ -14,6 +14,7 @@ import cn.iocoder.yudao.framework.common.exception.ErrorCode;
  *   <li>1_100_003_000 ~ 1_100_003_999：里程碑</li>
  *   <li>1_100_004_000 ~ 1_100_004_999：日程</li>
  *   <li>1_100_005_000 ~ 1_100_005_999：物资采购</li>
+ *   <li>1_100_007_0xx：迁移与数据质量</li>
  *   <li>1_100_009_0xx：通用（数据权限、参数）</li>
  * </ul>
  *
@@ -88,5 +89,38 @@ public interface ForayErrorCodeConstants {
      * 值日表的手动补算入口：只接受已经结束的周。
      */
     ErrorCode ATTENDANCE_SETTLE_WEEK_NOT_FINISHED = new ErrorCode(1_100_006_011, "只能结算已经结束的周");
+
+    // ========== 迁移与数据质量 1_100_007_0xx ==========
+    /**
+     * 旧记录在迁移期间被改过（checksum 与上次登记的不一致）。
+     *
+     * <p>这不是致命错误：迁移会保留原来的映射并在 {@code foray_migration_issue} 里登记
+     * {@code kind = checksum_drift}，由人决定是重新迁一遍还是接受现状。
+     * 只有整表行数不守恒才中止批次。
+     */
+    ErrorCode MIGRATION_ROW_COUNT_MISMATCH =
+            new ErrorCode(1_100_007_001, "迁移行数不守恒：成功数 + 丢弃数 ≠ 源记录数");
+    /**
+     * 同一批次里某张旧表的源记录数出现了重复 id，说明导出文件本身有问题。
+     */
+    ErrorCode MIGRATION_DUPLICATE_LEGACY_ID =
+            new ErrorCode(1_100_007_002, "导出数据里存在重复的旧记录 id");
+    /**
+     * 迁移批次号非法：只允许字母、数字、下划线和短横线，长度不超过 32。
+     */
+    ErrorCode MIGRATION_BATCH_NO_INVALID =
+            new ErrorCode(1_100_007_003, "迁移批次号只能包含字母、数字、下划线与短横线，且不超过 32 位");
+    /**
+     * 迁移顺序错误：调用方跳过了前置表（例如 tasks 之前没迁 projects）。
+     */
+    ErrorCode MIGRATION_ORDER_INVALID =
+            new ErrorCode(1_100_007_004, "迁移顺序错误：必须先迁移前置表");
+
+    /**
+     * 签认必须写明处理说明：签认会把条目从收口清单里划掉，
+     * 没有理由的签认等于把「差异清单已逐条签认」这句话变成空话。
+     */
+    ErrorCode MIGRATION_RESOLVE_NOTE_REQUIRED =
+            new ErrorCode(1_100_007_005, "签认迁移条目时必须写明处理说明");
 
 }

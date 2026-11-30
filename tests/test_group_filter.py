@@ -35,6 +35,9 @@ FEATURES = {
     "procurement": ["query", "create", "update", "delete", "approve"],
     "attendance": ["punch", "query", "leave", "team"],
     "duty": ["query", "write"],
+    # 阶段 4 的迁移运维台：数据质量清单 + 迁移报告 + 逐条签认，只授给站长与维护员。
+    # resolve 单独成码的理由：签认会把条目从收口清单里划掉，能看的人不一定有权替全队签字。
+    "migration": ["query", "resolve"],
 }
 
 # foray_* 业务表一律不带 tenant_id，必须整体进 ignore-tables

@@ -136,10 +136,20 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
                 "leave:请假录入", "team:按组查看"});
         // 值日表是全队公共配置：读全队可读，写只给站长与维护员（见 isActionAllowed）
         FORAY_MENU_ACTIONS.put("值日表", new String[]{"query:查询", "write:维护"});
+        // 迁移运维台：数据质量清单 + 迁移报告。只授给站长与维护员（见 isActionAllowed），
+        // 因为它会暴露旧数据的人员待确认清单与金额差异，属于运维视角，
+        // 不能和「队员也能看的业务数据」混在同一个权限里。
+        FORAY_MENU_ACTIONS.put("迁移运维", new String[]{"query:查询", "resolve:签认"});
     }
+
+    /** 「迁移运维」功能名：权限面只给站长与维护员。 */
+    private static final String MIGRATION_FEATURE = "迁移运维";
 
     /** 功能名 → （yudao 菜单 path 用的英文段）。 */
     private static final Map<String, String> FORAY_MENU_KEYS = new LinkedHashMap<>();
+
+    /** 上面那张表的反查表，授权时按 path 段找回功能名。 */
+    private static final Map<String, String> FEATURE_NAME_BY_KEY = new LinkedHashMap<>();
 
     static {
         FORAY_MENU_KEYS.put("项目管理", "project");
@@ -149,6 +159,8 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         FORAY_MENU_KEYS.put("物资采购", "procurement");
         FORAY_MENU_KEYS.put("考勤管理", "attendance");
         FORAY_MENU_KEYS.put("值日表", "duty");
+        FORAY_MENU_KEYS.put("迁移运维", "migration");
+        FORAY_MENU_KEYS.forEach((name, key) -> FEATURE_NAME_BY_KEY.put(key, name));
     }
 
     @Override
@@ -320,8 +332,11 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
                     continue;
                 }
                 menuIds.add(feature.getValue());
+                // 动作的准入要按「功能」判（迁移运维只给维护员），而 featureMenus 的 key
+                // 是英文 path 段，取不到中文功能名，所以按 path 段反查一次
+                String grantedName = FEATURE_NAME_BY_KEY.get(featureKey);
                 for (Map.Entry<String, Long> action : actionMenus.get(featureKey).entrySet()) {
-                    if (isActionAllowed(roleEnum, action.getKey())) {
+                    if (isActionAllowed(roleEnum, grantedName, action.getKey())) {
                         menuIds.add(action.getValue());
                     }
                 }
@@ -386,12 +401,17 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         return menuIds;
     }
 
-    private static boolean isActionAllowed(ForayRoleEnum roleEnum, String action) {
+    private static boolean isActionAllowed(ForayRoleEnum roleEnum, String featureName, String action) {
         if (roleEnum == ForayRoleEnum.ADMIN) {
             return true;
         }
         // 值日表的写只给维护员与站长：它是全队公共配置，组长改它等于改别人的排班
         if ("write".equals(action) && roleEnum != ForayRoleEnum.MAINTAINER) {
+            return false;
+        }
+        // 迁移运维台只给站长与维护员：组长同样是「业务执行者」，
+        // 让他看全队的金额差异与人员待确认清单既没有职责依据，也会让清单变成公共阅读物
+        if (MIGRATION_FEATURE.equals(featureName) && roleEnum != ForayRoleEnum.MAINTAINER) {
             return false;
         }
         if (roleEnum == ForayRoleEnum.GUEST) {

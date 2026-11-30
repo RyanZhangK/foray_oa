@@ -161,6 +161,10 @@ yudao:
       - foray_attendance_leave
       - foray_attendance_duty
       - foray_attendance_duty_person
+      # 阶段 4 迁移（sql/foray-migration-schema.sql）：同样是 foray_* 口径，不带 tenant_id
+      - foray_legacy_id_map
+      - foray_migration_issue
+      - foray_migration_batch
   # 本地开发放行 mock 登录：官方 local 档同款，方便不接飞书时调接口。
   # 注意 SecurityProperties.mockSecret 带 @NotEmpty（即使 mock 关闭也会校验），
   # 所以这里必须有非空值；生产环境请注入真实密钥，不要沿用这个默认占位。
@@ -282,6 +286,19 @@ foray:
     http-timeout-millis: ${FORAY_FEISHU_HTTP_TIMEOUT_MILLIS:5000}
     # 允许登录的邮箱后缀，留空表示不限制；多个用逗号分隔
     allowed-email-suffixes: ${FORAY_FEISHU_ALLOWED_EMAIL_SUFFIXES:}
+
+  # 阶段 4 一次性迁移（plan.md 阶段 4 / docs/stage0-id-mapping.md §2）。
+  # 全部默认关闭：正常启动不会碰任何旧数据，只有显式 --foray.migration.run=true 才会执行。
+  migration:
+    run: ${FORAY_MIGRATION_RUN:false}
+    # 旧导出 JSON 目录；为空时只能用样本（sample-enabled）跑空跑
+    source-path: ${FORAY_MIGRATION_SOURCE_PATH:}
+    sample-enabled: ${FORAY_MIGRATION_SAMPLE_ENABLED:false}
+    dry-run: ${FORAY_MIGRATION_DRY_RUN:false}
+    # 批次号：同一批次重跑幂等；留空则按启动时间自动生成
+    batch-no: ${FORAY_MIGRATION_BATCH_NO:}
+    batch-size: ${FORAY_MIGRATION_BATCH_SIZE:0}
+    verify-after-run: ${FORAY_MIGRATION_VERIFY_AFTER_RUN:true}
 
 --- #################### 微信 / 社交客户端 ####################
 # 为什么必须留着这一段：yudao-module-system-server 的 SocialClientServiceImpl 用 @Resource
