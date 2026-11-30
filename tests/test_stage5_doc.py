@@ -84,3 +84,15 @@ def test_doc_points_back_to_stage0_tables_for_field_mapping() -> None:
     text = doc()
     assert "docs/stage0-field-mapping.md" in text
     assert "docs/stage0-id-mapping.md" in text
+
+def test_plan_doc_references_resolve() -> None:
+    """plan.md 里 `docs/xxx.md` 形式的引用必须真的存在。
+
+    规划期引一份「旧系统审计」报告很正常，但报告没进仓库、链接又留着，
+    读者点开就是 404 —— 规划文档的每个可点路径都该能落地。
+    """
+    plan = (ROOT / "plan.md").read_text(encoding="utf-8")
+    refs = sorted(set(re.findall(r"`(docs/[\w./-]+\.md)`", plan)))
+    assert refs, "plan.md 里一个 docs/ 引用都没有，这个检查就没意义了"
+    missing = [r for r in refs if not (ROOT / r).exists()]
+    assert missing == [], f"plan.md 引用了不存在的文档: {missing}"
