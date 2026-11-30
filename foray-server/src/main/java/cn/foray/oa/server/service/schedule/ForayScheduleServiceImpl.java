@@ -110,6 +110,8 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
     public void deleteSchedule(Long id, Long userId) {
         validateScheduleExists(id);
         dataScopeHelper.requireWritable(userId);
+        // 与 update 一致：组员只能删本组相关的日程，不能越权删除别组的日程
+        requireScheduleWritable(id, userId);
         scheduleMapper.deleteById(id);
         scheduleGroupMapper.deleteByScheduleId(id);
         scheduleParticipantMapper.deleteByScheduleId(id);

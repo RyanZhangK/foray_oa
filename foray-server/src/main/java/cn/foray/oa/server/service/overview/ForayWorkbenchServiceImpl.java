@@ -163,11 +163,11 @@ public class ForayWorkbenchServiceImpl implements ForayWorkbenchService {
     }
 
     /**
-     * 截止边界口径：精确时刻直接用 due_time；只有日期时取**当天 00:00**。
+     * 截止边界口径：精确时刻直接用 due_time；只有日期时取**次日 00:00 排他**。
      *
-     * <p>为什么纯日期不是「当天 23:59」：72 小时临期判定需要一个确定边界，
-     * 取 00:00 意味着「今天到期的事项今天就是临期」，取 23:59 会让当天到期的事项
-     * 在最后一个小时之内才变临期，与用户的直觉（今天是最后一天）不符。
+     * <p>纯日期「这一天结束前都算没到期」——与 {@link ForayDueRule#dueBoundary} 及同文件
+     * {@link #overdueClause}/{@link #dueSoonClause}（due_date &lt; today）保持一致：截止日
+     * 当天不算逾期，过了当天零点（次日 00:00）才逾期。
      */
     private static Due resolveDue(Object dueTime, Object dueDate) {
         if (dueTime instanceof LocalDateTime dateTime) {
@@ -177,10 +177,10 @@ public class ForayWorkbenchServiceImpl implements ForayWorkbenchService {
             return new Due(timestamp.toLocalDateTime().atZone(ZONE).toInstant().toEpochMilli(), false);
         }
         if (dueDate instanceof LocalDate date) {
-            return new Due(date.atStartOfDay(ZONE).toInstant().toEpochMilli(), true);
+            return new Due(date.plusDays(1).atStartOfDay(ZONE).toInstant().toEpochMilli(), true);
         }
         if (dueDate instanceof java.sql.Date date) {
-            return new Due(date.toLocalDate().atStartOfDay(ZONE).toInstant().toEpochMilli(), true);
+            return new Due(date.toLocalDate().plusDays(1).atStartOfDay(ZONE).toInstant().toEpochMilli(), true);
         }
         return new Due(null, Boolean.FALSE);
     }

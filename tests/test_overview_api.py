@@ -93,15 +93,15 @@ def test_completion_rate_rounds_half_up_with_integer_math():
 
 
 def test_workbench_todo_rules_and_due_boundary():
-    """待办口径：只看我的、未完成、未取消；截止边界取 COALESCE，纯日期取当天 00:00。"""
+    """待办口径：只看我的、未完成、未取消；截止边界取 COALESCE，纯日期取次日 00:00（当天到期不算逾期）。"""
     service = _read(WORKBENCH_SERVICE)
     assert "mineClause(userId)" in service
     assert "foray_task_owner" in service
     assert "(t.accept_result IS NULL OR t.accept_result <> 1) AND t.exec_status <> 4" in service
     assert "COALESCE(t.due_time, CAST(t.due_date AS DATETIME), '2100-01-01 00:00:00')" in service
-    # 纯日期取当天 00:00：取 23:59 会让当天到期的事项最后一小时才进临期
+    # 纯日期取次日 00:00：截止日当天不算逾期，过了当天零点才逾期（与 ForayDueRule.dueBoundary 一致）
     assert "dateOnly()" in service
-    assert "atStartOfDay(ZONE)" in service
+    assert "plusDays(1).atStartOfDay(ZONE)" in service
 
 
 def test_quality_checks_cover_seven_rules_and_never_fail_whole_endpoint():

@@ -34,7 +34,7 @@ public class ForayProcurementOrgResolver {
      * 的注释里记着同一件事——等级比较会把不相邻的集合也包含进来。审批的授予面必须逐项写清。
      */
     private static final Set<ForayRoleEnum> APPROVER_ROLES =
-            Set.of(ForayRoleEnum.ADMIN, ForayRoleEnum.LEADER, ForayRoleEnum.MAINTAINER);
+            Set.of(ForayRoleEnum.ADMIN, ForayRoleEnum.LEADER);
 
     @Resource
     private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;

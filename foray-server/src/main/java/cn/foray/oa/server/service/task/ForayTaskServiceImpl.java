@@ -459,8 +459,12 @@ public class ForayTaskServiceImpl implements ForayTaskService {
                 dirty = true;
             }
         }
-        if (ForayTimePrecisionEnum.of(reqVO.getDuePrecision()) == ForayTimePrecisionEnum.EXACT_TIME
-                && reqVO.getDueTime() == null) {
+        ForayTimePrecisionEnum precision = ForayTimePrecisionEnum.of(reqVO.getDuePrecision());
+        if ((precision == ForayTimePrecisionEnum.EXACT_TIME && reqVO.getDueTime() == null)
+                || precision == ForayTimePrecisionEnum.DATE_ONLY) {
+            // 精确时刻清空走这里；更重要的是「精确 → 纯日期」切换：DATE_ONLY 分支虽在
+            // applyBasicFields 里调了 setDueTime(null)，但 updateById 跳过 null，旧 due_time 会残留，
+            // 必须用 update wrapper 显式清空，才能守住「纯日期只落 due_date」的不变式。
             wrapper.set(ForayTaskDO::getDueTime, null);
             dirty = true;
         }
