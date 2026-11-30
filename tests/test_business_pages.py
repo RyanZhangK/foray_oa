@@ -92,3 +92,56 @@ def test_pending_notes_are_not_repeated_for_routed_pages() -> None:
     pending = set(re.findall(r'"([^"]+)":', pending_block))
     overlap = sorted(routed & pending)
     assert not overlap, f"这些路径同时登记为已接入和占位：{overlap}"
+
+
+def test_attendance_page_fields_match_backend_vo() -> None:
+    """考勤页读的字段必须在后端 VO 里存在（名字改了就白屏，编译期不报）。"""
+    api = read(API)
+    week_iface = api.split("export interface AttendanceWeek {")[1].split("}")[0]
+    day_iface = api.split("export interface AttendanceDay {")[1].split("}")[0]
+    week_vo = field_names(
+        read(list(SERVER.glob("controller/admin/attendance/vo/ForayAttendanceWeekRespVO.java"))[0])
+    )
+    day_vo = field_names(
+        read(list(SERVER.glob("controller/admin/attendance/vo/ForayAttendanceDayRespVO.java"))[0])
+        if list(SERVER.glob("controller/admin/attendance/vo/ForayAttendanceDayRespVO.java"))
+        else next(SERVER.glob("**/*DayRespVO.java"))
+    )
+    missing_week = sorted(set(re.findall(r"^\s+(\w+)[?]?:", week_iface, re.MULTILINE)) - week_vo)
+    missing_day = sorted(set(re.findall(r"^\s+(\w+)[?]?:", day_iface, re.MULTILINE)) - set(day_vo) - {"day"})
+    assert not missing_week, f"AttendanceWeek 里这些字段后端没有：{missing_week}"
+    assert not missing_day, f"AttendanceDay 里这些字段后端没有：{missing_day}"
+
+
+def test_attendance_page_never_lets_client_set_punch_time() -> None:
+    """打卡时刻必须由服务端取当前时间：页面一旦传时间，考勤就失去意义。"""
+    text = read(PAGES / "AttendancePage.vue")
+    assert 'forayPost<PunchRow>(`/attendance/${kind}`, {})' in text, (
+        "签到/签退请求体必须是空对象；传时间等于允许改打卡时刻"
+    )
+    for forbidden in ("checkInAt:", "checkOutAt:", "punchAt"):
+        assert forbidden not in text, f"考勤页出现了 {forbidden}，说明在尝试指定打卡时刻"
+
+
+def test_attendance_page_does_not_recompute_threshold() -> None:
+    """恰好 30h 不算达标这种边界只能后端判：页面不得自己比较时长与阈值。"""
+    text = read(PAGES / "AttendancePage.vue")
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    text = re.sub(r"<style.*?</style>", "", text, flags=re.DOTALL)
+    assert "week.ok" in text or "member.ok" in text, "达标判定必须读后端 ok 字段"
+    assert not re.search(r"(hours|Number\(week\.hours\))\s*[<>]=?\s*(threshold|30)", text), (
+        "页面在自行比较时长与阈值，达标边界应在后端算"
+    )
+
+
+def test_attendance_page_has_no_manual_hours_edit() -> None:
+    """阶段 3 拍板「严格」：缺一端计 0 且不允许手工补时长。"""
+    text = read(PAGES / "AttendancePage.vue")
+    # 只看会执行的代码：注释里「不允许手工补时长」正是这条规则的说明，不该被判违规
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    text = re.sub(r"<style.*?</style>", "", text, flags=re.DOTALL)
+    # 只查「能改时长」的入口：文案里写明「不支持补时长」是必要的提示，不算违规，
+    # 真正要防的是出现输入框 / 提交时长的请求。
+    for forbidden in ("v-model=\"hours\"", "/attendance/hours", "手动调整时长", "manual-hours"):
+        assert forbidden not in text, f"考勤页出现「{forbidden}」，违背严格口径"

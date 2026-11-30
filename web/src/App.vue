@@ -11,6 +11,7 @@
  */
 import { computed, onMounted, ref } from "vue";
 import { NAV, navNo, type NavItem } from "./portal/nav";
+import AttendancePage from "./portal/pages/AttendancePage.vue";
 import LoginPage from "./portal/pages/LoginPage.vue";
 import MemberPage from "./portal/pages/MemberPage.vue";
 import MigrationReportPage from "./portal/pages/MigrationReportPage.vue";
@@ -59,6 +60,7 @@ const currentNo = computed(() => navNo(current.value));
 
 /** 已落地的页面；没有列在这里的导航项走占位页。 */
 const PAGES: Record<string, unknown> = {
+  "/attendance": AttendancePage,
   "/overview": OverviewPage,
   "/": WorkbenchPage,
   "/tasks": TaskPage,
@@ -73,7 +75,6 @@ const PAGES: Record<string, unknown> = {
  * 「改名要改两地」的债（tests/test_web_scaffold.py 会盯这个）。
  */
 const PENDING: Record<string, string> = {
-  "/attendance": "对应的后端接口在阶段 3 已交付（签到 / 签退 / 本人周视图 / 组长按组查看），前端页面属于该阶段记录里的已知缺口。",
   "/projects": "项目与事项的读写接口自阶段 2 起可用，前端列表页排在本阶段之后；当前数据可从工作台与运维看板看到。",
   "/schedule": "日程接口可用，前端页面与甘特视图待补。",
 };

@@ -315,3 +315,106 @@ export function procurementApprovalText(row: ProcurementRow): string {
   if (row.leaderApproval === false) return "已退回";
   return "待批复";
 }
+
+// --- 考勤：打卡页需要的形状 -----------------------------------------------
+
+/** `[年, 月, 日]`：后端 LocalDate 一律序列化成三元数组，不是字符串。 */
+export type DateArray = [number, number, number] | number[];
+
+export interface PunchRow {
+  id: number;
+  userId: number;
+  /** LocalDateTime 序列化成毫秒时间戳。 */
+  checkInAt: number | null;
+  checkOutAt: number | null;
+  remark: string | null;
+  closed: boolean;
+}
+
+export interface AttendanceDay {
+  day: DateArray;
+  weekday: number;
+  /** BigDecimal → 字符串，保留四位小数。 */
+  hours: string;
+  spans: (string | number)[];
+  closedSessions: number;
+  openSessions: number;
+  firstCheckInAt: number | null;
+  lastCheckOutAt: number | null;
+  onLeave: boolean;
+  /** 后端判定：缺一端签到签退就是 true，当天计 0 小时且不允许补录。 */
+  abnormal: boolean;
+  dutyUserIds: number[];
+}
+
+export interface AttendanceWeek {
+  userId: number;
+  weekStart: DateArray;
+  weekEnd: DateArray;
+  hours: string;
+  weekBase: string;
+  weekHours: string;
+  threshold: string | number;
+  /** 达标判定只在后端算（严格大于阈值，恰好 30h 不算）。 */
+  ok: boolean;
+  onLeave: boolean;
+  leaveDays: number;
+  anomalyCount: number;
+  lastWeekHours: string;
+  lastWeekOk: boolean;
+  settledHours: string | null;
+  days: AttendanceDay[];
+}
+
+export interface TeamWeek {
+  deptId: number;
+  weekStart: DateArray;
+  weekEnd: DateArray;
+  threshold: string | number;
+  members: AttendanceWeek[];
+}
+
+/** DateArray → `YYYY-MM-DD`。 */
+export function dateArrayText(value: DateArray | null | undefined): string {
+  if (!value || value.length !== 3) return "—";
+  const [year, month, day] = value;
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/** 加减若干天，返回 `YYYY-MM-DD`；日期导航按钮共用，避免三处各写一遍。 */
+export function shiftDate(text: string, days: number): string {
+  const base = new Date(`${text}T00:00:00`);
+  base.setDate(base.getDate() + days);
+  const year = base.getFullYear();
+  const month = String(base.getMonth() + 1).padStart(2, "0");
+  const day = String(base.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** 今天（本地时区）的 `YYYY-MM-DD`，用于「回到本周」。 */
+export function todayText(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** 星期一到星期日的中文简称，下标 1~7。 */
+export const WEEKDAY_TEXT: Record<number, string> = {
+  1: "周一",
+  2: "周二",
+  3: "周三",
+  4: "周四",
+  5: "周五",
+  6: "周六",
+  7: "周日",
+};
+
+/** 写操作：与只读查询分开，失败时把后端 msg 原样抛出。 */
+export async function forayPost<T>(path: string, body?: unknown): Promise<T> {
+  return forayFetch<T>(path, {
+    method: "POST",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
