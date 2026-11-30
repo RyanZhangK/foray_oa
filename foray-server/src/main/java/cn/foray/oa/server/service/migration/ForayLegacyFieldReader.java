@@ -1,5 +1,6 @@
 package cn.foray.oa.server.service.migration;
 
+import cn.foray.oa.module.core.business.ForayDueRule;
 import cn.foray.oa.server.service.migration.legacy.LegacyCell;
 import cn.foray.oa.server.service.migration.legacy.LegacyRecord;
 import cn.foray.oa.server.service.migration.legacy.LegacyTable;
@@ -32,7 +33,7 @@ public class ForayLegacyFieldReader {
      * 旧 Base 导出的毫秒时间戳按北京时区理解：比赛、例会、值日都发生在本地日历上，
      * 用 UTC 解析会让「周一的值日」偶尔落到周日。
      */
-    public static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    public static final ZoneId ZONE = ForayDueRule.ZONE;
 
     // ==================== 基础读取 ====================
 

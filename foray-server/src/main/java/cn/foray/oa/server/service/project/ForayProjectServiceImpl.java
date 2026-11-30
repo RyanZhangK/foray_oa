@@ -220,32 +220,13 @@ public class ForayProjectServiceImpl implements ForayProjectService {
      */
     private void fillProgress(ForayProjectRespVO vo) {
         Map<String, Object> stats = taskMapper.selectAcceptStats(vo.getId());
-        int total = toInt(stats, "total");
-        int done = toInt(stats, "done");
-        if (total <= 0) {
-            vo.setDone(0);
-            vo.setTotal(0);
-            vo.setPercent(null);
-            vo.setProgressDisplay(ForayProjectProgressCalculator.Progress.EMPTY.display());
-            return;
-        }
-        int percent = (done * 200 + total) / (2 * total);
-        vo.setDone(done);
-        vo.setTotal(total);
-        vo.setPercent(percent);
-        vo.setProgressDisplay(percent + "%");
-    }
-
-    private static int toInt(Map<String, Object> row, String key) {
-        if (row == null) {
-            return 0;
-        }
-        Object value = row.get(key);
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        // MyBatis 在某些驱动下会把 COUNT 返回成 null（无行时），统一按 0 处理
-        return value == null ? 0 : Integer.parseInt(value.toString());
+        ForayProjectProgressCalculator.Progress progress = ForayProjectProgressCalculator.fromCounts(
+                ForayProjectProgressCalculator.intOf(stats, "done"),
+                ForayProjectProgressCalculator.intOf(stats, "total"));
+        vo.setDone(progress.done());
+        vo.setTotal(progress.total());
+        vo.setPercent(progress.percent());
+        vo.setProgressDisplay(progress.display());
     }
 
     private Map<Long, String> loadDeptNames(Collection<Long> deptIds) {

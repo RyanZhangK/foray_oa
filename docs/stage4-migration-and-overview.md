@@ -154,7 +154,7 @@ $JAVA_HOME/bin/java -Xmx768m -jar foray-server/target/foray-server-0.1.0-SNAPSHO
 
 `foray_procurement.code` 是 `NOT NULL` 且无默认值，而 MyBatis-Plus 对 `null` 字段**不写列**。
 第一次空跑三条采购全失败：`Field 'code' doesn't have a default value`。
-修法是处理器显式调 `ForayMigrationCodeService.nextCode(season, category1)` 取号。
+修法是处理器显式调 `ForayProcurementCodeGenerator.nextCode(season, category1)` 取号（与线上建单共用同一套行锁取号）。
 顺带确认了一条业务事实：**旧门户的采购编号不沿用**，新系统按 `<赛季>-<分类缩写>-<4位流水>` 重新生成。
 
 ### 5.2 空跑不量行数

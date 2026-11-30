@@ -22,6 +22,7 @@ ORG_RESOLVER = SERVER / "service/procurement/ForayProcurementOrgResolver.java"
 SAVE_VO = SERVER / "controller/admin/procurement/vo/ForayProcurementSaveReqVO.java"
 RESP_VO = SERVER / "controller/admin/procurement/vo/ForayProcurementRespVO.java"
 CODE_SEQ_MAPPER = SERVER / "dal/mysql/procurement/ForayProcCodeSeqMapper.java"
+CODE_GENERATOR = SERVER / "service/procurement/ForayProcurementCodeGenerator.java"
 PROC_MAPPER = SERVER / "dal/mysql/procurement/ForayProcurementMapper.java"
 PROC_DO = SERVER / "dal/dataobject/procurement/ForayProcurementDO.java"
 GROUP_MAPPING = SERVER / "service/group/ForayGroupMappingServiceImpl.java"
@@ -98,7 +99,9 @@ def test_code_is_generated_server_side_only() -> None:
     save_vo = _read(SAVE_VO)
     assert "private String code;" not in save_vo, "编号不接受前端传入"
     impl = _read(SERVICE_IMPL)
-    assert "codeSeqMapper.selectForUpdate" in impl, "取号必须走行锁"
+    assert "codeGenerator.nextCode" in impl, "建单必须委托共享取号器"
+    generator = _read(CODE_GENERATOR)
+    assert "codeSeqMapper.selectForUpdate" in generator, "取号必须走行锁（收敛在共享取号器）"
     assert "FOR UPDATE" in _read(CODE_SEQ_MAPPER)
     # 改单不换号：update 里必须显式把 code 置空后再 updateById
     assert "update.setCode(null)" in impl
@@ -205,8 +208,11 @@ def test_schema_and_module_agree_on_leader_approval_default() -> None:
 
 def test_procurement_module_rules_are_the_single_source() -> None:
     impl = _read(SERVICE_IMPL)
-    for rule in ("ForayProcurementCode.", "ForayProcurementAmount.", "ForayProcurementCategoryEnum."):
+    for rule in ("ForayProcurementAmount.", "ForayProcurementCategoryEnum."):
         assert rule in impl, f"服务里必须复用模块内的纯规则 {rule}"
+    # 编号格式/取号规则已收敛到共享取号器，服务只通过它取号
+    generator = _read(CODE_GENERATOR)
+    assert "ForayProcurementCode." in generator, "取号器必须复用模块内的编号格式规则"
     # 错误码必须集中登记
     errors = _read(SERVER / "enums/ForayErrorCodeConstants.java")
     for code in ("PROCUREMENT_NOT_EXISTS", "PROCUREMENT_CODE_DUPLICATE", "PROCUREMENT_CATEGORY_INVALID",

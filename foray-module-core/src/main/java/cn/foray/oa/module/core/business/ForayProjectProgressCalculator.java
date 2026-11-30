@@ -2,6 +2,7 @@ package cn.foray.oa.module.core.business;
 
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -59,6 +60,36 @@ public final class ForayProjectProgressCalculator {
         }
         int percent = (done * 200 + total) / (2 * total);
         return new Progress(done, total, percent);
+    }
+
+    /**
+     * 由聚合结果直接构造 {@link Progress}：这是给「已拿到 done/total 两个数的调用方」的共享入口。
+     *
+     * <p>foray-server 的「项目进度」与「项目列表填充」两处都从
+     * {@code selectAcceptStats} 拿到 done/total 后算同名百分比，之前各自复制了一遍
+     * {@code (done*200+total)/(2*total)} 与零分母兜底；收敛到这里，避免口径漂移。
+     * 零分母仍返回 {@link Progress#EMPTY}（展示层写「暂无事项」)。
+     */
+    public static Progress fromCounts(int done, int total) {
+        if (total <= 0) {
+            return Progress.EMPTY;
+        }
+        return new Progress(done, total, (done * 200 + total) / (2 * total));
+    }
+
+    /**
+     * 从 MyBatis 聚合出的 {@link Map} 里安全取整数：无行 / 驱动把 COUNT 返回 null
+     * 都按 0 处理（与旧的两个私有 {@code toInt} 完全一致，收敛成一份）。
+     */
+    public static int intOf(Map<String, Object> row, String key) {
+        if (row == null) {
+            return 0;
+        }
+        Object value = row.get(key);
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        return value == null ? 0 : Integer.parseInt(value.toString());
     }
 
     /**

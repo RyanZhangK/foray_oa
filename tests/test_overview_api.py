@@ -79,7 +79,8 @@ def test_overview_blocks_and_completion_rule():
 
     overview = _read(OVERVIEW_SERVICE)
     assert "accept_result = 1" in overview, "完成口径必须只看 accept_result = 1"
-    assert "DUE_SOON_HOURS = 72" in overview
+    # 临期阈值唯一真源在 core 的 ForayDueRule，总览只引用、不私藏同名的 magic 常量
+    assert "ForayDueRule.DUE_SOON_HOURS" in overview
     # 达标判定必须是「严格大于」，恰好 30 小时不算达标
     assert "THRESHOLD_HOURS) > 0" in overview
 

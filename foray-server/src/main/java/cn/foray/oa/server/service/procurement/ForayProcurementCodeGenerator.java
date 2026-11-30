@@ -1,4 +1,4 @@
-package cn.foray.oa.server.service.migration;
+package cn.foray.oa.server.service.procurement;
 
 import cn.foray.oa.module.procurement.ForayProcurementCategoryEnum;
 import cn.foray.oa.module.procurement.ForayProcurementCode;
@@ -12,27 +12,27 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 
 /**
- * 迁移用的采购编号取号。
+ * 采购编号取号：编号唯一性的唯一落点。
  *
- * <p>为什么不直接复用 {@code ForayProcurementServiceImpl}：那是个按 VO 做增删改的业务服务，
- * 迁移需要的只是「沿用同一套编号规则与同一张流水表」。规则本身在
- * {@link ForayProcurementCode} 里，取号的并发安全靠 {@code foray_proc_code_seq} 的行锁，
- * 两边共用同一张表，编号才可能唯一——迁移出的单子和线上新开的单子不会撞号。
+ * <p>线上建单和迁移导入都要从这里取号——同一个事务、同一张流水表
+ * {@code foray_proc_code_seq}、同一把行锁，编号才可能全局唯一（迁移出的单子和线上新开的单子不会撞号）。
+ * 把取号逻辑再抄一份到迁移侧会引入「两边各自维护自增」的撞号风险，所以收敛到这里。
  *
- * <p>必须有 {@code REQUIRES_NEW}：迁移器把「落业务行 + 登记映射」包在一个事务里，
- * 行锁要在这个事务内一直持有到提交，否则两个并发迁移会取到同一个号。
- * 这里用 {@code MANDATORY} 的兄弟语义（必须有外层事务）反而更安全，
- * 但为了让迁移命令在没有外层事务时也能复用，选择 {@code REQUIRED}：
- * 有外层事务就加入，没有就自己开一个。
+ * <p>并发安全：行不存在时先插一条 {@code next_val = 1}，再重新加锁读；插入与读取都在同一事务里，
+ * 并发首个请求谁先拿到锁谁建行，另一个会成为 {@code INSERT} 的唯一键冲突并重新读到已提交的行
+ * （InnoDB 默认 REPEATABLE READ 下第二次 {@code SELECT FOR UPDATE} 会看到最新提交，因此自增安全）。
  */
 @Service
-public class ForayMigrationCodeService {
+public class ForayProcurementCodeGenerator {
 
     @Resource
     private ForayProcCodeSeqMapper codeSeqMapper;
 
     /**
      * 取下一个采购编号（{@code <赛季>-<分类缩写>-<4 位流水>}）。
+     *
+     * <p>事务传播用 {@code REQUIRED}：调用方（建单 / 迁移的单条旧记录）已经把业务行包在自己的事务里，
+     * 取号要加入那个事务才能保证「行锁持有到提交」；没有外层事务时也能独立取号。
      *
      * @param season    赛季（允许带「赛季」后缀）
      * @param category1 一级分类中文名

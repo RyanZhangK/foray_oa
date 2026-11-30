@@ -1,5 +1,7 @@
 package cn.foray.oa.server.service.migration.legacy;
 
+import cn.foray.oa.module.core.business.ForayDueRule;
+
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -30,7 +32,7 @@ public final class LegacySampleBuilder {
     /**
      * 样本生成器统一使用的时区：旧门户的导出脚本在东八区跑，时间戳是 epoch 毫秒。
      */
-    public static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    public static final ZoneId ZONE = ForayDueRule.ZONE;
 
     private LegacySampleBuilder() {
     }

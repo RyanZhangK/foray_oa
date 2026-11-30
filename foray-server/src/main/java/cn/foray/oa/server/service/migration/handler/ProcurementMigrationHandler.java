@@ -1,13 +1,14 @@
 package cn.foray.oa.server.service.migration.handler;
 
+import cn.foray.oa.module.procurement.ForayProcurementAmount;
 import cn.foray.oa.module.procurement.ForayProcurementCategoryEnum;
 import cn.foray.oa.server.dal.dataobject.procurement.ForayProcurementDO;
 import cn.foray.oa.server.dal.dataobject.procurement.ForayProcurementGroupDO;
 import cn.foray.oa.server.dal.mysql.procurement.ForayProcurementGroupMapper;
 import cn.foray.oa.server.dal.mysql.procurement.ForayProcurementMapper;
 import cn.foray.oa.server.service.migration.ForayLegacyFieldReader;
-import cn.foray.oa.server.service.migration.ForayMigrationCodeService;
 import cn.foray.oa.server.service.migration.ForayMigrationIssueKind;
+import cn.foray.oa.server.service.procurement.ForayProcurementCodeGenerator;
 import cn.foray.oa.server.service.migration.LegacyLookup;
 import cn.foray.oa.server.service.migration.MigrationContext;
 import cn.foray.oa.server.service.migration.MigrationTableHandler;
@@ -19,7 +20,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.List;
 
 /**
@@ -40,11 +40,6 @@ import java.util.List;
 @Component
 public class ProcurementMigrationHandler implements MigrationTableHandler {
 
-    /**
-     * 金额精度：与 {@code foray_procurement.total_price} 的 DECIMAL(12,2) 对齐。
-     */
-    private static final int AMOUNT_SCALE = 2;
-
     @Resource
     private ForayProcurementMapper procurementMapper;
 
@@ -61,7 +56,7 @@ public class ProcurementMigrationHandler implements MigrationTableHandler {
     private ForayGroupResolver groupResolver;
 
     @Resource
-    private ForayMigrationCodeService codeService;
+    private ForayProcurementCodeGenerator codeGenerator;
 
     @Override
     public LegacyTable table() {
@@ -103,7 +98,15 @@ public class ProcurementMigrationHandler implements MigrationTableHandler {
                     ForayMigrationIssueKind.DATA_ISSUE.getCode(), "数量为空，已按 1 迁移");
         }
         BigDecimal unitPrice = reader.decimal(record, "unit_price");
-        BigDecimal totalPrice = computeTotal(unitPrice, quantity);
+        BigDecimal totalPrice;
+        try {
+            totalPrice = computeTotal(unitPrice, quantity);
+        } catch (IllegalArgumentException ex) {
+            ctx.addIssue(table().getLegacyTable(), legacyId, table().getTargetTable(), null,
+                    ForayMigrationIssueKind.AMOUNT_MISMATCH.getCode(),
+                    "金额不合法（" + ex.getMessage() + "），总价按空落库，请人工核对单价与数量");
+            totalPrice = null;
+        }
 
         BigDecimal legacyTotal = reader.decimal(record, "total_price");
         if (legacyTotal != null && totalPrice != null && legacyTotal.compareTo(totalPrice) != 0) {
@@ -124,7 +127,7 @@ public class ProcurementMigrationHandler implements MigrationTableHandler {
         row.setPurchaseLink(reader.text(record, "purchase_link"));
         row.setPurchaseDate(reader.date(record, "purchase_date"));
         // 编号必须现取：code 是 NOT NULL 且由取号服务生成，沿用旧号会与 foray_proc_code_seq 打架
-        row.setCode(codeService.nextCode(season, category1));
+        row.setCode(codeGenerator.nextCode(season, category1));
         row.setLeaderApproval(reader.bool(record, "leader_approval"));
         row.setPurchased(reader.bool(record, "purchased"));
         row.setInvoiceDone(reader.bool(record, "invoice_done"));
@@ -162,12 +165,14 @@ public class ProcurementMigrationHandler implements MigrationTableHandler {
 
     /**
      * 总价 = 单价 × 数量，保留两位小数；单价为空时总价留空（还没询价）。
+     *
+     * <p>复用 {@link ForayProcurementAmount#total(BigDecimal, BigDecimal)} 的完整口径：把
+     * 负值 / 溢出也一起挡掉，与采购服务端（{@code ForayProcurementServiceImpl}）保持一致，
+     * 不再是「迁移一套非法校验、线上另一套」的两套口径。脏数据抛出的
+     * {@link IllegalArgumentException} 由 {@link #migrate} 捕获并记 amount_mismatch，不整单中断。
      */
     public static BigDecimal computeTotal(BigDecimal unitPrice, BigDecimal quantity) {
-        if (unitPrice == null || quantity == null) {
-            return null;
-        }
-        return unitPrice.multiply(quantity).setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
+        return ForayProcurementAmount.total(unitPrice, quantity);
     }
 
 }

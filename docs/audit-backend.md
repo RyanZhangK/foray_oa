@@ -66,10 +66,11 @@
 - 问题：同一个「纯日期次日 00:00 排他、精确时刻直接比」的规则，纯函数层、总览 SQL、工作台 Java 各写一遍，且工作台已经写错（见 A1）。三版一旦有一处改了（比如改成 48h），其余两处不会跟着变。
 - 简化建议：让总览/工作台的对事项判定要么统一走 `ForayDueRule`，要么统一走一段 SQL 视图；至少工作台应复用模块已有的边界函数而非自己重算。
 
-### B4. 采购流水号「FOR UPDATE 行锁取号」逻辑重复两份
+### B4. 采购流水号「FOR UPDATE 行锁取号」逻辑重复两份 — ✅ 已修
 - 位置：`foray-server/.../service/procurement/ForayProcurementServiceImpl.java` 的 `nextCode()`，与 `foray-server/.../service/migration/ForayMigrationCodeService.java:61`。
 - 问题：`selectForUpdate` → 空则 insert 初值再 `selectForUpdate` → `increaseNextVal` 这一套行锁取号在采购 Service 与迁移取号 Service 各写一遍（后者 `@Transactional(REQUIRED)`，且其 javadoc 上面还把事务传播从 REQUIRES_NEW 改成 MANDATORY 又落到 REQUIRED，叙事前后矛盾，见 D）。
 - 简化建议：抽一个 `ForayProcCodeGenerator`（或让迁移 Service 复用既有取号方法），保留单一实现。若担心耦合，至少把两者的事务传播语义统一并写清。
+- **收敛结果**：新建 `foray-server/.../service/procurement/ForayProcurementCodeGenerator.java` 作为唯一取号落点（`@Transactional(REQUIRED)`），采购 Service 与迁移处理器都注入它；`ForayMigrationCodeService.java` 已删除。
 
 ### B5. 值日「工作日/星期别名表」重复维护两份
 - 位置：`foray-module-attendance/.../ForayAttendanceDutyModeEnum.parseWeekday`（认 周一/一/mon/monday/1 … 周日/天/7），与 `foray-server/.../service/migration/handler/DutyMigrationHandler.java` 的 `WEEKDAY_ALIASES`（再写一遍同样的别名映射）。
@@ -117,8 +118,9 @@
 ### D4. 「dropped」与「failed」语义混淆
 - `foray-server/.../service/migration/ForayMigrationRunner.java` + `ForayLegacyMigrator.java:175`：`row.setDroppedCount(stats.failedCount())`。`drop` 与 `fail` 在迁移上下文里含义不同（丢弃 vs 异常），`DroppedCount` 列被写入 `failedCount()`，命名/语义错位，报告阅读者易误解（row_count 恒等式 `success+dropped==source` 里这个「dropped」实际是「失败」）。建议统一术语为 `failedCount` 或明确文档。
 
-### D5. 事务传播注释自相矛盾
+### D5. 事务传播注释自相矛盾 — ✅ 已修
 - `.../service/migration/ForayMigrationCodeService.java`：类/方法 javadoc 先写 REQUIRES_NEW，随后改成 MANDATORY，最终代码落 `REQUIRED`，注释一层压一层。建议清理为「为什么用 REQUIRED（随迁移批次事务一起提交/回滚）」的单句说明。
+- **收敛结果**：该文件随 B4 一并删除，事务传播语义在 `ForayProcurementCodeGenerator.nextCode` 的 javadoc 里统一为一句「REQUIRED：建单 / 迁移的单条旧记录已把业务行包在事务里，取号要加入那个事务才能保证行锁持有到提交」。
 
 ### D6. 迁移命令的退出码文档与现实不符
 - `.../service/migration/ForayMigrationCommand.java:31-32` javadoc 声称「退出码 0=成功 1=失败」，但 `exitWith` 只 `log.warn("[exit-code=1]")` 并不 `System.exit`，实际退出码恒为 0。批号前缀也有一处注释写 `mig-yyyyMMddHHmmss` 而代码生成 `auto-yyyyMMdd-HHmmss`（`resolveBatchNo`）。建议二选一并对齐。

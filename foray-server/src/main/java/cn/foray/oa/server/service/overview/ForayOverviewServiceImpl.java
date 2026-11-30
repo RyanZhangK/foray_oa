@@ -1,6 +1,7 @@
 package cn.foray.oa.server.service.overview;
 
 import cn.foray.oa.module.attendance.business.ForayAttendanceCalculator;
+import cn.foray.oa.module.core.business.ForayDueRule;
 import cn.foray.oa.server.controller.admin.overview.vo.ForayOverviewRespVO;
 import cn.foray.oa.server.dal.dataobject.attendance.ForayAttendanceWeekDO;
 import cn.foray.oa.server.dal.mysql.attendance.ForayAttendanceWeekMapper;
@@ -32,12 +33,7 @@ import java.util.List;
 @Service
 public class ForayOverviewServiceImpl implements ForayOverviewService {
 
-    /**
-     * 临期阈值：72 小时。与 {@code DUE_SOON_HOURS} 口径一致。
-     */
-    public static final int DUE_SOON_HOURS = 72;
-
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final ZoneId ZONE = ForayDueRule.ZONE;
 
     @Resource
     private JdbcTemplate jdbcTemplate;
@@ -91,32 +87,13 @@ public class ForayOverviewServiceImpl implements ForayOverviewService {
         block.setCancelled(count("SELECT COUNT(*)" + base + " AND (accept_result = 3 OR exec_status = 4)"));
 
         LocalDateTime now = LocalDateTime.now(ZONE);
-        LocalDateTime soon = now.plusHours(DUE_SOON_HOURS);
+        LocalDateTime soon = now.plusHours(ForayDueRule.DUE_SOON_HOURS);
         // 逾期 / 临期都只看「还没完成」的事项：已完成的旧截止不应算进风险。
         String openClause = " AND (accept_result IS NULL OR accept_result <> 1) AND exec_status <> 4";
-        block.setOverdue(count("SELECT COUNT(*)" + base + openClause + dueBefore(now)));
-        block.setDueSoon(count("SELECT COUNT(*)" + base + openClause + dueBetween(now, soon)));
+        block.setOverdue(count("SELECT COUNT(*)" + base + openClause + ForayDueSqlClause.overdue("", now)));
+        block.setDueSoon(count("SELECT COUNT(*)" + base + openClause + ForayDueSqlClause.dueSoon("", now, soon)));
         block.setCompletionRate(rate(block.getDone(), block.getTotal()));
         return block;
-    }
-
-    /**
-     * 截止边界早于 {@code boundary}。纯日期事项的边界是「当天 00:00」，
-     * 因此 {due_date < 今天} 等价于「期限已过完一整天」；当天到期的纯日期不算逾期。
-     */
-    private static String dueBefore(LocalDateTime boundary) {
-        return " AND ((due_time IS NOT NULL AND due_time < '" + ts(boundary) + "')"
-                + " OR (due_time IS NULL AND due_date IS NOT NULL AND due_date < '" + boundary.toLocalDate() + "'))";
-    }
-
-    private static String dueBetween(LocalDateTime from, LocalDateTime to) {
-        return " AND ((due_time IS NOT NULL AND due_time >= '" + ts(from) + "' AND due_time < '" + ts(to) + "')"
-                + " OR (due_time IS NULL AND due_date IS NOT NULL AND due_date >= '" + from.toLocalDate()
-                + "' AND due_date < '" + to.toLocalDate() + "'))";
-    }
-
-    private static String ts(LocalDateTime value) {
-        return value.withNano(0).toString().replace('T', ' ');
     }
 
     // ==================== 采购 ====================

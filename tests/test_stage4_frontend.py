@@ -93,7 +93,7 @@ def test_pages_do_not_recompute_business_rules() -> None:
         assert not re.search(r"\b30\s*[*+\-/%]", body), f"{name} 自己算 30 小时达标线"
         assert "* 200" not in body and "*2" not in body, f"{name} 自己算完成率"
     # 后端才是唯一口径来源
-    assert "DUE_SOON_HOURS = 72" in read(SERVER / "service" / "overview" / "ForayOverviewServiceImpl.java")
+    assert "ForayDueRule.DUE_SOON_HOURS" in read(SERVER / "service" / "overview" / "ForayOverviewServiceImpl.java")
     assert "THRESHOLD_HOURS" in read(SERVER / "service" / "overview" / "ForayOverviewServiceImpl.java")
 
 

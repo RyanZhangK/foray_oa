@@ -1,5 +1,6 @@
 package cn.foray.oa.server.service.legacy;
 
+import cn.foray.oa.module.core.business.ForayDueRule;
 import cn.foray.oa.server.controller.admin.legacy.vo.ForayLegacyCutoverRespVO;
 import cn.foray.oa.server.controller.admin.legacy.vo.ForayLegacyReadonlyRespVO;
 import cn.foray.oa.server.dal.dataobject.legacy.ForayLegacyCutoverDO;
@@ -228,7 +229,7 @@ public class ForayLegacyCutoverServiceImpl implements ForayLegacyCutoverService 
         vo.setNote(row.getNote());
         vo.setCreateTime(row.getCreateTime() == null
                 ? null
-                : row.getCreateTime().atZone(java.time.ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli());
+                : row.getCreateTime().atZone(ForayDueRule.ZONE).toInstant().toEpochMilli());
         if (user != null) {
             vo.setUsername(user.getUsername());
             vo.setNickname(user.getNickname());

@@ -93,8 +93,10 @@ def test_duty_supports_date_and_weekday_registration():
     assert "public boolean covers(" in source
     assert "public static List<Long> preferDateRows(" in source, "旧口径：按日期的行优先"
     assert "public static Integer parseWeekday(String text)" in source
-    for legacy in ('case "周一": case "一": case "mon": case "monday": case "1":',
-                   'case "周日": case "周天": case "日": case "天": case "sun": case "sunday": case "7":'):
+    for legacy in ('case "周一": case "一": case "星期一": case "mon": case "monday": case "1":',
+                   'case "周日": case "周天": case "星期日": case "星期天": case "日": case "天":',
+                   'case "七": case "周七": case "sun": case "sunday": case "7":',
+                   'case "周六": case "六": case "星期六":'):
         assert legacy in source, f"旧写法兼容缺失：{legacy}"
 
 

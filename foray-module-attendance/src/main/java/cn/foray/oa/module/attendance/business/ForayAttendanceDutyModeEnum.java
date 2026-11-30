@@ -72,7 +72,11 @@ public enum ForayAttendanceDutyModeEnum {
     }
 
     /**
-     * 旧数据里的星期写法兼容：{@code parse_weekday} 认「周一 / 一 / mon / monday / 1」。
+     * 旧数据里的星期写法兼容（也是迁移侧的<b>唯一</b>真源，见 {@code DutyMigrationHandler}）。
+     *
+     * <p>认「周一 / 一 / 星期一 / mon / monday / 1」…「周日 / 周天 / 星期日 / 星期天 / 日 / 天 / 七 / 周七 / sun / sunday / 7」。
+     * 这是旧门户可能出现的全部写法取并集：一旦这里缺一种，迁移或请假/值日录入就会被判成「无法识别」。
+     * 迁移侧不要再自建一份别名表，改这里一处即可。
      *
      * @return 1~7；无法识别返回 {@code null}
      */
@@ -85,19 +89,20 @@ public enum ForayAttendanceDutyModeEnum {
             return null;
         }
         switch (value) {
-            case "周一": case "一": case "mon": case "monday": case "1":
+            case "周一": case "一": case "星期一": case "mon": case "monday": case "1":
                 return DayOfWeek.MONDAY.getValue();
-            case "周二": case "二": case "tue": case "tuesday": case "2":
+            case "周二": case "二": case "星期二": case "tue": case "tuesday": case "2":
                 return DayOfWeek.TUESDAY.getValue();
-            case "周三": case "三": case "wed": case "wednesday": case "3":
+            case "周三": case "三": case "星期三": case "wed": case "wednesday": case "3":
                 return DayOfWeek.WEDNESDAY.getValue();
-            case "周四": case "四": case "thu": case "thursday": case "4":
+            case "周四": case "四": case "星期四": case "thu": case "thursday": case "4":
                 return DayOfWeek.THURSDAY.getValue();
-            case "周五": case "五": case "fri": case "friday": case "5":
+            case "周五": case "五": case "星期五": case "fri": case "friday": case "5":
                 return DayOfWeek.FRIDAY.getValue();
-            case "周六": case "六": case "sat": case "saturday": case "6":
+            case "周六": case "六": case "星期六": case "sat": case "saturday": case "6":
                 return DayOfWeek.SATURDAY.getValue();
-            case "周日": case "周天": case "日": case "天": case "sun": case "sunday": case "7":
+            case "周日": case "周天": case "星期日": case "星期天": case "日": case "天":
+            case "七": case "周七": case "sun": case "sunday": case "7":
                 return DayOfWeek.SUNDAY.getValue();
             default:
                 return null;

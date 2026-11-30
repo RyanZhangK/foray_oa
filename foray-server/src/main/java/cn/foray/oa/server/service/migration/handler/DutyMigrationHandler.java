@@ -1,5 +1,6 @@
 package cn.foray.oa.server.service.migration.handler;
 
+import cn.foray.oa.module.attendance.business.ForayAttendanceDutyModeEnum;
 import cn.foray.oa.server.dal.dataobject.attendance.ForayAttendanceDutyDO;
 import cn.foray.oa.server.dal.dataobject.attendance.ForayAttendanceDutyPersonDO;
 import cn.foray.oa.server.dal.mysql.attendance.ForayAttendanceDutyMapper;
@@ -17,10 +18,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
-import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * duty → foray_attendance_duty（外加 foray_attendance_duty_person）。
@@ -39,11 +38,6 @@ import java.util.Map;
 @Slf4j
 @Component
 public class DutyMigrationHandler implements MigrationTableHandler {
-
-    /**
-     * 星期别名表：旧门户里「周一 / 星期一 / 一 / MON / monday」都出现过。
-     */
-    private static final Map<String, Integer> WEEKDAY_ALIASES = buildWeekdayAliases();
 
     @Resource
     private ForayAttendanceDutyMapper dutyMapper;
@@ -137,34 +131,12 @@ public class DutyMigrationHandler implements MigrationTableHandler {
 
     /**
      * 星期文本 → 1~7；无法识别返回 null。
+     *
+     * <p>直接委托 {@link ForayAttendanceDutyModeEnum#parseWeekday}：别名表的唯一真源在考勤模块，
+     * 迁移侧不再自建一份（两份「中文/英文/数字 → 1-7」的映射改一处会漏另一处，见 audit-backend B5）。
      */
     public static Integer resolveWeekday(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        return WEEKDAY_ALIASES.get(raw.trim().toLowerCase());
-    }
-
-    private static Map<String, Integer> buildWeekdayAliases() {
-        Map<String, Integer> map = new LinkedHashMap<>();
-        String[] cn = {"一", "二", "三", "四", "五", "六", "日"};
-        String[] en = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
-        for (int i = 0; i < cn.length; i++) {
-            int weekday = i + 1;
-            map.put(cn[i], weekday);
-            map.put("周" + cn[i], weekday);
-            map.put("星期" + cn[i], weekday);
-            map.put(en[i], weekday);
-            map.put(en[i] + "day", weekday);
-            map.put(String.valueOf(weekday), weekday);
-        }
-        // 周日还有「天」的说法
-        map.put("周天", 7);
-        map.put("星期天", 7);
-        map.put("七", 7);
-        map.put("周七", 7);
-        map.put("星期日", 7);
-        return Map.copyOf(map);
+        return ForayAttendanceDutyModeEnum.parseWeekday(raw);
     }
 
 }

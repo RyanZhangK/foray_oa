@@ -1,6 +1,7 @@
 package cn.foray.oa.server.service.overview;
 
 import cn.foray.oa.module.attendance.business.ForayAttendanceCalculator;
+import cn.foray.oa.module.core.business.ForayDueRule;
 import cn.foray.oa.module.core.business.dto.ForayWorkbenchSummaryRespDTO;
 import cn.foray.oa.server.controller.admin.overview.vo.ForayWorkbenchRespVO;
 import cn.foray.oa.server.dal.dataobject.attendance.ForayAttendanceWeekDO;
@@ -45,7 +46,7 @@ public class ForayWorkbenchServiceImpl implements ForayWorkbenchService {
      */
     public static final int TODO_LIMIT = 20;
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final ZoneId ZONE = ForayDueRule.ZONE;
 
     @Resource
     private JdbcTemplate jdbcTemplate;
@@ -75,15 +76,15 @@ public class ForayWorkbenchServiceImpl implements ForayWorkbenchService {
 
     private ForayWorkbenchSummaryRespDTO summary(Long userId, String mine) {
         LocalDateTime now = LocalDateTime.now(ZONE);
-        LocalDateTime soon = now.plusHours(ForayOverviewServiceImpl.DUE_SOON_HOURS);
+        LocalDateTime soon = now.plusHours(ForayDueRule.DUE_SOON_HOURS);
         String openCondition = "t.deleted = 0 AND " + mine
                 + " AND (t.accept_result IS NULL OR t.accept_result <> 1) AND t.exec_status <> 4";
         String open = "SELECT COUNT(*) FROM foray_task t WHERE " + openCondition;
         ForayWorkbenchSummaryRespDTO dto = new ForayWorkbenchSummaryRespDTO();
         dto.setUserId(userId);
         dto.setOpenCount((int) count(open));
-        dto.setOverdueCount((int) count(open + overdueClause(now)));
-        dto.setDueSoonCount((int) count(open + dueSoonClause(now, soon)));
+        dto.setOverdueCount((int) count(open + ForayDueSqlClause.overdue("t.", now)));
+        dto.setDueSoonCount((int) count(open + ForayDueSqlClause.dueSoon("t.", now, soon)));
         dto.setMissingDueCount((int) count(open + " AND t.due_time IS NULL AND t.due_date IS NULL"));
         dto.setNextDueBoundary(nextDueBoundary(openCondition, now));
         dto.setSampledAt(now);
@@ -126,7 +127,7 @@ public class ForayWorkbenchServiceImpl implements ForayWorkbenchService {
 
     private List<ForayWorkbenchRespVO.WorkbenchItem> items(Long userId, String mine) {
         LocalDateTime now = LocalDateTime.now(ZONE);
-        LocalDateTime soon = now.plusHours(ForayOverviewServiceImpl.DUE_SOON_HOURS);
+        LocalDateTime soon = now.plusHours(ForayDueRule.DUE_SOON_HOURS);
         String sql = "SELECT t.id, t.name, t.project_id, t.priority, t.exec_status, t.accept_result,"
                 + " t.due_time, t.due_date, t.due_precision"
                 + " FROM foray_task t WHERE t.deleted = 0 AND " + mine
@@ -299,21 +300,6 @@ public class ForayWorkbenchServiceImpl implements ForayWorkbenchService {
     }
 
     // ==================== 工具 ====================
-
-    private static String overdueClause(LocalDateTime now) {
-        return " AND ((t.due_time IS NOT NULL AND t.due_time < '" + ts(now) + "')"
-                + " OR (t.due_time IS NULL AND t.due_date IS NOT NULL AND t.due_date < '" + now.toLocalDate() + "'))";
-    }
-
-    private static String dueSoonClause(LocalDateTime now, LocalDateTime soon) {
-        return " AND ((t.due_time IS NOT NULL AND t.due_time >= '" + ts(now) + "' AND t.due_time < '" + ts(soon) + "')"
-                + " OR (t.due_time IS NULL AND t.due_date IS NOT NULL AND t.due_date >= '" + now.toLocalDate()
-                + "' AND t.due_date < '" + soon.toLocalDate() + "'))";
-    }
-
-    private static String ts(LocalDateTime value) {
-        return value.withNano(0).toString().replace('T', ' ');
-    }
 
     private long count(String sql) {
         try {

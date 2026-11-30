@@ -122,7 +122,12 @@ function backToThisWeek(): void {
         </div>
       </div>
 
-      <el-progress :percentage="Math.round(progressRatio * 100)" :stroke-width="8" class="att-progress" />
+      <el-progress
+        :percentage="Math.round(progressRatio * 100)"
+        :status="week.onLeave ? undefined : week.ok ? 'success' : 'warning'"
+        :stroke-width="8"
+        class="att-progress"
+      />
 
       <el-table :data="week.days" row-key="weekday">
         <el-table-column label="日期" width="130">

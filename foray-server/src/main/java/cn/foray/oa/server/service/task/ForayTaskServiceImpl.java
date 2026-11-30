@@ -295,22 +295,15 @@ public class ForayTaskServiceImpl implements ForayTaskService {
     @Override
     public ForayProjectProgressRespDTO getProjectProgress(Long projectId) {
         Map<String, Object> stats = taskMapper.selectAcceptStats(projectId);
-        int total = toInt(stats, "total");
-        int done = toInt(stats, "done");
+        ForayProjectProgressCalculator.Progress progress = ForayProjectProgressCalculator.fromCounts(
+                ForayProjectProgressCalculator.intOf(stats, "done"),
+                ForayProjectProgressCalculator.intOf(stats, "total"));
         ForayProjectProgressRespDTO dto = new ForayProjectProgressRespDTO();
         dto.setProjectId(projectId);
-        if (total <= 0) {
-            dto.setDone(0);
-            dto.setTotal(0);
-            dto.setPercent(null);
-            dto.setDisplay(ForayProjectProgressCalculator.Progress.EMPTY.display());
-            return dto;
-        }
-        int percent = (done * 200 + total) / (2 * total);
-        dto.setDone(done);
-        dto.setTotal(total);
-        dto.setPercent(percent);
-        dto.setDisplay(percent + "%");
+        dto.setDone(progress.done());
+        dto.setTotal(progress.total());
+        dto.setPercent(progress.percent());
+        dto.setDisplay(progress.display());
         return dto;
     }
 
@@ -646,17 +639,6 @@ public class ForayTaskServiceImpl implements ForayTaskService {
             throw new ServiceException(TASK_NOT_EXISTS);
         }
         return task;
-    }
-
-    private static int toInt(Map<String, Object> row, String key) {
-        if (row == null) {
-            return 0;
-        }
-        Object value = row.get(key);
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        return value == null ? 0 : Integer.parseInt(value.toString());
     }
 
 }

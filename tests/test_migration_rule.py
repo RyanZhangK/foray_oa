@@ -62,10 +62,17 @@ def test_migrator_counts_rows_through_lookup():
 
 
 def test_procurement_total_is_recomputed_not_trusted():
-    """总价一律按单价 × 数量重算，旧表手改过的值只进清单。"""
+    """总价一律按单价 × 数量重算，旧表手改过的值只进清单。
+
+    守卫的是「迁移与线上共用一份金额口径」：computeTotal 必须委托模块内的
+    ForayProcurementAmount.total()，而不是在迁移器里再复制一套乘法与舍入。
+    """
     source = read(HANDLERS / "ProcurementMigrationHandler.java")
     assert "public static BigDecimal computeTotal(BigDecimal unitPrice, BigDecimal quantity)" in source
-    assert "setScale(AMOUNT_SCALE, RoundingMode.HALF_UP)" in source
+    assert "ForayProcurementAmount.total(unitPrice, quantity)" in source, \
+        "迁移必须复用 ForayProcurementAmount.total()，不得各自实现乘法口径"
+    # 脏金额（负数/溢出）要捕获后落清单、总价按空，而不是把整条采购单迁挂
+    assert "IllegalArgumentException" in source and "金额不合法" in source
     assert "AMOUNT_MISMATCH" in source
     assert "旧采购编号" in source, "旧编号不沿用这件事必须在清单里留痕"
 
@@ -89,11 +96,11 @@ def test_schedule_normalize_accepts_four_states():
 
 
 def test_duty_resolves_chinese_weekday_aliases():
-    """值日表两种登记方式：具体日期 or 星期（含 周一/mon/monday）。"""
+    """值日表两种登记方式：具体日期 or 星期；别名唯一真源在考勤模块（委托 parseWeekday）。"""
     source = read(HANDLERS / "DutyMigrationHandler.java")
     assert "public static Integer resolveWeekday(" in source
-    for alias in ("周一", "mon", "monday", "周天", "星期日"):
-        assert alias in source, f"星期别名缺 {alias}"
+    assert "ForayAttendanceDutyModeEnum.parseWeekday(raw)" in source, "迁移必须委托考勤模块的别名解析"
+    assert "WEEKDAY_ALIASES" not in source, "迁移侧不得再自建一份别名表（见 audit-backend B5）"
     # 值日落在 foray_attendance_duty（阶段 3 已把旧 foray_duty 并入考勤模块），
     # 这里钉的是「两种登记方式二选一」，不是表名
     assert "dutyDate == null ? weekday : null" in source or "duty_date" in source

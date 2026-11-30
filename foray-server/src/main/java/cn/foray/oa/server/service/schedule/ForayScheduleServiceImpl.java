@@ -1,5 +1,6 @@
 package cn.foray.oa.server.service.schedule;
 
+import cn.foray.oa.module.core.business.ForayDueRule;
 import cn.foray.oa.module.core.business.ForayScheduleStatusEnum;
 import cn.foray.oa.server.controller.admin.core.vo.ForaySchedulePageReqVO;
 import cn.foray.oa.server.controller.admin.core.vo.ForayScheduleRespVO;
@@ -52,7 +53,7 @@ import static cn.foray.oa.server.enums.ForayErrorCodeConstants.SCHEDULE_TIME_INV
 @Service
 public class ForayScheduleServiceImpl implements ForayScheduleService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final ZoneId ZONE = ForayDueRule.ZONE;
 
     @Resource
     private ForayScheduleMapper scheduleMapper;

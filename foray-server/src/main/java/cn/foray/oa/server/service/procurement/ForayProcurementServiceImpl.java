@@ -3,12 +3,10 @@ package cn.foray.oa.server.service.procurement;
 import cn.foray.oa.module.core.group.ForayRoleEnum;
 import cn.foray.oa.module.procurement.ForayProcurementAmount;
 import cn.foray.oa.module.procurement.ForayProcurementCategoryEnum;
-import cn.foray.oa.module.procurement.ForayProcurementCode;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementApproveReqVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementPageReqVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementRespVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementSaveReqVO;
-import cn.foray.oa.server.dal.dataobject.procurement.ForayProcCodeSeqDO;
 import cn.foray.oa.server.dal.dataobject.procurement.ForayProcurementApproveLogDO;
 import cn.foray.oa.server.framework.bpm.ForayProcessKeys;
 import cn.iocoder.yudao.module.bpm.api.task.BpmProcessInstanceApi;
@@ -16,7 +14,6 @@ import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceCreateReqDTO;
 import cn.foray.oa.server.dal.dataobject.procurement.ForayProcurementDO;
 import cn.foray.oa.server.dal.dataobject.procurement.ForayProcurementFileDO;
 import cn.foray.oa.server.dal.dataobject.procurement.ForayProcurementGroupDO;
-import cn.foray.oa.server.dal.mysql.procurement.ForayProcCodeSeqMapper;
 import cn.foray.oa.server.dal.mysql.procurement.ForayProcurementApproveLogMapper;
 import cn.foray.oa.server.dal.mysql.procurement.ForayProcurementFileMapper;
 import cn.foray.oa.server.dal.mysql.procurement.ForayProcurementGroupMapper;
@@ -29,7 +26,6 @@ import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
@@ -94,7 +90,7 @@ public class ForayProcurementServiceImpl implements ForayProcurementService {
     private ForayProcurementApproveLogMapper approveLogMapper;
 
     @Resource
-    private ForayProcCodeSeqMapper codeSeqMapper;
+    private ForayProcurementCodeGenerator codeGenerator;
 
     @Resource
     private ForayDataScopeHelper dataScopeHelper;
@@ -117,7 +113,7 @@ public class ForayProcurementServiceImpl implements ForayProcurementService {
 
         ForayProcurementDO procurement = new ForayProcurementDO();
         applyEditableFields(procurement, reqVO);
-        procurement.setCode(nextCode(reqVO.getSeason(), reqVO.getCategory1()));
+        procurement.setCode(codeGenerator.nextCode(reqVO.getSeason(), reqVO.getCategory1()));
         procurement.setLeaderApproval(Boolean.FALSE);
         if (procurementMapper.selectByCode(procurement.getCode()) != null) {
             throw new ServiceException(PROCUREMENT_CODE_DUPLICATE);
@@ -304,32 +300,6 @@ public class ForayProcurementServiceImpl implements ForayProcurementService {
             throw new ServiceException(NO_DATA_PERMISSION);
         }
         return deptIds;
-    }
-
-    /**
-     * 取下一个编号：行锁 + 同事务自增。
-     *
-     * <p>行不存在时先插一条 {@code next_val = 1}，再重新加锁读；插入与读取都在同一事务里，
-     * 并发首个请求谁先拿到锁谁建行，另一个会成为 {@code INSERT} 的唯一键冲突并重新读到已提交的行
-     * （InnoDB 默认 REPEATABLE READ 下第二次 SELECT FOR UPDATE 会看到最新提交，因此自增安全）。
-     */
-    private String nextCode(String season, String category1) {
-        String seasonPart = ForayProcurementCode.seasonPart(season);
-        String abbr = ForayProcurementCategoryEnum.abbrOf(category1);
-        ForayProcCodeSeqDO seq = codeSeqMapper.selectForUpdate(seasonPart, abbr);
-        if (seq == null) {
-            ForayProcCodeSeqDO created = new ForayProcCodeSeqDO();
-            created.setSeason(seasonPart);
-            created.setCatAbbr(abbr);
-            created.setNextVal(1);
-            created.setCreateTime(LocalDateTime.now());
-            created.setUpdateTime(LocalDateTime.now());
-            codeSeqMapper.insert(created);
-            seq = codeSeqMapper.selectForUpdate(seasonPart, abbr);
-        }
-        int value = seq.getNextVal() == null ? 1 : seq.getNextVal();
-        codeSeqMapper.increaseNextVal(seasonPart, abbr);
-        return ForayProcurementCode.format(season, category1, value);
     }
 
     private void replaceGroups(Long procurementId, List<Long> deptIds) {
