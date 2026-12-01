@@ -1,8 +1,10 @@
 package cn.foray.oa.server.service.feishu;
 
+import cn.foray.oa.server.enums.ForayErrorCodeConstants;
 import cn.foray.oa.server.framework.feishu.config.ForayFeishuProperties;
 import cn.foray.oa.server.framework.feishu.core.ForayFeishuClient;
 import cn.foray.oa.server.framework.feishu.core.ForayFeishuUserIdentity;
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.enums.UserTypeEnum;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.module.system.controller.admin.auth.vo.AuthLoginRespVO;
@@ -74,9 +76,9 @@ public class ForayFeishuAuthServiceImpl implements ForayFeishuAuthService {
                 // 没有真实凭据、又没有显式放行 mock：直接拒绝，而不是下发一个能拿 admin 令牌的地址。
                 List<String> missing = properties.missingKeys();
                 String reason = missing.isEmpty() ? "foray.feishu.enable=false" : "缺少 " + String.join(", ", missing);
-                throw new IllegalStateException("飞书登录不可用：" + reason
-                        + "。生产环境请配齐 FORAY_FEISHU_APP_ID / APP_SECRET / REDIRECT_URI；"
-                        + "本地联调可显式设置 FORAY_FEISHU_MOCK_ENABLED=true 启用模拟登录");
+                log.warn("[foray-feishu] 飞书登录不可用：{}。生产请配齐 FORAY_FEISHU_APP_ID / APP_SECRET / REDIRECT_URI，"
+                        + "本地联调可显式设置 FORAY_FEISHU_MOCK_ENABLED=true", reason);
+                throw new ServiceException(ForayErrorCodeConstants.FEISHU_UNAVAILABLE);
             }
             // mock 模式下把 state 编进本工程的 mock 端点，前端无需判断环境
             String url = "/admin-api/foray/feishu/mock-authorize?state=" + state;
@@ -103,7 +105,7 @@ public class ForayFeishuAuthServiceImpl implements ForayFeishuAuthService {
         } else {
             // 双保险：正常流程 createAuthorizeTicket 已经在 mock 未启用时拒绝，
             // 这里防的是有人绕过授权地址直接打 callback/mock-authorize。
-            throw new IllegalStateException("飞书凭据未配置，且 mock 登录未显式启用，拒绝登录");
+            throw new ServiceException(ForayErrorCodeConstants.FEISHU_UNAVAILABLE);
         }
         Long userId = resolveUserId(identity);
         AdminUserDO user = adminUserService.getUser(userId);
@@ -125,14 +127,14 @@ public class ForayFeishuAuthServiceImpl implements ForayFeishuAuthService {
      */
     private void consumeState(String state) {
         if (state == null || state.isBlank()) {
-            throw new IllegalStateException("登录校验未通过：state 缺失，请重新发起飞书登录");
+            throw new ServiceException(ForayErrorCodeConstants.FEISHU_STATE_MISSING);
         }
         Long expireAt = issuedStates.remove(state);
         if (expireAt == null) {
-            throw new IllegalStateException("登录校验未通过：state 无效或已被使用，请重新发起飞书登录");
+            throw new ServiceException(ForayErrorCodeConstants.FEISHU_STATE_INVALID);
         }
         if (expireAt < System.currentTimeMillis()) {
-            throw new IllegalStateException("登录校验未通过：state 已过期，请重新发起飞书登录");
+            throw new ServiceException(ForayErrorCodeConstants.FEISHU_STATE_EXPIRED);
         }
     }
 

@@ -16,6 +16,7 @@ import cn.iocoder.yudao.framework.common.exception.ErrorCode;
  *   <li>1_100_005_000 ~ 1_100_005_999：物资采购</li>
  *   <li>1_100_007_0xx：迁移与数据质量</li>
  *   <li>1_100_009_0xx：通用（数据权限、参数）</li>
+ *   <li>1_100_009_1xx：飞书登录</li>
  * </ul>
  *
  * <p>为什么不用 {@code GlobalErrorCodeConstants.NOT_FOUND}：那会让前端无法区分
@@ -26,6 +27,12 @@ public interface ForayErrorCodeConstants {
     // ========== 通用 1_100_009_0xx ==========
     ErrorCode NO_DATA_PERMISSION = new ErrorCode(1_100_009_001, "无权访问该组的数据");
     ErrorCode WRITE_FORBIDDEN = new ErrorCode(1_100_009_002, "当前角色对该数据只有只读权限");
+
+    // ========== 飞书登录 1_100_009_1xx ==========
+    ErrorCode FEISHU_UNAVAILABLE = new ErrorCode(1_100_009_101, "飞书登录不可用（凭据未配置且 mock 未启用）");
+    ErrorCode FEISHU_STATE_MISSING = new ErrorCode(1_100_009_102, "登录校验未通过：state 缺失，请重新发起飞书登录");
+    ErrorCode FEISHU_STATE_INVALID = new ErrorCode(1_100_009_103, "登录校验未通过：state 无效或已被使用，请重新发起飞书登录");
+    ErrorCode FEISHU_STATE_EXPIRED = new ErrorCode(1_100_009_104, "登录校验未通过：state 已过期，请重新发起飞书登录");
 
     // ========== 项目 1_100_001_0xx ==========
     ErrorCode PROJECT_NOT_EXISTS = new ErrorCode(1_100_001_001, "项目不存在");
