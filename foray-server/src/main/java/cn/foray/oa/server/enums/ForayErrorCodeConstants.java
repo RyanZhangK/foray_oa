@@ -77,6 +77,8 @@ public interface ForayErrorCodeConstants {
     ErrorCode PROCUREMENT_ALREADY_APPROVED = new ErrorCode(1_100_005_009, "该采购单已提前批复过");
     ErrorCode PROCUREMENT_APPROVE_RESULT_INVALID =
             new ErrorCode(1_100_005_010, "批复结论只能是 1通过 / 2退回 / 3取消");
+    /** 发票：按主键找不到记录。写在这里而不是 Invoice 自己的常量类，是为了让错误码集中在一处。 */
+    ErrorCode PROCUREMENT_INVOICE_NOT_EXISTS = new ErrorCode(1_100_005_011, "发票不存在");
 
     // ========== 考勤与值日 1_100_006_0xx ==========
     ErrorCode ATTENDANCE_ALREADY_CHECKED_IN = new ErrorCode(1_100_006_001, "今天已签到，请先签退");

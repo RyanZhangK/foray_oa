@@ -152,6 +152,8 @@ yudao:
       # 阶段 2 采购（sql/foray-procurement-schema.sql）：同样不带 tenant_id
       - foray_procurement
       - foray_procurement_group
+      # 发票挂在采购单下面，同样是「组 + 采购单」两层权限，不需要按租户再切一刀
+      - foray_procurement_invoice
       - foray_procurement_file
       - foray_procurement_approve_log
       - foray_proc_code_seq
@@ -165,6 +167,13 @@ yudao:
       - foray_legacy_id_map
       - foray_migration_issue
       - foray_migration_batch
+      # 前端改版·平台域（sql/foray-{notice,audit,preference}-schema.sql）：同样不带 tenant_id。
+      # 不登记就会出事：租户拦截器会给这些表的 SQL 自动补 tenant_id 条件，
+      # 而表里没有这一列 → 启动后第一次查询直接报 Unknown column 'tenant_id'。
+      - foray_notice
+      - foray_notice_receiver
+      - foray_user_preference
+      - foray_audit_log
       # 阶段 5 切流台账（sql/foray-legacy-cutover-schema.sql）：同样不带 tenant_id。
       # 这张表记录的是「哪个编号的用户在旧门户只读」，跨租户本来就是同一个物理用户，
       # 加租户维度会对不上旧门户传来的 userId。

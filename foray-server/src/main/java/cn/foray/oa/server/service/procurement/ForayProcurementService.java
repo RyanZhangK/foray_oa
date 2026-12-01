@@ -1,5 +1,6 @@
 package cn.foray.oa.server.service.procurement;
 
+import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementApproveLogRespVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementApproveReqVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementPageReqVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementRespVO;
@@ -78,10 +79,13 @@ public interface ForayProcurementService {
     /**
      * 取某采购单的审批日志（新的在前）。
      *
+     * <p>返回的是时间线：结论、意见、操作人（编号 + 姓名）、操作时刻、流程实例编号。
+     * 操作人姓名查不到时给 {@code null}，不抛错——历史日志不能因为账号被删就整条时间线打不开。
+     *
      * @param id     采购单编号
      * @param userId 登录用户编号
-     * @return 日志里的结论与意见
+     * @return 审批时间线
      */
-    List<ForayProcurementApproveReqVO> getApproveLogs(Long id, Long userId);
+    List<ForayProcurementApproveLogRespVO> getApproveLogs(Long id, Long userId);
 
 }

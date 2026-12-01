@@ -33,6 +33,12 @@ public class ForayProcurementRespVO {
     @Schema(description = "组长批复", example = "false")
     private Boolean leaderApproval;
 
+    @Schema(description = "组长审批三态：0 未批复 / 1 已通过 / 2 已退回（由审批位与最近一条审批日志推导）", example = "2")
+    private Integer leaderApprovalStatus;
+
+    @Schema(description = "是否待组长批复（等价于 leaderApprovalStatus = 0）", example = "false")
+    private Boolean approvePending;
+
     @Schema(description = "已采购", example = "false")
     private Boolean purchased;
 
@@ -80,6 +86,9 @@ public class ForayProcurementRespVO {
 
     @Schema(description = "发票文件编号")
     private List<Long> invoiceFileIds;
+
+    @Schema(description = "发票明细（按该采购单的发票表返回，开票日期新的在前）")
+    private List<ForayProcurementInvoiceRespVO> invoices;
 
     @Schema(description = "当前登录人能否审批这张单", example = "true")
     private Boolean canApprove;

@@ -1,242 +1,359 @@
 <script setup lang="ts">
+/**
+ * 个人工作台：自由组合的卡片墙。
+ *
+ * 数据分三层：
+ * 1. 页面自己拉的三份数据（workbench summary / 今日打卡 / 本周考勤），供 W01–W05 使用；
+ * 2. 卡片自取的数据（采购、日程、里程碑、质量、项目），走 useWorkbenchQuery 的缓存；
+ * 3. 布局（哪些卡、什么顺序）来自 GET/PUT /foray/preference，读不到就本机缓存、再退回角色默认。
+ *
+ * 权限三态只在 WorkbenchCard 与卡片内部表达：无权限的卡不进布局与候选目录，
+ * 有权限无数据给「为什么空 + 下一步」，取数失败给 inline 重试。
+ */
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
-  dueText,
+  forayGet,
   formatHours,
   formatStamp,
-  taskStatusText,
-  useForayQuery,
-  type TaskRow,
-  type WorkbenchItem,
+  type AttendanceWeek,
+  type MeGroups,
+  type PunchRow,
   type WorkbenchResp,
 } from "../../shared/api/foray";
-import { useProcessDetail } from "../../shared/api/useProcessDetail";
-import { priorityOf, priorityTagType, statusTagType } from "../../shared/ui/tag";
+import CardManagerDrawer from "../../shared/ui/workbench/CardManagerDrawer.vue";
+import WeekHoursCard from "../../shared/ui/workbench/cards/WeekHoursCard.vue";
+import { cardMeta } from "../../shared/ui/workbench/cards";
+import { cardComponent } from "../../shared/ui/workbench/registry";
+import { defaultLayout, knownCardIds, loadLayout, revalidateLayout, saveLayout } from "../../shared/ui/workbench/layout";
+import {
+  fallbackMenus,
+  fallbackPermissions,
+  fetchPermissionCodes,
+  normalizeRole,
+} from "../../shared/ui/workbench/permissions";
+import { invalidateWorkbenchCache, useWorkbenchQuery } from "../../shared/ui/workbench/useWorkbenchQuery";
+import type { LayoutEntry, LayoutSource, Role, WorkbenchAccess } from "../../shared/ui/workbench/types";
 
-const { data, error, loading, reload } = useForayQuery<WorkbenchResp>(() => "/workbench/summary");
-const { detail, detailError, openDetail, closeDetail } = useProcessDetail<TaskRow>("task", (id) => `/task/get?id=${encodeURIComponent(id)}`);
+const ROLE_TEXT: Record<Role, string> = {
+  admin: "站长",
+  maintainer: "维护员",
+  leader: "组长",
+  member: "队员",
+  guest: "访客",
+};
 
-function dueBoundaryText(item: WorkbenchItem): string {
-  if (!item.dueBoundary) return "未排期";
-  const day = item.dueBoundary.slice(0, 10);
-  return item.dueDateOnly ? day : `${day} ${item.dueBoundary.slice(11, 16)}`;
+const { data, error: summaryError, loading: summaryLoading, reload: reloadSummary } =
+  useWorkbenchQuery<WorkbenchResp>("/workbench/summary");
+const { data: punch, error: punchError, loading: punchLoading, loaded: punchLoaded, reload: reloadPunch } =
+  useWorkbenchQuery<PunchRow | null>("/attendance/open");
+const { data: attendance, error: attendanceError, loading: attendanceLoading, reload: reloadWeek } =
+  useWorkbenchQuery<AttendanceWeek>("/attendance/my-week");
+
+const access = ref<WorkbenchAccess | null>(null);
+const entries = ref<LayoutEntry[]>([]);
+const layoutSource = ref<LayoutSource>("default");
+const layoutLoaded = ref(false);
+const accessError = ref("");
+const synced = ref(true);
+const savedAt = ref(0);
+const announcement = ref("");
+const drawerOpen = ref(false);
+const draggingId = ref<string | null>(null);
+const dropTargetId = ref<string | null>(null);
+
+const visibleEntries = computed(() => entries.value.filter((entry) => entry.visible));
+const sampledAtText = computed(() =>
+  data.value ? `数据截至 ${formatStamp(data.value.summary.sampledAt)}` : "",
+);
+const sourceText = computed(() => {
+  if (layoutSource.value === "server") return "布局来自账号偏好";
+  if (layoutSource.value === "local") return "布局来自本机缓存";
+  const role = access.value?.role ?? "member";
+  return `布局为${ROLE_TEXT[role]}默认`;
+});
+const permissionNote = computed(() =>
+  access.value?.source === "fallback" ? "权限按角色估算（权限接口暂不可用）" : "",
+);
+
+function messageOf(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
 }
 
-function rowClass({ row }: { row: WorkbenchItem }): string {
-  return row.overdue ? "is-late" : row.dueSoon ? "is-soon" : "";
+/**
+ * 角色 + 权限 + 布局一次装配。
+ *
+ * 第二次进入（focus 回来、手动刷新）走「重校验」：移除失权卡片、保留其余顺序，
+ * 新授权的卡只进候选目录，不插进布局。
+ */
+async function bootstrap(): Promise<void> {
+  accessError.value = "";
+  try {
+    const groups = await forayGet<MeGroups>("/me/groups");
+    const role = normalizeRole(groups.role);
+    let permissions: string[] = fallbackPermissions(role);
+    let permissionSource: "server" | "fallback" = "fallback";
+    try {
+      const info = await fetchPermissionCodes();
+      permissions = info.permissions;
+      permissionSource = "server";
+    } catch {
+      permissionSource = "fallback";
+    }
+    const serverMenus = Array.isArray(groups.menus) ? groups.menus.filter((menu) => typeof menu === "string") : [];
+    const menus = serverMenus.length > 0 ? serverMenus : fallbackMenus(role);
+    const next: WorkbenchAccess = {
+      role,
+      menus,
+      permissions,
+      source: permissionSource === "server" && serverMenus.length > 0 ? "server" : "fallback",
+      loadedAt: Date.now(),
+    };
+    const first = access.value === null;
+    access.value = next;
+    if (first) {
+      const loaded = await loadLayout(next, knownCardIds());
+      entries.value = loaded.entries;
+      layoutSource.value = loaded.source;
+      layoutLoaded.value = true;
+      return;
+    }
+    const checked = revalidateLayout(entries.value, next);
+    entries.value = checked.entries;
+    if (checked.dropped.length > 0) {
+      announcement.value = `${checked.dropped.length} 张卡因权限变化已从布局中移除`;
+      void persist();
+    }
+  } catch (error) {
+    accessError.value = messageOf(error, "读取角色与权限失败");
+    if (!access.value) {
+      // 角色接口不可用：按队员兜底布局，页面仍然可用，但明说这是估算。
+      const fallback: WorkbenchAccess = {
+        role: "member",
+        menus: fallbackMenus("member"),
+        permissions: fallbackPermissions("member"),
+        source: "fallback",
+        loadedAt: Date.now(),
+      };
+      access.value = fallback;
+      const loaded = await loadLayout(fallback, knownCardIds());
+      entries.value = loaded.entries;
+      layoutSource.value = loaded.source;
+      layoutLoaded.value = true;
+    }
+  }
 }
+
+async function persist(): Promise<void> {
+  const result = await saveLayout(entries.value);
+  synced.value = result.synced;
+  savedAt.value = result.savedAt;
+}
+
+/** 页面代取的卡接 summary/考勤；其余卡自己取数，不额外传数据。 */
+function propsFor(id: string): Record<string, unknown> {
+  if (id === "W01" || id === "W02" || id === "W03") {
+    return { summary: data.value, loading: summaryLoading.value, error: summaryError.value };
+  }
+  if (id === "W05") {
+    return {
+      punch: punch.value,
+      week: attendance.value,
+      loaded: punchLoaded.value || attendance.value !== null,
+      loading: punchLoading.value || attendanceLoading.value,
+      error: punchError.value || attendanceError.value,
+    };
+  }
+  return {};
+}
+
+/** W12 的「查看全部」指向 /admin，队员没有这个一级页入口时不渲染链接。 */
+function extraPropsFor(id: string): Record<string, unknown> {
+  if (id === "W12") return { href: access.value?.menus.includes("/admin") ? "/admin" : "" };
+  return {};
+}
+
+/** 可视化顺序里移动第 from 张到第 to 张；布局里隐藏的卡保持它们彼此之间的相对位置。 */
+function moveVisible(from: number, to: number): void {
+  const list = visibleEntries.value;
+  if (from < 0 || to < 0 || from >= list.length || to >= list.length) return;
+  const ids = list.map((entry) => entry.id);
+  const [moved] = ids.splice(from, 1);
+  ids.splice(to, 0, moved);
+  const next = [...entries.value];
+  let cursor = 0;
+  for (let index = 0; index < next.length; index += 1) {
+    if (next[index].visible) {
+      next[index] = { id: ids[cursor], visible: true };
+      cursor += 1;
+    }
+  }
+  entries.value = next;
+  announcement.value = `「${cardMeta(moved)?.name ?? moved}」已移动到第 ${to + 1} 位，共 ${ids.length} 张`;
+  void persist();
+}
+
+function moveBy(id: string, offset: number): void {
+  const from = visibleEntries.value.findIndex((entry) => entry.id === id);
+  if (from === -1) return;
+  moveVisible(from, from + offset);
+}
+
+function onDragStart(event: DragEvent, id: string): void {
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (target && target.closest("button, a, input, textarea, select")) {
+    event.preventDefault();
+    return;
+  }
+  draggingId.value = id;
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", id);
+  }
+}
+
+function onDragOver(event: DragEvent, id: string): void {
+  if (!draggingId.value || draggingId.value === id) return;
+  event.preventDefault();
+  dropTargetId.value = id;
+}
+
+function resetDrag(): void {
+  draggingId.value = null;
+  dropTargetId.value = null;
+}
+
+function onDrop(event: DragEvent, id: string): void {
+  event.preventDefault();
+  const fromId = draggingId.value;
+  resetDrag();
+  if (!fromId || fromId === id) return;
+  const from = visibleEntries.value.findIndex((entry) => entry.id === fromId);
+  const to = visibleEntries.value.findIndex((entry) => entry.id === id);
+  if (from === -1 || to === -1) return;
+  moveVisible(from, to);
+}
+
+function toggleCard(id: string, visible: boolean): void {
+  if (entries.value.some((entry) => entry.id === id)) {
+    entries.value = entries.value.map((entry) => (entry.id === id ? { ...entry, visible } : entry));
+  } else {
+    entries.value = [...entries.value, { id, visible }];
+  }
+  announcement.value = visible
+    ? `「${cardMeta(id)?.name ?? id}」已加入工作台`
+    : `「${cardMeta(id)?.name ?? id}」已从工作台隐藏`;
+  void persist();
+}
+
+function resetLayout(): void {
+  if (!access.value) return;
+  entries.value = defaultLayout(access.value.role, access.value);
+  layoutSource.value = "default";
+  announcement.value = "已恢复默认布局";
+  void persist();
+}
+
+function refreshAll(): void {
+  invalidateWorkbenchCache();
+  reloadSummary();
+  reloadPunch();
+  reloadWeek();
+}
+
+let lastFocusRefresh = 0;
+function onWindowFocus(): void {
+  const now = Date.now();
+  if (now - lastFocusRefresh < 60_000) return;
+  lastFocusRefresh = now;
+  refreshAll();
+  void bootstrap();
+}
+
+onMounted(() => {
+  void bootstrap();
+  window.addEventListener("focus", onWindowFocus);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("focus", onWindowFocus);
+});
 </script>
 
 <template>
-  <section class="card" v-loading="loading">
-    <div class="row row-between">
+  <main class="page-stack">
+    <section class="row row-between">
       <div class="row">
-        <h2 class="module-title">我的待办</h2>
-        <span class="t-sm" style="color: var(--c-text-3)">按截止时间升序</span>
+        <h2 class="module-title">个人工作台</h2>
+        <span class="t-sm">{{ sourceText }}</span>
+        <span v-if="sampledAtText" class="t-sm">{{ sampledAtText }}</span>
       </div>
-      <el-button @click="reload">刷新</el-button>
+      <div class="row">
+        <span v-if="permissionNote" class="t-sm">{{ permissionNote }}</span>
+        <button type="button" class="wb-icon-btn" @click="drawerOpen = true">卡片管理</button>
+        <button type="button" class="wb-icon-btn" :disabled="summaryLoading" @click="refreshAll">刷新</button>
+      </div>
+    </section>
+
+    <p v-if="accessError" class="t-sm" role="alert">角色与权限读取失败：{{ accessError }}。卡片按队员默认布局展示，可稍后重试。</p>
+
+    <p class="t-sm">拖动卡片或聚焦后按 Alt+↑/↓ 调整顺序；改动立即保存。{{ synced ? "" : "当前保存在本机，偏好接口接通后自动同步。" }}</p>
+
+    <div v-if="layoutLoaded && access" class="wb-grid">
+      <div
+        v-for="entry in visibleEntries"
+        :key="entry.id"
+        class="wb-slot"
+        :class="{ 'is-dragging': draggingId === entry.id, 'is-drop-target': dropTargetId === entry.id && draggingId !== entry.id }"
+        tabindex="0"
+        role="group"
+        :aria-label="`${cardMeta(entry.id)?.name ?? entry.id}，第 ${visibleEntries.indexOf(entry) + 1} 张，共 ${visibleEntries.length} 张`"
+        draggable="true"
+        @dragstart="onDragStart($event, entry.id)"
+        @dragover="onDragOver($event, entry.id)"
+        @dragend="resetDrag"
+        @drop="onDrop($event, entry.id)"
+        @keydown.alt.up.prevent="moveBy(entry.id, -1)"
+        @keydown.alt.down.prevent="moveBy(entry.id, 1)"
+      >
+        <template v-if="entry.id === 'W04' && data">
+          <WeekHoursCard
+            :hours="formatHours(data.attendance.hours)"
+            :week="attendance"
+            :week-loading="attendanceLoading"
+            :week-error="attendanceError"
+            :updated-at="sampledAtText"
+            :refreshing="summaryLoading"
+            @retry="reloadWeek"
+          />
+        </template>
+        <template v-else-if="entry.id === 'W04'">
+          <WeekHoursCard
+            hours="—"
+            :week="null"
+            :week-loading="summaryLoading || attendanceLoading"
+            :week-error="summaryError"
+            :updated-at="''"
+            :refreshing="summaryLoading"
+            @retry="refreshAll"
+          />
+        </template>
+        <component :is="cardComponent(entry.id)" v-else v-bind="{ ...propsFor(entry.id), ...extraPropsFor(entry.id) }" />
+      </div>
     </div>
 
-    <p v-if="error" class="note-err">接口不可用：{{ error }}</p>
+    <p v-else-if="accessError" class="t-sm">正在重试读取角色与权限…</p>
+    <p v-else-if="!layoutLoaded" class="t-sm">正在准备卡片…</p>
 
-    <template v-else-if="data">
-      <!-- 重点区：逾期 / 临期 / 下一截止。三者回答的是「今天要先处理什么」，
-           所以给最大的字号与语义色；其余计数退到下面一行小字。 -->
-      <div class="wb-focus">
-        <div class="wb-focus-tile tone-danger">
-          <p class="ov-label">逾期</p>
-          <p class="wb-focus-no">{{ data.summary.overdueCount }}</p>
-          <p class="t-sub">{{ data.summary.overdueCount > 0 ? "已过截止时间，需要当天处理" : "没有逾期事项" }}</p>
-        </div>
-        <div class="wb-focus-tile tone-warn">
-          <p class="ov-label">临期</p>
-          <p class="wb-focus-no">{{ data.summary.dueSoonCount }}</p>
-          <p class="t-sub">{{ data.summary.dueSoonCount > 0 ? "临近截止，需要盯一下" : "近期没有到期事项" }}</p>
-        </div>
-        <div class="wb-focus-tile">
-          <p class="ov-label">下一个截止</p>
-          <p class="wb-focus-due t-num">{{ formatStamp(data.summary.nextDueBoundary) }}</p>
-          <p class="t-sub">{{ data.summary.nextDueBoundary === null ? "待办里都还没有排期" : "按截止时间最早的一条" }}</p>
-        </div>
-      </div>
+    <p class="t-sm wb-live" aria-live="polite">{{ announcement }}</p>
 
-      <p class="wb-secondary">
-        <span>待办 <b class="t-num">{{ data.summary.openCount }}</b></span>
-        <span>缺截止 <b class="t-num">{{ data.summary.missingDueCount }}</b></span>
-        <span>待批复采购 <b class="t-num">{{ data.pendingProcurementCount }}</b></span>
-      </p>
-
-      <el-table :data="data.items" :row-class-name="rowClass" class="wb-table">
-        <el-table-column label="优先级" width="96">
-          <template #default="{ row }">
-            <el-tag :type="priorityTagType(priorityOf(row))" size="small" effect="plain" disable-transitions>{{ priorityOf(row) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="事项" min-width="220">
-          <template #default="{ row }">
-            <a class="t-primary wb-link" href="#" @click.prevent="openDetail(row.id)">{{ row.name }}</a>
-            <span class="t-sm" style="color: var(--c-text-3)">（项目 {{ row.projectId ?? "—" }}）</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="120">
-          <template #default="{ row }">{{ row.execStatusLabel ?? "未开始" }}</template>
-        </el-table-column>
-        <el-table-column label="截止" width="180" align="right">
-          <template #default="{ row }">
-            <span class="row" style="gap: 6px; justify-content: flex-end">
-              <el-tag v-if="row.overdue" type="danger" size="small" disable-transitions>逾期</el-tag>
-              <el-tag v-else-if="row.dueSoon" type="warning" size="small" disable-transitions>临期</el-tag>
-              <span class="t-num">{{ dueBoundaryText(row) }}</span>
-            </span>
-          </template>
-        </el-table-column>
-        <template #empty><el-empty description="当前没有待办" :image-size="80" /></template>
-      </el-table>
-
-      <el-row :gutter="16" class="wb-split">
-        <el-col :xs="24" :md="12">
-          <el-card shadow="never" class="wb-block">
-            <p class="ov-label">THIS WEEK</p>
-            <p class="wb-hours">{{ formatHours(data.attendance.hours) }}</p>
-            <p class="t-sm" style="color: var(--c-text-3)">
-              <template v-if="!data.attendance.settled">本周尚未结算（周结算在周一 00:00 触发）</template>
-              <template v-else-if="data.attendance.onLeave">本周整周请假，不参与达标判定</template>
-              <template v-else-if="data.attendance.ok">本周已达标（> 30 小时）</template>
-              <template v-else>本周未达标（恰好 30 小时不算达标）</template>
-            </p>
-            <p class="t-micro" style="color: var(--c-text-3)">
-              异常打卡 {{ data.attendance.anomalyCount ?? 0 }}
-            </p>
-          </el-card>
-        </el-col>
-        <el-col :xs="24" :md="12">
-          <el-card shadow="never" class="wb-block">
-            <p class="ov-label">RISK</p>
-            <el-table v-if="data.risks.length" :data="data.risks" class="wb-risks" :show-header="false">
-              <el-table-column width="140">
-                <template #default="{ row }">
-                  <el-tag type="warning" size="small" disable-transitions>{{ row.kindLabel }}</el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column width="72" align="right">
-                <template #default="{ row }"><span class="t-num">{{ row.count }}</span></template>
-              </el-table-column>
-              <el-table-column>
-                <template #default="{ row }"><span class="t-sm" style="color: var(--c-text-3)">{{ row.hint }}</span></template>
-              </el-table-column>
-            </el-table>
-            <el-empty v-else description="当前没有未解决的迁移条目" :image-size="80" />
-          </el-card>
-        </el-col>
-      </el-row>
-    </template>
-  </section>
-
-  <el-dialog
-    v-if="detail || detailError"
-    :model-value="true"
-    title="事项详情"
-    width="520px"
-    align-center
-    @update:model-value="() => closeDetail()"
-  >
-    <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
-    <el-descriptions v-else-if="detail" :column="1" border>
-      <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
-      <el-descriptions-item label="状态">
-        <el-tag :type="statusTagType(detail)" size="small" disable-transitions>{{ taskStatusText(detail) }}</el-tag>
-      </el-descriptions-item>
-      <el-descriptions-item label="主责组">{{ detail.ownerDeptName ?? "未分配组" }}</el-descriptions-item>
-      <el-descriptions-item label="项目">{{ detail.projectName ?? "未挂项目" }}</el-descriptions-item>
-      <el-descriptions-item label="截止"><span class="t-num">{{ dueText(detail) }}</span></el-descriptions-item>
-      <el-descriptions-item label="优先级">{{ detail.priority ?? "—" }}</el-descriptions-item>
-      <el-descriptions-item v-if="detail.blockerNote" label="受阻原因">{{ detail.blockerNote }}</el-descriptions-item>
-    </el-descriptions>
-    <template #footer>
-      <el-button @click="closeDetail">关闭</el-button>
-    </template>
-  </el-dialog>
+    <CardManagerDrawer
+      :open="drawerOpen"
+      :entries="entries"
+      :access="access"
+      :synced="synced"
+      :saved-at="savedAt"
+      @update:open="drawerOpen = $event"
+      @toggle="toggleCard"
+      @reset="resetLayout"
+    />
+  </main>
 </template>
-
-<style scoped>
-.wb-focus {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: var(--sp-4);
-  margin-bottom: var(--sp-3);
-}
-.wb-focus-tile {
-  padding: var(--sp-4) var(--sp-5);
-  border: 1px solid var(--c-hidden);
-  border-radius: var(--radius-lg);
-  background: var(--c-white);
-  box-shadow: var(--shadow-sm);
-}
-.wb-focus-tile.tone-danger {
-  background: var(--c-danger-bg);
-  border-color: var(--c-danger-line);
-}
-.wb-focus-tile.tone-warn {
-  background: var(--c-warn-bg);
-  border-color: var(--c-warn-line);
-}
-.wb-focus-no {
-  margin: 0;
-  font-family: var(--f-num);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--fs-32);
-  font-weight: 700;
-  line-height: 1.1;
-  color: var(--c-ink);
-  /* 只对颜色给一点过渡：数值刷新时数字本身换掉，不给它做位移或缩放。 */
-  transition: color var(--t-fast) var(--ease-soft);
-}
-.wb-focus-tile.tone-danger .wb-focus-no {
-  color: var(--c-danger);
-}
-.wb-focus-tile.tone-warn .wb-focus-no {
-  color: var(--c-warn);
-}
-.wb-focus-due {
-  margin: 0;
-  font-size: var(--fs-24);
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--c-ink);
-}
-.wb-secondary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-5);
-  margin: 0 0 var(--sp-3);
-  font-size: var(--fs-13);
-  color: var(--c-text-3);
-}
-.wb-secondary b {
-  font-weight: 600;
-  color: var(--c-ink);
-}
-.wb-table {
-  margin-bottom: var(--sp-3);
-}
-.wb-split {
-  margin-top: var(--sp-2);
-}
-.wb-block {
-  height: 100%;
-}
-.wb-hours {
-  margin: var(--sp-2) 0;
-  font-family: var(--f-num);
-  font-size: var(--fs-32);
-  font-weight: 700;
-  line-height: 1;
-  color: var(--c-ink);
-}
-.wb-risks :deep(.el-table__row) {
-  --el-table-border-color: transparent;
-}
-.wb-link {
-  text-decoration: none;
-  cursor: pointer;
-}
-</style>

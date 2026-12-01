@@ -10,6 +10,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import static cn.foray.oa.server.dal.mysql.procurement.ForayProcurementMapper.latestLogRejected;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -102,7 +104,11 @@ public class ForayOverviewServiceImpl implements ForayOverviewService {
         ForayOverviewRespVO.ProcurementBlock block = new ForayOverviewRespVO.ProcurementBlock();
         String head = "SELECT COUNT(*) FROM foray_procurement p WHERE p.deleted = 0";
         block.setTotal(count(head + procurementDeptClause(visible)));
-        block.setPendingApproval(count(head + " AND p.leader_approval IS NULL" + procurementDeptClause(visible)));
+        // 待批复不能写 leader_approval IS NULL：该列是 BIT(1) NOT NULL，
+        // 永远命不中（实测总览显示 0 条待批，而采购列表里明明有 2 条）。
+        // 口径与采购分页的 approvePending 一致：审批位为 0，且最近一条审批日志不是退回。
+        block.setPendingApproval(count(head + " AND p.leader_approval = 0 AND NOT "
+                + latestLogRejected("p") + procurementDeptClause(visible)));
         block.setApproved(count(head + " AND p.leader_approval = 1 AND p.purchased = 0" + procurementDeptClause(visible)));
         block.setPurchased(count(head + " AND p.purchased = 1" + procurementDeptClause(visible)));
         String sumSql = "SELECT COALESCE(SUM(p.total_price), 0) FROM foray_procurement p"
@@ -209,7 +215,10 @@ public class ForayOverviewServiceImpl implements ForayOverviewService {
             Long value = jdbcTemplate.queryForObject(sql, Long.class);
             return value == null ? 0 : value;
         } catch (RuntimeException ex) {
-            log.warn("[count] 统计失败，返回 0: {}", sql, ex);
+            // 曾经是 warn + 返回 0：SQL 写错（例如带了表别名却仍用全表名）时，
+            // 总览会安静地显示 0，看起来像「真的没有待批」，比报错更难发现。
+            // 仍然返回 0 让看板可用，但用 error 级别把 SQL 与异常留在日志里。
+            log.error("[count] 统计失败，返回 0（看板数字不可信，请查这条 SQL）: {}", sql, ex);
             return 0;
         }
     }

@@ -35,6 +35,9 @@ ENDPOINTS = [
     ("Get", "/page", "foray:procurement:query"),
     ("Post", "/approve", "foray:procurement:approve"),
     ("Get", "/approve-logs", "foray:procurement:query"),
+    ("Get", "/invoice/list", "foray:procurement:invoice"),
+    ("Post", "/invoice/create", "foray:procurement:invoice"),
+    ("Delete", "/invoice/delete", "foray:procurement:invoice"),
 ]
 
 
@@ -77,7 +80,7 @@ def test_approve_has_its_own_permission_code_not_reusing_update() -> None:
     actions = _read(GROUP_MAPPING)
     assert 'FORAY_MENU_ACTIONS.put("物资采购"' in actions
     line = [ln for ln in actions.splitlines() if 'FORAY_MENU_ACTIONS.put("物资采购"' in ln][0]
-    for action in ("query", "create", "update", "delete", "approve"):
+    for action in ("query", "create", "update", "delete", "approve", "invoice"):
         assert f'"{action}:' in line, f"物资采购菜单缺少动作 {action}"
     # approve 只授予能审批的角色
     body = actions.split("private static boolean isActionAllowed")[1]

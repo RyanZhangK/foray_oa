@@ -255,8 +255,13 @@
 }
 /* ── Panel / Empty / Notice ──────────────────────────────────────────── */
 
+/*
+ * 单列 grid 必须写 minmax(0, 1fr)：默认的 auto 列会被最宽的子元素（采购表 1000+px）
+ * 撑开，页头跟着一起变宽、右侧按钮溢出到卡片外面 —— 实测卡片 1141px、页头 1186px。
+ */
 .panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
 }
 
@@ -266,6 +271,7 @@
 
 .panel-body {
   padding-top: var(--sp-4);
+  min-width: 0;
 }
 
 .empty {

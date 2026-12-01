@@ -35,7 +35,20 @@ function hashToPath(): string {
   return raw.startsWith("/") ? raw : "/";
 }
 
+/**
+ * 路径与查询串分开。
+ *
+ * 深链要带页签（`#/admin?tab=audit`），若把整串当路径去查 PAGES，
+ * 会落到「页面不存在」。所以 current 保留原串给页签页自己解析，
+ * 做页面查找时一律用 currentPath。
+ */
+function pathOf(raw: string): string {
+  const cut = raw.indexOf("?");
+  return cut < 0 ? raw : raw.slice(0, cut) || "/";
+}
+
 const current = ref(hashToPath());
+const currentPath = computed(() => pathOf(current.value));
 const navOpen = ref(false);
 const noticeOpen = ref(false);
 
@@ -133,12 +146,12 @@ const visibleNav = computed(() =>
 );
 
 const currentItem = computed<NavItem | undefined>(() =>
-  NAV.flatMap((group) => group.items).find((item) => item.href === current.value),
+  NAV.flatMap((group) => group.items).find((item) => item.href === currentPath.value),
 );
 const currentGroup = computed(() =>
-  NAV.find((group) => group.items.some((item) => item.href === current.value)),
+  NAV.find((group) => group.items.some((item) => item.href === currentPath.value)),
 );
-const currentNo = computed(() => navNo(current.value));
+const currentNo = computed(() => navNo(currentPath.value));
 
 /**
  * 一级页面：导航里的每一项都在这里登记（测试核对两边一一对应）。
@@ -171,9 +184,9 @@ function go(href: string): void {
   navOpen.value = false;
 }
 
-const page = computed(() => PAGES[current.value] ?? DRILL_PAGES[current.value]);
+const page = computed(() => PAGES[currentPath.value] ?? DRILL_PAGES[currentPath.value]);
 /** 一级页面但当前角色看不见：渲染无权空态，且不发起业务请求。 */
-const blocked = computed(() => !DRILL_PAGES[current.value] && !canSee(current.value));
+const blocked = computed(() => !DRILL_PAGES[currentPath.value] && !canSee(currentPath.value));
 </script>
 
 <template>
@@ -201,7 +214,7 @@ const blocked = computed(() => !DRILL_PAGES[current.value] && !canSee(current.va
             :key="item.href"
             class="side-nav-item"
             :href="'#' + item.href"
-            :aria-current="item.href === current ? 'page' : undefined"
+            :aria-current="item.href === currentPath ? 'page' : undefined"
             @click.prevent="go(item.href)"
           >
             <span class="nav-no">{{ item.no }}</span>

@@ -105,40 +105,84 @@
 
 ## 4. 接通状态清单
 
-### 4.1 已接通（真实调用后端，有回执）
+### 4.1 已接通（真实调用后端，本轮有回执）
 
-- 登录（账号密码 + 飞书 mock 降级）、会话恢复、退出。
-- 工作台聚合、总览聚合、事项/项目/日程/采购/里程碑的分页查询与增删改。
-- 事项验收、采购批复（走 Flowable，办结回写业务表）。
-- 考勤：签到签退、本人周视图、组长团队周视图、值日。
-- 数据质量与迁移报告（管理中心内）。
-- 账号资料读取。
+- 登录（账号密码 + 飞书 mock 降级）、会话恢复、退出；页头资料走 `/system/user/profile/get`。
+- 工作台：13 张卡片各自的数据源（`/workbench/summary`、`/overview/summary`、事项/采购/日程/考勤分页），卡片增删排序与偏好写入。
+- 事项 / 项目 / 日程 / 采购 / 里程碑的分页、增删改；事项验收与采购批复（走 Flowable，办结回写业务表）。
+- 采购：`approve-logs`（含 `operatorName` / `operateTime` / `resultText`）、三态筛选（`leaderApproval` 0/1/2 与 `approvePending`）、发票 `invoice/list|create|delete`（实测 `totalAmount: 180.50`）。
+- 日程：按日期取数、倒计时、组织日程发布预览。
+- 考勤：签到签退、本人周视图、组长团队周视图、值日、热力图 `heatmap`、排行榜 `rank`。
+- 设置：账号资料、改密（`PUT /system/user/profile/update-password`，旧密码错回 `1002003005`）、个性化偏好 `GET/PUT /foray/preference`（落库 `stored: true`）。
+- 管理中心：成员目录 `member/list`、通知发布与收件箱（`publish` 回执 `receiverCount: 20`）、操作审计 `audit/page` 与白名单恢复、数据质量与迁移报告。
 
-### 4.2 部分接通（界面完成，字段或能力有缺口）
+### 4.2 部分接通（界面完成，能力有明确边界）
 
-- 采购审批时间线：`approve-logs` 原缺 `operatorName` / `operateTime`，本轮后端补齐后接通；未补齐前界面显示"时间待接通"。
-- 考勤热力图与排行榜：接口本轮新增；接口未就绪时页面显示待接入说明与所需参数，不渲染假数据。
-- 设置页个性化偏好：读写 `GET/PUT /foray/preference`；接口未就绪时降级存本机并在页面标注"当前仅保存在本机"。
+- **操作审计的恢复**：只有白名单动作可回滚；`notice.publish` 一类不可逆动作显示「不可恢复」，不提供假按钮。
+- **通知的外部通道**：站内信视为已送达，飞书等外部通道列在 `pendingChannels` 里，界面照实显示「待送达」而不是「已发送」。
+- **角色与权限**：矩阵只读展示真实权限码，编辑入口标注「实际以后端校验为准」；变更走操作审计。
+- **审批配置**：只读展示两条 Flowable 流程（`foray_task_accept` / `foray_procure_approve`）。
 
 ### 4.3 待后端支持（界面列出接口需求，不给假按钮）
 
 | 能力 | 缺的接口 | 语义 |
 | --- | --- | --- |
-| 发票管理 | `GET/POST/DELETE /foray/procurement/invoice/*` | 本轮新增（见 §5），接通前抽屉显示待接入 |
-| 日程终端推送与送达回执 | `GET /foray/schedule/sync-status?scheduleId=`、回执表 | 待发送/发送中/已送达/部分失败/失败五态由服务端裁决，前端不臆测 |
-| 日程重复规则 | 日程保存增加 `recurrence` | 目前表单不提供重复选项 |
-| 密码修改 | `PUT /admin-api/system/user/profile/update-password` | 需旧密码校验 + 复杂度策略 |
 | 会话管理 | `GET/DELETE /admin-api/system/session/*` | 查看登录设备、踢下线 |
-| 成员管理写操作 | 转组、负责人交接、离开后待办归属 | 需要 `PUT /foray/member/transfer` 等，语义涉及待办归属重指派 |
-| 角色与权限编辑 | 创建/编辑角色、授权变更 | 现在只读展示矩阵，"变更记录"跳操作审计 |
-| 审批配置写操作 | 修改审批人/适用范围 | 现在只读展示两条流程 |
-| 通知发布与收件箱 | `POST /foray/notice/publish`、`GET /foray/notice/my-page` 等 | 本轮新增；站内信即视为已送达，外部通道列 `pendingChannels` |
-| 操作审计与恢复 | `GET /foray/audit/page`、`POST /foray/audit/restore` | 本轮新增；只有白名单动作支持恢复 |
+| 成员写操作 | `PUT /foray/member/transfer` 等 | 转组、负责人交接、离开后待办归属重指派 |
+| 角色与权限编辑 | 角色增改、授权变更 | 涉及权限码生成与缓存刷新 |
+| 审批配置写操作 | 修改审批人 / 适用范围 | 涉及 BPMN 重新部署 |
+| 日程重复规则 | 保存增加 `recurrence` | 表单暂不提供重复选项 |
+| 日程终端推送与回执 | `sync-status` + 回执表 | **明确不做**（`plan.md` §9），本轮把「终端同步」列与整块待接通面板一并删掉，不在用户页面留无关缺口 |
 
 ## 5. 主要改动与验证
 
-见 §5 补充（构建与测试结果在最后一次全量验证后写入）。
+### 5.1 文件分布
+
+| 范围 | 位置 | 说明 |
+| --- | --- | --- |
+| 应用外壳 | `web/src/App.vue`、`web/src/portal/nav.ts` | 6 个一级页 + 4 个钻取路由 + 旧路径软着陆；`pathOf()` 把 `?tab=` 从路径里剥掉 |
+| 样式层 | `web/src/shared/styles/**` | 深色石墨蓝主题、原子排版类、`.panel` 单列 grid（`minmax(0, 1fr)`，见 §6） |
+| 共享组件 | `web/src/shared/ui/**` | `PanelCard` / `EmptyState` / `NoticeDrawer` / `DeleteButton` / `tag.ts` / `useProcessDetail.ts` |
+| 工作台 | `web/src/shared/ui/workbench/**` | 13 张卡片、`cards.ts` 元数据、`permissions.ts` 三态、`layout.ts` 布局与持久化 |
+| 采购/日程/考勤 | `web/src/shared/ui/biz/**` | `ApproveTimeline` / `InvoiceDrawer` / `HeatmapGrid` / `AttendanceDayDrawer` / `RankBoard` |
+| 设置与管理中心 | `web/src/shared/ui/admin/**` | 3 个设置分区 + 5 个管理分区 + `api.ts` / `roles.ts` / `groups.ts` |
+| 后端 | `foray-server/**`、`foray-module-core/**` | 发票、通知、审计、偏好、成员目录、考勤热力图与排行；权限面 `FORAY_MENU_ACTIONS` |
+
+### 5.2 构建与测试
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 前端契约测试 | `python3 -m pytest tests -q --ignore tests/test_repo_harness.py` | **390 passed** |
+| 前端类型 | `cd web && npx vue-tsc --noEmit` | 无输出（0 错） |
+| 前端构建 | `cd web && npx vite build` | `built in 7.39s`，仅 chunk>500kB 提示 |
+| 后端构建 | `bash /tmp/build-foray.sh` | `BUILD SUCCESS` |
+| 后端正则单测 | `mvn ... -pl foray-server -am test` | 43 个用例全绿（发票 12 / 偏好 8 / checksum 6 / 切流探针 7 等） |
+
+### 5.3 真库回执
+
+- 5 张新表建成：`foray_notice`、`foray_notice_receiver`、`foray_audit_log`、`foray_procurement_invoice`、`foray_user_preference`。
+- 发票：`POST /foray/procurement/invoice/create` → `GET /invoice/list` 回执 `{"list":[{"amount":180.50,...}],"totalAmount":180.50,"count":1}`。
+- 通知：发布回执 `{"noticeId":1,"receiverCount":20,"deliveredCount":20,"failedCount":0,"pendingChannels":["feishu"]}`。
+- 偏好：`PUT /foray/preference` → `stored: true`。
+- 权限收敛：组长 `POST /foray/notice/publish` → `{"code":403}`、`GET /foray/audit/page` → `{"code":403}`，同时 `member/list`、`notice/my-page` 仍 200。
+- 总览口径：`procurement.pendingApproval` 与列表 `approvePending=true` 的 `total` 一致（都为 2）。
 
 ## 6. 预览与遗留问题
 
-见 §6 补充（桌面 1440 与手机 390 两档截图）。
+### 6.1 预览
+
+- 桌面 1440×980：工作台（13 卡）、采购、日程、考勤、设置、管理中心（操作审计页签）。
+- 手机 390×844：工作台、采购、日程、考勤——一级页单列堆叠，表格换卡片行，顶栏收成汉堡菜单。
+
+### 6.2 本轮修掉的四个真问题
+
+1. **深链 404**：`#/admin?tab=audit` 整串当路径查 `PAGES` 必然落空 → 新增 `pathOf()`，`/quality` 的重定向才是通的。
+2. **管理中心越权**：非站长走完 `isActionAllowed` 会落到末尾 `return true`，拿到 `foray:admin:notice`、`foray:admin:audit` → 改为管理中心只放行 `org/role/approval` 只读动作。
+3. **旧授权收不回来**：`assignRoleMenusKeepingExisting` 只增不减，改权限后重跑 seed 无效 → 增加 `managed` 范围回收，且只在自有菜单范围内回收。
+4. **总览待批复恒 0**：`leader_approval IS NULL` 对 `BIT(1) NOT NULL` 永远命不中，且谓词写死表名撞了别名（`ERROR 1054`）被 `catch → 0` 吞掉 → 谓词改成可传别名，`count()` 失败日志级别升为 error。
+
+### 6.3 遗留
+
+- 采购表在 1280px 以下需要横向滚动（列宽合计 1068px）；这是「不裁切必需功能」的取舍，与 `plan.md` 的移动端口径一致。
+- 工作台卡片布局按账号存偏好；换设备不跟随（偏好接口已接通，但「跨设备同步」要等服务端存储策略确定）。
+- 审计页的「变更摘要」里 `空 → x` 表示该字段此前没有值。

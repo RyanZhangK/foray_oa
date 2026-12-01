@@ -1,9 +1,13 @@
 package cn.foray.oa.server.controller.admin.procurement;
 
+import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementApproveLogRespVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementApproveReqVO;
+import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementInvoiceListRespVO;
+import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementInvoiceSaveReqVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementPageReqVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementRespVO;
 import cn.foray.oa.server.controller.admin.procurement.vo.ForayProcurementSaveReqVO;
+import cn.foray.oa.server.service.procurement.ForayProcurementInvoiceService;
 import cn.foray.oa.server.service.procurement.ForayProcurementService;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
@@ -44,6 +48,9 @@ public class ForayProcurementController {
 
     @Resource
     private ForayProcurementService procurementService;
+
+    @Resource
+    private ForayProcurementInvoiceService invoiceService;
 
     @PostMapping("/create")
     @Operation(summary = "创建采购单")
@@ -98,8 +105,37 @@ public class ForayProcurementController {
     @Operation(summary = "获得采购单的审批日志")
     @Parameter(name = "id", description = "采购单编号", required = true, example = "1")
     @PreAuthorize("@ss.hasPermission('foray:procurement:query')")
-    public CommonResult<List<ForayProcurementApproveReqVO>> getApproveLogs(@RequestParam("id") Long id) {
+    public CommonResult<List<ForayProcurementApproveLogRespVO>> getApproveLogs(@RequestParam("id") Long id) {
         return success(procurementService.getApproveLogs(id, SecurityFrameworkUtils.getLoginUserId()));
+    }
+
+    // ==================== 发票 ====================
+    // 发票单独用 foray:procurement:invoice 权限码：录入发票是财务对账动作，
+    // 与「能看采购单」不是一件事（组长 / 维护员 / 站长才有）。
+
+    @GetMapping("/invoice/list")
+    @Operation(summary = "获得采购单的发票列表")
+    @Parameter(name = "procurementId", description = "采购单编号", required = true, example = "12")
+    @PreAuthorize("@ss.hasPermission('foray:procurement:invoice')")
+    public CommonResult<ForayProcurementInvoiceListRespVO> getInvoiceList(
+            @RequestParam("procurementId") Long procurementId) {
+        return success(invoiceService.getInvoiceList(procurementId, SecurityFrameworkUtils.getLoginUserId()));
+    }
+
+    @PostMapping("/invoice/create")
+    @Operation(summary = "新增采购发票")
+    @PreAuthorize("@ss.hasPermission('foray:procurement:invoice')")
+    public CommonResult<Long> createInvoice(@Valid @RequestBody ForayProcurementInvoiceSaveReqVO reqVO) {
+        return success(invoiceService.createInvoice(reqVO, SecurityFrameworkUtils.getLoginUserId()));
+    }
+
+    @DeleteMapping("/invoice/delete")
+    @Operation(summary = "删除采购发票")
+    @Parameter(name = "id", description = "发票编号", required = true, example = "1")
+    @PreAuthorize("@ss.hasPermission('foray:procurement:invoice')")
+    public CommonResult<Boolean> deleteInvoice(@RequestParam("id") Long id) {
+        invoiceService.deleteInvoice(id, SecurityFrameworkUtils.getLoginUserId());
+        return success(true);
     }
 
 }

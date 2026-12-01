@@ -161,6 +161,17 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
     /** 「偏好设置」功能名：只落本人那一行，写权限不随角色收窄。 */
     private static final String PREFERENCE_FEATURE = "偏好设置";
 
+    /** 「管理中心」功能名：通知发布与操作审计含写操作，只给站长。 */
+    private static final String ADMIN_FEATURE = "管理中心";
+
+    /**
+     * 管理中心的只读分区。
+     *
+     * <p>`notice`（发全队通知）与 `audit`（含快照恢复）都是写操作，不进这张表——
+     * 界面上这两个页签对非站长本来就不显示，权限码层必须一致，否则组长能用 API 绕过去。
+     */
+    private static final Set<String> ADMIN_READ_ACTIONS = Set.of("org", "role", "approval");
+
     /** 功能名 → （yudao 菜单 path 用的英文段）。 */
     private static final Map<String, String> FORAY_MENU_KEYS = new LinkedHashMap<>();
 
@@ -331,6 +342,15 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             featureSort++;
         }
 
+        // 2.1 本轮由本服务管理的菜单编号集合：授权时只在这个集合内做「回收」，
+        //     免得把 yudao 原生菜单（可能有别的授权来源）一起清掉。
+        Set<Long> managedMenuIds = new HashSet<>();
+        managedMenuIds.add(rootMenuId);
+        featureMenus.values().forEach(managedMenuIds::add);
+        actionMenus.values().forEach(actions -> managedMenuIds.addAll(actions.values()));
+        Set<Long> bpmMenuIds = findMenuIdsByPermissions(existing);
+        managedMenuIds.addAll(bpmMenuIds);
+
         // 3. 授权：按角色分层给菜单
         List<String> grantedPermissions = new ArrayList<>();
         for (ForayRoleEnum roleEnum : ForayRoleEnum.listByLevel()) {
@@ -368,30 +388,36 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             //    判断口径跟 canApproveProcurement 一致 —— MEMBER/GUEST 进不了审批环节，
             //    给了也只是让侧栏多一个点进去就 403 的空壳。
             if (roleEnum.canApproveProcurement() || roleEnum == ForayRoleEnum.ADMIN) {
-                menuIds.addAll(findMenuIdsByPermissions(existing));
+                menuIds.addAll(bpmMenuIds);
             }
             final Long roleIdFinal = roleId;
             final Set<Long> menuIdsFinal = menuIds;
             // 授权必须在「当前租户」的上下文里执行，而不是 ignore 里：yudao 的 INSERT 靠
             // TenantContextHolder 自动补 tenant_id，ignore 时插入的是 tenant 0 的行；
             // 权限判定读的却是当前租户的行，tenant 0 的授权等于没授（实测踩过：表里 8 条，接口仍 403）
-            assignRoleMenusKeepingExisting(roleIdFinal, menuIdsFinal);
+            assignRoleMenusKeepingExisting(roleIdFinal, menuIdsFinal, managedMenuIds);
             grantedPermissions.add(roleEnum.getSystemRoleCode() + "=" + menuIdsFinal.size());
         }
         return grantedPermissions;
     }
 
     /**
-     * 给角色授权，但<b>只增不减</b>：先读该角色现有的菜单，并上本轮要给的，再整体提交。
+     * 给角色授权：补齐本轮该给的，并回收<b>本服务管理的菜单</b>里已经不该给的。
      *
      * <p>为什么不能只调 {@code permissionService.assignRoleMenu(roleId, menuIds)}：
      * 它是「全量覆盖」语义——{@code system_role_menu} 里那些不在 {@code menuIds} 中的行会被删掉。
      * 实测事故（2026-11-30）：新增「考勤管理 / 值日表」后跑 seed，五个 foray 角色原有的
-     * 业务按钮授权被清空，组长点签到直接 403。保留并集之后，seed 只负责「补齐」，
-     * 回收某个权限必须显式去管理后台取消，不会被一次例行 seed 顺手带走。
+     * 业务按钮授权被清空，组长点签到直接 403。
+     *
+     * <p>为什么又要回收：只增不减时，权限一旦授出去就再也收不回来——2026-12-01 把
+     * 「管理中心」的通知发布与操作审计收敛为站长专属，重跑 seed 后组长仍然能调
+     * {@code /foray/notice/publish}（老的 {@code system_role_menu} 行还在）。
+     * 所以回收范围限定在 {@code managed}（本服务建的根菜单 / 功能目录 / 按钮 / BPM 按钮），
+     * 既不整表覆盖，也不碰 yudao 原生菜单。
      */
-    private void assignRoleMenusKeepingExisting(Long roleId, Set<Long> menuIds) {
+    private void assignRoleMenusKeepingExisting(Long roleId, Set<Long> menuIds, Set<Long> managed) {
         Set<Long> merged = new HashSet<>(permissionService.getRoleMenuListByRoleId(Collections.singletonList(roleId)));
+        merged.removeIf(menuId -> managed.contains(menuId) && !menuIds.contains(menuId));
         merged.addAll(menuIds);
         // 必须显式带上租户编号：本方法在 TenantContextHolder 被 withTenantIgnore 清空的上下文里执行，
         // 此时 yudao 的 TenantBaseDO 不会自动填 tenant_id，插入出来的行是 tenant_id = 0。
@@ -436,6 +462,10 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         // 让他看全队的金额差异与人员待确认清单既没有职责依据，也会让清单变成公共阅读物
         if (MIGRATION_FEATURE.equals(featureName) && roleEnum != ForayRoleEnum.MAINTAINER) {
             return false;
+        }
+        // 管理中心：站长全权；组长与维护员只能看组织 / 角色 / 审批三个只读分区
+        if (ADMIN_FEATURE.equals(featureName)) {
+            return ADMIN_READ_ACTIONS.contains(action);
         }
         if (roleEnum == ForayRoleEnum.GUEST) {
             return "query".equals(action);
