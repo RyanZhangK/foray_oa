@@ -278,6 +278,25 @@
   background: var(--c-paper);
 }
 
+/* 进入系统的淡入：登录成功后主界面平滑出现（一次性，非循环）。 */
+@keyframes app-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell {
+    animation: app-enter var(--t-entrance) var(--ease-out) both;
+  }
+}
+
 /* ---- Mobile drawer ------------------------------------------------------------------------- */
 .side-backdrop {
   display: none;

@@ -28,13 +28,24 @@ const navOpen = ref(false);
 /** 登录态：先探活再裁决；令牌失效时 loadProfile 会清会话并返回 null。 */
 const user = ref<LoginUser | null>(null);
 const authChecking = ref(false);
+const entering = ref(false);
 const loggedIn = computed(() => user.value !== null);
 
-function onLoginDone(): void {
-  user.value = getLoginUser();
-  void loadProfile().then((profile) => {
+/** 进入系统的最短缓冲时长：保证加载动画可见，而非一闪而过。 */
+const ENTER_MIN_MS = 450;
+function tick(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function onLoginDone(): Promise<void> {
+  entering.value = true;
+  try {
+    user.value = getLoginUser();
+    const [profile] = await Promise.all([loadProfile(), tick(ENTER_MIN_MS)]);
     if (profile) user.value = profile;
-  });
+  } finally {
+    entering.value = false;
+  }
 }
 
 // 刷新后只剩令牌：先探活一次再决定给主界面还是登录页，避免「令牌已失效却仍显示主界面、接口全 401」。
@@ -87,6 +98,7 @@ const page = computed(() => PAGES[current.value]);
 
 <template>
   <div v-if="authChecking" class="auth-boot" v-loading="true" element-loading-text="正在验证登录状态…"></div>
+  <div v-else-if="entering" class="auth-boot" v-loading="true" element-loading-text="正在进入系统…"></div>
   <LoginPage v-else-if="!loggedIn" @done="onLoginDone" />
 
   <div v-else class="app-shell" :class="{ 'nav-open': navOpen }">
