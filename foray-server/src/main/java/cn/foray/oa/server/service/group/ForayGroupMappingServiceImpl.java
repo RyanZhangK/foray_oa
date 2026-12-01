@@ -620,7 +620,12 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
      */
     public Map<String, Long> resolveMyDeptIds(Long userId) {
         Map<String, Long> result = new LinkedHashMap<>();
-        for (ForayGroupEnum group : getUserGroups(userId)) {
+        // 站长与维护员本身不在任何一个项目组里，按人查只会得到空 map；
+        // 但他们的可见范围是全部组，管理中心要按组显示 deptId、成员查询也要用它当入参。
+        // 因此「可见全部组」的角色直接展开全部组的部门编号。
+        ForayRoleEnum role = resolveRole(userId);
+        boolean allGroups = role != null && role.canViewAllGroups();
+        for (ForayGroupEnum group : allGroups ? ForayGroupEnum.list() : getUserGroups(userId)) {
             Long deptId = resolveDeptId(group);
             if (deptId != null) {
                 result.put(group.getName(), deptId);

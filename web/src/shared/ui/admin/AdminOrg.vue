@@ -262,10 +262,7 @@ function retryMembers(): void {
           <p class="sec-title">成员操作</p>
           <el-tag size="small" type="warning" effect="plain" disable-transitions>全部待接入</el-tag>
         </div>
-        <p class="t-sm">
-          成员状态、转组、负责人交接（含离开后待办归属）都需要写接口。接口清单在上方「成员名单」的待接入说明里；
-          这些按钮先以禁用态占位，接通后才会变成可点。
-        </p>
+        <p class="t-sm">转组、停用、交接都要改待办归属，接口未就绪前保持禁用。</p>
         <div class="row sec-actions">
           <el-tooltip content="待接入：需要 PUT /foray/member/status" placement="top">
             <span class="pending-action" tabindex="0">
