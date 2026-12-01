@@ -8,9 +8,11 @@
 import { computed } from "vue";
 import { formatAmount, type PageResult, type ProcurementRow } from "../../../api/foray";
 import WorkbenchCard from "../WorkbenchCard.vue";
-import { cardState } from "../helpers";
+import { cardState, rowLimit } from "../helpers";
 import { useWorkbenchQuery } from "../useWorkbenchQuery";
 
+const props = defineProps<{ rows?: number }>();
+const limit = rowLimit(props.rows, 4);
 const PAGE_SIZE = 20;
 const { data, error, loading, reload } = useWorkbenchQuery<PageResult<ProcurementRow>>(
   `/procurement/page?pageNo=1&pageSize=${PAGE_SIZE}&approvePending=true`,
@@ -38,7 +40,7 @@ const truncated = computed(() => total.value > PAGE_SIZE);
     @retry="reload"
   >
     <ul class="wb-list">
-      <li v-for="row in rows.slice(0, 4)" :key="row.id" class="wb-row">
+      <li v-for="row in rows.slice(0, limit)" :key="row.id" class="wb-row">
         <span class="wb-row__name">{{ row.name }}</span>
         <span class="wb-row__meta">{{ formatAmount(row.totalPrice) }} 元</span>
       </li>

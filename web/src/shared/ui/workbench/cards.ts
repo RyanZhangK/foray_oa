@@ -4,7 +4,7 @@
  * 增加一张卡 = 在这里加一条 + 在 registry.ts 里挂组件，页面不感知。
  * 编号沿用个人工作台卡片表（W01~W13），编号同时是布局持久化的主键。
  */
-import type { Role } from "./types";
+import type { CardSize, Role } from "./types";
 
 export interface CardMeta {
   /** W01~W13，同时是布局序列化里的 id，不要改。 */
@@ -22,6 +22,11 @@ export interface CardMeta {
   perms?: string[];
   /** 额外角色限制；一般不用，权限码足够表达时优先用权限码。 */
   roles?: Role[];
+  /**
+   * 默认宽度档位（12 列基数）。用户可在卡片管理里改，这里只给「这张卡默认该多大」：
+   * 列表类给宽或中，单数字类给小，跨全组汇总给通栏。
+   */
+  size: CardSize;
 }
 
 export const CARDS: CardMeta[] = [
@@ -31,6 +36,7 @@ export const CARDS: CardMeta[] = [
     note: "数据来源：/foray/workbench/summary 的未完成事项；没有待办或还没接活时为空。",
     href: "/tasks",
     perms: ["foray:task:query"],
+    size: "md",
   },
   {
     id: "W02",
@@ -38,6 +44,7 @@ export const CARDS: CardMeta[] = [
     note: "数据来源：/foray/workbench/summary 的逾期/临期口径；两个数字都是 0 时为空。",
     href: "/tasks",
     perms: ["foray:task:query"],
+    size: "md",
   },
   {
     id: "W03",
@@ -45,6 +52,7 @@ export const CARDS: CardMeta[] = [
     note: "数据来源：/foray/workbench/summary 的 nextDueBoundary；没有带截止时间的事实时为空。",
     href: "/tasks",
     perms: ["foray:task:query"],
+    size: "sm",
   },
   {
     id: "W04",
@@ -53,6 +61,7 @@ export const CARDS: CardMeta[] = [
     href: "/attendance",
     menus: ["/attendance"],
     perms: ["foray:attendance:query"],
+    size: "sm",
   },
   {
     id: "W05",
@@ -61,6 +70,7 @@ export const CARDS: CardMeta[] = [
     href: "/attendance",
     menus: ["/attendance"],
     perms: ["foray:attendance:punch", "foray:attendance:query"],
+    size: "sm",
   },
   {
     id: "W06",
@@ -69,6 +79,7 @@ export const CARDS: CardMeta[] = [
     href: "/procurement",
     menus: ["/procurement"],
     perms: ["foray:procurement:approve"],
+    size: "md",
   },
   {
     id: "W07",
@@ -77,6 +88,7 @@ export const CARDS: CardMeta[] = [
     href: "/procurement",
     menus: ["/procurement"],
     perms: ["foray:procurement:query"],
+    size: "md",
   },
   {
     id: "W08",
@@ -85,6 +97,7 @@ export const CARDS: CardMeta[] = [
     href: "/schedule",
     menus: ["/schedule"],
     perms: ["foray:schedule:query"],
+    size: "md",
   },
   {
     id: "W09",
@@ -92,6 +105,7 @@ export const CARDS: CardMeta[] = [
     note: "数据来源：/foray/milestone/page（按目标时间升序展示）；没有里程碑时为空。",
     href: "/projects",
     perms: ["foray:milestone:query"],
+    size: "sm",
   },
   {
     id: "W10",
@@ -99,6 +113,7 @@ export const CARDS: CardMeta[] = [
     note: "通知服务未接通：没有对应只读接口，卡片只放入口说明，不编造未读消息。",
     href: "/settings",
     hrefNeedsMenu: "/settings",
+    size: "sm",
   },
   {
     id: "W11",
@@ -107,6 +122,7 @@ export const CARDS: CardMeta[] = [
     href: "/settings",
     hrefNeedsMenu: "/settings",
     perms: ["foray:migration:query"],
+    size: "md",
   },
   {
     id: "W12",
@@ -115,6 +131,7 @@ export const CARDS: CardMeta[] = [
     href: "/admin",
     hrefNeedsMenu: "/admin",
     perms: ["foray:project:query"],
+    size: "xl",
   },
   {
     id: "W13",
@@ -122,6 +139,7 @@ export const CARDS: CardMeta[] = [
     note: "数据来源：/foray/project/page?status=进行中 的前 5 个项目；本组没有在研项目时为空。",
     href: "/projects",
     perms: ["foray:project:query"],
+    size: "md",
   },
 ];
 

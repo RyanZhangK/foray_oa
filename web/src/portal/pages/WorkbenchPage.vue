@@ -22,7 +22,7 @@ import {
 } from "../../shared/api/foray";
 import CardManagerDrawer from "../../shared/ui/workbench/CardManagerDrawer.vue";
 import WeekHoursCard from "../../shared/ui/workbench/cards/WeekHoursCard.vue";
-import { cardMeta } from "../../shared/ui/workbench/cards";
+import { CARD_MAP, cardMeta } from "../../shared/ui/workbench/cards";
 import { cardComponent } from "../../shared/ui/workbench/registry";
 import { defaultLayout, knownCardIds, loadLayout, revalidateLayout, saveLayout } from "../../shared/ui/workbench/layout";
 import {
@@ -32,7 +32,8 @@ import {
   normalizeRole,
 } from "../../shared/ui/workbench/permissions";
 import { invalidateWorkbenchCache, useWorkbenchQuery } from "../../shared/ui/workbench/useWorkbenchQuery";
-import type { LayoutEntry, LayoutSource, Role, WorkbenchAccess } from "../../shared/ui/workbench/types";
+import { SIZE_TEXT, SIZE_ROWS } from "../../shared/ui/workbench/types";
+import type { CardSize, LayoutEntry, LayoutSource, Role, WorkbenchAccess } from "../../shared/ui/workbench/types";
 
 const ROLE_TEXT: Record<Role, string> = {
   admin: "站长",
@@ -149,10 +150,22 @@ async function persist(): Promise<void> {
   savedAt.value = result.savedAt;
 }
 
-/** 页面代取的卡接 summary/考勤；其余卡自己取数，不额外传数据。 */
+/** 某张卡当前占几行——档位越大，列表类卡片一次多显示几条。 */
+function rowsFor(id: string): number {
+  const size = entries.value.find((entry) => entry.id === id)?.size ?? CARD_MAP[id]?.size ?? "md";
+  return SIZE_ROWS[size];
+}
+
+/**
+ * 页面代取的卡接 summary/考勤；其余卡自己取数，不额外传数据。
+ *
+ * rows 只传给「列表类」卡片：数字类卡片放大后是字号变大，不是多几行空白。
+ */
+const LIST_CARDS = new Set(["W01", "W02", "W06", "W08", "W09", "W11", "W13"]);
+
 function propsFor(id: string): Record<string, unknown> {
   if (id === "W01" || id === "W02" || id === "W03") {
-    return { summary: data.value, loading: summaryLoading.value, error: summaryError.value };
+    return { summary: data.value, loading: summaryLoading.value, error: summaryError.value, rows: rowsFor(id) };
   }
   if (id === "W05") {
     return {
@@ -163,7 +176,7 @@ function propsFor(id: string): Record<string, unknown> {
       error: punchError.value || attendanceError.value,
     };
   }
-  return {};
+  return LIST_CARDS.has(id) ? { rows: rowsFor(id) } : {};
 }
 
 /** W12 的「查看全部」指向 /admin，队员没有这个一级页入口时不渲染链接。 */
@@ -176,6 +189,7 @@ function extraPropsFor(id: string): Record<string, unknown> {
 function moveVisible(from: number, to: number): void {
   const list = visibleEntries.value;
   if (from < 0 || to < 0 || from >= list.length || to >= list.length) return;
+  const sizes = new Map(entries.value.map((entry) => [entry.id, entry.size]));
   const ids = list.map((entry) => entry.id);
   const [moved] = ids.splice(from, 1);
   ids.splice(to, 0, moved);
@@ -183,7 +197,8 @@ function moveVisible(from: number, to: number): void {
   let cursor = 0;
   for (let index = 0; index < next.length; index += 1) {
     if (next[index].visible) {
-      next[index] = { id: ids[cursor], visible: true };
+      const id = ids[cursor];
+      next[index] = { id, visible: true, size: sizes.get(id) ?? CARD_MAP[id]?.size ?? "md" };
       cursor += 1;
     }
   }
@@ -237,11 +252,21 @@ function toggleCard(id: string, visible: boolean): void {
   if (entries.value.some((entry) => entry.id === id)) {
     entries.value = entries.value.map((entry) => (entry.id === id ? { ...entry, visible } : entry));
   } else {
-    entries.value = [...entries.value, { id, visible }];
+    entries.value = [...entries.value, { id, visible, size: CARD_MAP[id]?.size ?? "md" }];
   }
   announcement.value = visible
     ? `「${cardMeta(id)?.name ?? id}」已加入工作台`
     : `「${cardMeta(id)?.name ?? id}」已从工作台隐藏`;
+  void persist();
+}
+
+/** 改档位：只动这一张卡的宽度，顺序不变；落盘走同一份偏好。 */
+function setCardSize(id: string, size: CardSize): void {
+  const meta = cardMeta(id);
+  if (!meta || !entries.value.some((entry) => entry.id === id)) return;
+  if (entries.value.some((entry) => entry.id === id && entry.size === size)) return;
+  entries.value = entries.value.map((entry) => (entry.id === id ? { ...entry, size } : entry));
+  announcement.value = `「${meta.name}」宽度已改为${SIZE_TEXT[size]}`;
   void persist();
 }
 
@@ -302,7 +327,10 @@ onBeforeUnmount(() => {
         v-for="entry in visibleEntries"
         :key="entry.id"
         class="wb-slot"
-        :class="{ 'is-dragging': draggingId === entry.id, 'is-drop-target': dropTargetId === entry.id && draggingId !== entry.id }"
+        :class="[
+          `size-${entry.size}`,
+          { 'is-dragging': draggingId === entry.id, 'is-drop-target': dropTargetId === entry.id && draggingId !== entry.id },
+        ]"
         tabindex="0"
         role="group"
         :aria-label="`${cardMeta(entry.id)?.name ?? entry.id}，第 ${visibleEntries.indexOf(entry) + 1} 张，共 ${visibleEntries.length} 张`"
@@ -353,6 +381,7 @@ onBeforeUnmount(() => {
       :saved-at="savedAt"
       @update:open="drawerOpen = $event"
       @toggle="toggleCard"
+      @size="setCardSize"
       @reset="resetLayout"
     />
   </main>

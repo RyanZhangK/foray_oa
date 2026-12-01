@@ -3,12 +3,13 @@
 import { computed } from "vue";
 import type { WorkbenchResp } from "../../../api/foray";
 import WorkbenchCard from "../WorkbenchCard.vue";
-import { cardState, stamp } from "../helpers";
+import { cardState, rowLimit, stamp } from "../helpers";
 
-const props = defineProps<{ summary: WorkbenchResp | null; loading: boolean; error: string }>();
+const props = defineProps<{ summary: WorkbenchResp | null; loading: boolean; error: string; rows?: number }>();
 defineEmits<{ (event: "retry"): void }>();
 
-const rows = computed(() => (props.summary?.items ?? []).slice(0, 4));
+const limit = computed(() => rowLimit(props.rows, 4));
+const rows = computed(() => (props.summary?.items ?? []).slice(0, limit.value));
 const state = computed(() => cardState(props.loading, props.error, openCount.value > 0));
 const updatedAt = computed(() => (props.summary ? `数据截至 ${stamp(props.summary.summary.sampledAt)}` : ""));
 const openCount = computed(() => props.summary?.summary.openCount ?? 0);

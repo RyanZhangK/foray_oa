@@ -8,7 +8,7 @@
 import { computed } from "vue";
 import type { PageResult } from "../../../api/foray";
 import WorkbenchCard from "../WorkbenchCard.vue";
-import { cardState, daysUntil, stamp } from "../helpers";
+import { cardState, daysUntil, rowLimit, stamp } from "../helpers";
 import { useWorkbenchQuery } from "../useWorkbenchQuery";
 
 interface MilestoneRow {
@@ -20,6 +20,9 @@ interface MilestoneRow {
   targetDate: string | null;
 }
 
+const props = defineProps<{ rows?: number }>();
+const limit = rowLimit(props.rows, 3);
+
 const { data, error, loading, reload } = useWorkbenchQuery<PageResult<MilestoneRow>>(
   "/milestone/page?pageNo=1&pageSize=20",
 );
@@ -28,7 +31,7 @@ const rows = computed(() =>
   [...(data.value?.list ?? [])]
     .filter((row) => row.targetTime !== null)
     .sort((a, b) => (a.targetTime ?? 0) - (b.targetTime ?? 0))
-    .slice(0, 3),
+    .slice(0, limit),
 );
 const state = computed(() => cardState(loading.value && !data.value, error.value, rows.value.length > 0));
 const nearest = computed(() => rows.value[0] ?? null);

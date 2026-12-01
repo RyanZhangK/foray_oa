@@ -27,6 +27,16 @@ export function isoLocal(date: Date): string {
   );
 }
 
+/**
+ * 卡片一次显示几行：跟着宽度档位走，缺省用该卡自己的默认值。
+ * 上限 20 与后端列表页大小对齐，避免档位写坏时拉一整页。
+ */
+export function rowLimit(rows: number | undefined, fallback: number): number {
+  const value = Number(rows);
+  if (!Number.isFinite(value) || value < 1) return fallback;
+  return Math.min(Math.floor(value), 20);
+}
+
 export function cardState(loading: boolean, error: string, hasContent: boolean): CardState {
   if (error) return "error";
   if (loading) return "loading";

@@ -3,11 +3,14 @@
 import { computed } from "vue";
 import { scheduleSpanText, type PageResult, type ScheduleRow } from "../../../api/foray";
 import WorkbenchCard from "../WorkbenchCard.vue";
-import { cardState, isoLocal } from "../helpers";
+import { cardState, isoLocal, rowLimit } from "../helpers";
 import { useWorkbenchQuery } from "../useWorkbenchQuery";
 
 const DAY_MS = 86_400_000;
 const WINDOW_DAYS = 7;
+
+const props = defineProps<{ rows?: number }>();
+const limit = rowLimit(props.rows, 4);
 
 const now = new Date();
 const windowEnd = new Date(now.getTime() + WINDOW_DAYS * DAY_MS);
@@ -15,7 +18,7 @@ const { data, error, loading, reload } = useWorkbenchQuery<PageResult<ScheduleRo
   `/schedule/page?pageNo=1&pageSize=20&startFrom=${isoLocal(now)}&startTo=${isoLocal(windowEnd)}`,
 );
 
-const rows = computed(() => (data.value?.list ?? []).slice(0, 4));
+const rows = computed(() => (data.value?.list ?? []).slice(0, limit));
 const state = computed(() => cardState(loading.value && !data.value, error.value, rows.value.length > 0));
 </script>
 

@@ -10,8 +10,9 @@ import { computed } from "vue";
 import { formatStamp } from "../../api/foray";
 import { CARDS, cardMeta } from "./cards";
 import { canSee } from "./permissions";
+import { CARD_SIZES, SIZE_TEXT } from "./types";
 import type { CardMeta } from "./cards";
-import type { LayoutEntry, WorkbenchAccess } from "./types";
+import type { CardSize, LayoutEntry, WorkbenchAccess } from "./types";
 
 const props = defineProps<{
   open: boolean;
@@ -23,10 +24,17 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: "update:open", value: boolean): void;
   (event: "toggle", id: string, visible: boolean): void;
+  (event: "size", id: string, size: CardSize): void;
   (event: "reset"): void;
 }>();
 
 const visibleSet = computed(() => new Set(props.entries.filter((entry) => entry.visible).map((entry) => entry.id)));
+const sizeMap = computed(() => new Map(props.entries.map((entry) => [entry.id, entry.size])));
+
+/** 未加入工作台的卡不显示档位选择——对着一张不在墙上的卡调宽度没有意义。 */
+function sizeOf(card: CardMeta): CardSize {
+  return sizeMap.value.get(card.id) ?? card.size;
+}
 const layoutIds = computed(() => new Set(props.entries.map((entry) => entry.id)));
 
 const usable = computed<CardMeta[]>(() => (props.access ? CARDS.filter((card) => canSee(card, props.access as WorkbenchAccess)) : []));
@@ -65,12 +73,27 @@ const syncText = computed(() => {
     <ul class="wb-drawer-list">
       <!-- 数据来源放 title：抽屉是用户操作面，不为工程口径铺一整列小字。 -->
       <li v-for="card in ordered" :key="card.id" class="wb-drawer-item" :title="card.note">
-        <el-checkbox
-          :model-value="visibleSet.has(card.id)"
-          @change="emit('toggle', card.id, $event === true)"
-        >
-          {{ card.id }} {{ card.name }}
-        </el-checkbox>
+        <div class="wb-drawer-row">
+          <el-checkbox
+            :model-value="visibleSet.has(card.id)"
+            @change="emit('toggle', card.id, $event === true)"
+          >
+            {{ card.id }} {{ card.name }}
+          </el-checkbox>
+          <div v-if="visibleSet.has(card.id)" class="wb-size-pick" role="group" :aria-label="`${card.name} 宽度`">
+            <button
+              v-for="size in CARD_SIZES"
+              :key="size"
+              type="button"
+              class="wb-size-btn"
+              :class="{ 'is-active': sizeOf(card) === size }"
+              :aria-pressed="sizeOf(card) === size"
+              @click="emit('size', card.id, size)"
+            >
+              {{ SIZE_TEXT[size] }}
+            </button>
+          </div>
+        </div>
       </li>
     </ul>
 
@@ -85,6 +108,62 @@ const syncText = computed(() => {
 </template>
 
 <style scoped>
+.wb-drawer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+/* 四档宽度用一排小按钮，键盘 Tab 即可逐档切换，不依赖鼠标拖拽把手。 */
+.wb-size-pick {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--c-divider);
+  border-radius: var(--radius-xs);
+}
+
+.wb-size-btn {
+  min-width: 40px;
+  min-height: 28px;
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--c-text-3);
+  font: inherit;
+  font-size: var(--fs-12);
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease-soft),
+    color var(--t-fast) var(--ease-soft);
+}
+
+.wb-size-btn:hover {
+  background: var(--c-hover);
+  color: var(--c-ink);
+}
+
+.wb-size-btn.is-active {
+  background: var(--c-primary-soft);
+  color: var(--c-primary-text);
+  font-weight: 600;
+}
+
+.wb-size-btn:focus-visible {
+  outline: 2px solid var(--c-primary-line);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-size-btn {
+    transition: none;
+  }
+}
+
 .wb-drawer-foot {
   display: flex;
   justify-content: flex-end;

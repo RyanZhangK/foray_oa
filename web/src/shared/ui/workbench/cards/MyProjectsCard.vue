@@ -3,11 +3,15 @@
 import { computed } from "vue";
 import type { PageResult, ProjectRow } from "../../../api/foray";
 import WorkbenchCard from "../WorkbenchCard.vue";
-import { cardState } from "../helpers";
+import { cardState, rowLimit } from "../helpers";
 import { useWorkbenchQuery } from "../useWorkbenchQuery";
 
+const props = defineProps<{ rows?: number }>();
+/** 项目卡的行数就是请求条数：卡放大时真的多取几个项目，而不是放大空白。 */
+const limit = rowLimit(props.rows, 5);
+
 const { data, error, loading, reload } = useWorkbenchQuery<PageResult<ProjectRow>>(
-  "/project/page?pageNo=1&pageSize=5&status=%E8%BF%9B%E8%A1%8C%E4%B8%AD",
+  `/project/page?pageNo=1&pageSize=${limit}&status=%E8%BF%9B%E8%A1%8C%E4%B8%AD`,
 );
 
 const total = computed(() => data.value?.total ?? 0);

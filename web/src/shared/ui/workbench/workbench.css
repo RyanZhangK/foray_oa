@@ -3,16 +3,71 @@
    颜色 / 字号 / 间距 / 圆角 / 时长都不写死，动效只用 --t-fast / --t-base。
    ========================================================================== */
 
+/*
+ * 12 列基数的格栅（与 01-product.md 的桌面网格口径一致）：卡片按档位占
+ * 4/6/8/12 列，面积即信息量。
+ *
+ * 只分宽度不分高度：行高由同一行里最高的卡决定，其余卡靠 .wb-foot 的
+ * margin-top:auto 把页脚压到行底，短卡多出来的空间落在正文与页脚之间，
+ * 读起来是一块留白而不是错位。若改成各按内容撑开，行底会参差不齐。
+ */
 .wb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: var(--sp-4);
   align-items: stretch;
 }
 
+/* 兜底：档位缺失时按「中」渲染，不会出现占满整行的意外。 */
+.wb-slot {
+  grid-column: span 6;
+}
+
+.wb-slot.size-sm {
+  grid-column: span 4;
+}
+
+.wb-slot.size-md {
+  grid-column: span 6;
+}
+
+.wb-slot.size-lg {
+  grid-column: span 8;
+}
+
+.wb-slot.size-xl {
+  grid-column: span 12;
+}
+
+/* 中等宽度收成 8 列：小与中都变半宽，宽与通栏占满，避免出现 1/12 的窄条。 */
+@media (max-width: 1200px) {
+  .wb-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+
+  .wb-slot.size-sm,
+  .wb-slot.size-md {
+    grid-column: span 4;
+  }
+
+  .wb-slot.size-lg,
+  .wb-slot.size-xl {
+    grid-column: span 8;
+  }
+}
+
+/* 手机上档位一律失效：单列铺满，宁可纵向长也不横向裁切。 */
 @media (max-width: 900px) {
   .wb-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wb-slot,
+  .wb-slot.size-sm,
+  .wb-slot.size-md,
+  .wb-slot.size-lg,
+  .wb-slot.size-xl {
+    grid-column: span 1;
   }
 }
 

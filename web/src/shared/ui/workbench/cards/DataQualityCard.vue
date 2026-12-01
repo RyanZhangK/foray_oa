@@ -8,8 +8,11 @@
 import { computed } from "vue";
 import type { QualityResp } from "../../../api/foray";
 import WorkbenchCard from "../WorkbenchCard.vue";
-import { cardState, stamp } from "../helpers";
+import { cardState, rowLimit, stamp } from "../helpers";
 import { useWorkbenchQuery } from "../useWorkbenchQuery";
+
+const props = defineProps<{ rows?: number }>();
+const limit = rowLimit(props.rows, 4);
 
 const { data, error, loading, reload } = useWorkbenchQuery<QualityResp>("/migration/quality");
 
@@ -46,7 +49,7 @@ const badge = computed(() => (issues.value > 0 ? `${issues.value} 未解决` : "
     @retry="reload"
   >
     <ul class="wb-list">
-      <li v-for="check in failing.slice(0, 4)" :key="check.key" class="wb-row is-late">
+      <li v-for="check in failing.slice(0, limit)" :key="check.key" class="wb-row is-late">
         <span class="wb-row__name">{{ check.label }}</span>
         <span class="wb-row__meta">命中 {{ check.count }} 条</span>
       </li>

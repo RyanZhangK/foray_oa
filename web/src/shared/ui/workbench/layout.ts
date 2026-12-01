@@ -10,15 +10,18 @@ import { forayFetch } from "../../element/theme";
 import { forayGet } from "../../api/foray";
 import { CARDS, CARD_MAP, DEFAULT_ORDER } from "./cards";
 import { canSee } from "./permissions";
-import type { LayoutEntry, LayoutSource, Role, WorkbenchAccess } from "./types";
+import { isCardSize } from "./types";
+import type { CardSize, LayoutEntry, LayoutSource, Role, WorkbenchAccess } from "./types";
 
 /** 与 01-product.md 约定的本机键名一致，方便灰度和排障时直接看。 */
 const STORAGE_KEY = "foray.workbenchLayout";
-const LAYOUT_VERSION = 1;
+/** v1 只有 id + visible；v2 起多一个宽度档位。读 v1 时档位回落到卡片默认值。 */
+const LAYOUT_VERSION = 2;
 
 interface StoredEntry {
   id: string;
   visible: boolean;
+  size?: string;
 }
 
 interface StoredLayout {
@@ -29,9 +32,15 @@ interface StoredLayout {
 export function serializeLayout(entries: LayoutEntry[]): string {
   const payload: StoredLayout = {
     version: LAYOUT_VERSION,
-    cards: entries.map((entry) => ({ id: entry.id, visible: entry.visible })),
+    cards: entries.map((entry) => ({ id: entry.id, visible: entry.visible, size: entry.size })),
   };
   return JSON.stringify(payload);
+}
+
+/** 档位缺失或不认识时用卡片默认值，绝不让坏数据把整份布局丢掉。 */
+function sizeOf(id: string, raw: unknown): CardSize {
+  if (isCardSize(raw)) return raw;
+  return CARD_MAP[id]?.size ?? "md";
 }
 
 /** 解析历史布局：未知 id 丢弃、重复 id 只留第一次出现，坏数据不抛错。 */
@@ -52,7 +61,8 @@ export function parseLayout(raw: string | null | undefined, knownIds: Set<string
       const visible = typeof item === "string" ? true : (item as Partial<StoredEntry> | null)?.visible !== false;
       if (typeof id !== "string" || !knownIds.has(id) || seen.has(id)) continue;
       seen.add(id);
-      entries.push({ id, visible });
+      const size = typeof item === "string" ? undefined : (item as Partial<StoredEntry> | null)?.size;
+      entries.push({ id, visible, size: sizeOf(id, size) });
     }
     return entries.length > 0 ? entries : null;
   } catch {
@@ -66,11 +76,13 @@ export function defaultLayout(role: Role, access: WorkbenchAccess): LayoutEntry[
   const visible = new Set(CARDS.filter((card) => canSee(card, access)).map((card) => card.id));
   const entries: LayoutEntry[] = [];
   for (const id of order) {
-    if (visible.has(id) && !entries.some((entry) => entry.id === id)) entries.push({ id, visible: true });
+    if (visible.has(id) && !entries.some((entry) => entry.id === id)) {
+      entries.push({ id, visible: true, size: CARD_MAP[id]?.size ?? "md" });
+    }
   }
   for (const card of CARDS) {
     if (visible.has(card.id) && !entries.some((entry) => entry.id === card.id)) {
-      entries.push({ id: card.id, visible: true });
+      entries.push({ id: card.id, visible: true, size: card.size });
     }
   }
   return entries;
@@ -86,7 +98,7 @@ export function revalidateLayout(
   for (const entry of entries) {
     const meta = CARD_MAP[entry.id];
     if (meta && canSee(meta, access)) {
-      kept.push({ id: entry.id, visible: entry.visible });
+      kept.push({ id: entry.id, visible: entry.visible, size: entry.size });
     } else {
       dropped.push(entry.id);
     }
