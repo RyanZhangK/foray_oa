@@ -1,0 +1,613 @@
+package cn.iocoder.yudao.module.foray.attendance.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
+import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceSettleResultRespVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekRespVO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceDayRowDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceLeaveDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendancePunchDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceSettlementLogDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceWeeklySummaryDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceDayRowMapper;
+import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceLeaveMapper;
+import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendancePunchMapper;
+import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceSettlementLogMapper;
+import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceWeeklySummaryMapper;
+import cn.iocoder.yudao.module.foray.attendance.service.duty.ForayAttendanceDutyService;
+import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleService;
+import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleServiceImpl;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceSettlementSourceEnum;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekServiceImpl;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.test.util.ReflectionTestUtils;
+
+/**
+ * 周结算 Service 的行为测试（Mockito，不连库）。
+ *
+ * <p>覆盖的是「结算语义」而不是「SQL 是否正确」：快照只追加、指纹未变不新增、
+ * 单用户失败隔离、整周请假、跨日切分。断言都打在"插入了几条、版本号是多少、数字对不对"上。
+ */
+class ForayAttendanceWeekServiceTest {
+
+    private static final LocalDate MONDAY = LocalDate.of(2026, 11, 30);
+    private static final Long USER_ID = 1024L;
+
+    private final ForayAttendancePunchMapper punchMapper = mock(ForayAttendancePunchMapper.class);
+    private final ForayAttendanceLeaveMapper leaveMapper = mock(ForayAttendanceLeaveMapper.class);
+    private final ForayAttendanceWeeklySummaryMapper summaryMapper = mock(ForayAttendanceWeeklySummaryMapper.class);
+    private final ForayAttendanceDayRowMapper dayRowMapper = mock(ForayAttendanceDayRowMapper.class);
+    private final ForayAttendanceSettlementLogMapper settlementLogMapper = mock(ForayAttendanceSettlementLogMapper.class);
+    private final ForayAttendanceRuleService ruleService = mock(ForayAttendanceRuleService.class);
+    private final ForayAttendanceDutyService dutyService = mock(ForayAttendanceDutyService.class);
+
+    private ForayAttendanceWeekServiceImpl weekService;
+
+    @BeforeEach
+    void setUp() {
+        weekService = new ForayAttendanceWeekServiceImpl();
+        ReflectionTestUtils.setField(weekService, "punchMapper", punchMapper);
+        ReflectionTestUtils.setField(weekService, "leaveMapper", leaveMapper);
+        ReflectionTestUtils.setField(weekService, "summaryMapper", summaryMapper);
+        ReflectionTestUtils.setField(weekService, "dayRowMapper", dayRowMapper);
+        ReflectionTestUtils.setField(weekService, "settlementLogMapper", settlementLogMapper);
+        ReflectionTestUtils.setField(weekService, "ruleService", ruleService);
+        ReflectionTestUtils.setField(weekService, "dutyService", dutyService);
+
+        when(ruleService.getEffectiveRule()).thenReturn(ForayAttendanceRuleDO.builder()
+                .id(1L).name("default").requiredMinutesPerWeek(1800).status(0).build());
+        AtomicLong ids = new AtomicLong(1000);
+        when(summaryMapper.insert(any(ForayAttendanceWeeklySummaryDO.class))).thenAnswer(invocation -> {
+            ForayAttendanceWeeklySummaryDO record = invocation.getArgument(0);
+            record.setId(ids.incrementAndGet());
+            return 1;
+        });
+        when(dayRowMapper.insert(any(ForayAttendanceDayRowDO.class))).thenAnswer(invocation -> {
+            ForayAttendanceDayRowDO row = invocation.getArgument(0);
+            row.setId(ids.incrementAndGet());
+            return 1;
+        });
+        when(settlementLogMapper.insert(any(ForayAttendanceSettlementLogDO.class))).thenReturn(1);
+        // R2-2：默认「没有请假」，而不是依赖生产代码对 null 的兜底——
+        // 否则哪天生产去掉了 null 保护，这里会以 NPE 的形式惊动无关的用例
+        when(leaveMapper.selectListByUserIdAndDateRange(anyLong(), any(), any())).thenReturn(List.of());
+    }
+
+    // ==================== 快照追加 ====================
+
+    @Test
+    @DisplayName("首次结算：写入版本 1 + 7 行逐日明细")
+    void firstSettlementCreatesVersionOneWithSevenDayRows() {
+        stubPunches(USER_ID, thirtyHours(MONDAY));
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of());
+
+        ForayAttendanceWeeklySummaryDO summary = weekService.settleUserWeek(USER_ID, MONDAY.plusDays(3),
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+
+        assertEquals(1, summary.getCalculationVersion());
+        assertEquals(MONDAY, summary.getWeekStartDate());
+        assertEquals(MONDAY.plusDays(6), summary.getWeekEndDate());
+        assertEquals(1800, summary.getWorkedMinutes());
+        assertEquals(0, new BigDecimal("30.0000").compareTo(summary.getWorkedHours()));
+        assertEquals(1800, summary.getRequiredMinutesPerWeek());
+        assertFalse(summary.getMetRequired(), "恰好 30 小时不达标");
+        assertEquals(1, summary.getSettlementSource());
+        assertNotNull(summary.getPunchFingerprint());
+        ArgumentCaptor<ForayAttendanceDayRowDO> rows = ArgumentCaptor.forClass(ForayAttendanceDayRowDO.class);
+        verify(dayRowMapper, times(7)).insert(rows.capture());
+        assertEquals(7, rows.getAllValues().stream().map(ForayAttendanceDayRowDO::getWorkDate).distinct().count());
+        assertEquals(summary.getId(), rows.getAllValues().get(0).getSummaryId());
+    }
+
+    @Test
+    @DisplayName("指纹未变：不新增版本，直接复用已有快照（重复执行 Job 安全）")
+    void unchangedFingerprintReusesExistingVersion() {
+        stubPunches(USER_ID, thirtyHours(MONDAY));
+        stubLeaves(USER_ID, List.of());
+        ForayAttendanceWeeklySummaryDO existing = ForayAttendanceWeeklySummaryDO.builder()
+                .id(500L).userId(USER_ID).weekStartDate(MONDAY).calculationVersion(1).build();
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(existing);
+
+        ForayAttendanceWeeklySummaryDO result = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+
+        assertEquals(500L, result.getId());
+        verify(summaryMapper, never()).insert(any(ForayAttendanceWeeklySummaryDO.class));
+        verify(dayRowMapper, never()).insert(any(ForayAttendanceDayRowDO.class));
+    }
+
+    @Test
+    @DisplayName("打卡变了：追加版本 2，且从不更新/删除旧快照")
+    void changedPunchAppendsNewVersionWithoutTouchingOldOne() {
+        stubPunches(USER_ID, thirtyHours(MONDAY));
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        ForayAttendanceWeeklySummaryDO version1 = ForayAttendanceWeeklySummaryDO.builder()
+                .id(1L).userId(USER_ID).weekStartDate(MONDAY).calculationVersion(1).build();
+        ForayAttendanceWeeklySummaryDO version2 = ForayAttendanceWeeklySummaryDO.builder()
+                .id(2L).userId(USER_ID).weekStartDate(MONDAY).calculationVersion(2).build();
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of(version1, version2));
+
+        ForayAttendanceWeeklySummaryDO result = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.MANUAL.getSource());
+
+        assertEquals(3, result.getCalculationVersion());
+        assertEquals(2, result.getSettlementSource());
+        verify(summaryMapper, never()).updateById(any(ForayAttendanceWeeklySummaryDO.class));
+        verify(summaryMapper, never()).deleteById(anyLong());
+        verify(summaryMapper).insert(any(ForayAttendanceWeeklySummaryDO.class));
+    }
+
+    @Test
+    @DisplayName("并发结算撞唯一键：回落到赢家版本，不报错")
+    void concurrentSettlementFallsBackToWinnerVersion() {
+        stubPunches(USER_ID, thirtyHours(MONDAY));
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of());
+        when(summaryMapper.insert(any(ForayAttendanceWeeklySummaryDO.class)))
+                .thenThrow(new DuplicateKeyException("uk_summary_tenant_user_week_version"));
+        ForayAttendanceWeeklySummaryDO winner = ForayAttendanceWeeklySummaryDO.builder()
+                .id(900L).userId(USER_ID).weekStartDate(MONDAY).calculationVersion(1).build();
+        when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(winner);
+
+        ForayAttendanceWeeklySummaryDO result = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+
+        assertEquals(900L, result.getId());
+        verify(dayRowMapper, never()).insert(any(ForayAttendanceDayRowDO.class));
+    }
+
+    // ==================== 口径 ====================
+
+    @Test
+    @DisplayName("整周请假：on_leave 置位、达标、0 异常、不计工时")
+    void fullWeekLeaveSettlesAsMet() {
+        stubPunches(USER_ID, List.of());
+        List<LocalDate> leave = new ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            leave.add(MONDAY.plusDays(i));
+        }
+        stubLeaves(USER_ID, leave);
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of());
+
+        ForayAttendanceWeeklySummaryDO summary = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+
+        assertTrue(summary.getOnLeave());
+        assertEquals(7, summary.getLeaveDays());
+        assertTrue(summary.getMetRequired());
+        assertEquals(0, summary.getWorkedMinutes());
+        assertEquals(0, summary.getAnomalyDays());
+    }
+
+    @Test
+    @DisplayName("跨日会话：周一 21:00 → 周二 05:00 切分成 3 + 5 小时，逐日明细各自落库")
+    void overnightSessionIsSplitAcrossDayRows() {
+        LocalDateTime in = LocalDateTime.of(MONDAY, LocalTime.of(21, 0));
+        LocalDateTime out = LocalDateTime.of(MONDAY.plusDays(1), LocalTime.of(5, 0));
+        // 跨日会话按「签到 → 下一条签退」配对：两条签退之间的 1 秒缝隙不是工时
+        stubPunches(USER_ID, List.of(punchRow(1L, in, 1), punchRow(2L, out, 2)));
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of());
+
+        ForayAttendanceWeeklySummaryDO summary = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+
+        // 21:00→24:00 = 3 小时，00:00→05:00 = 5 小时，合计 8 小时 = 480 分钟
+        assertEquals(480, summary.getWorkedMinutes());
+        assertEquals(0, new BigDecimal("8.0000").compareTo(summary.getWorkedHours()));
+        assertEquals(0, summary.getAnomalyDays());
+        ArgumentCaptor<ForayAttendanceDayRowDO> rows = ArgumentCaptor.forClass(ForayAttendanceDayRowDO.class);
+        verify(dayRowMapper, times(7)).insert(rows.capture());
+        ForayAttendanceDayRowDO monday = rows.getAllValues().get(0);
+        ForayAttendanceDayRowDO tuesday = rows.getAllValues().get(1);
+        assertEquals(MONDAY, monday.getWorkDate());
+        assertEquals(0, new BigDecimal("3.0000").compareTo(monday.getWorkedHours()));
+        assertEquals(3 * 3600, monday.getWorkedSeconds());
+        assertEquals(MONDAY.plusDays(1), tuesday.getWorkDate());
+        assertEquals(0, new BigDecimal("5.0000").compareTo(tuesday.getWorkedHours()));
+        assertEquals(in, monday.getFirstCheckInAt());
+        assertEquals(out, tuesday.getLastCheckOutAt());
+    }
+
+    @Test
+    @DisplayName("缺签退：异常天数计入快照，工时不虚增")
+    void missingCheckOutMarksAnomaly() {
+        LocalDateTime in = LocalDateTime.of(MONDAY, LocalTime.of(16, 0));
+        LocalDateTime out = LocalDateTime.of(MONDAY, LocalTime.of(12, 0));
+        // 上午这段正常闭合（3 小时）；下午 16:00 签了到却没签退 → 这天记 1 个异常
+        List<ForayAttendancePunchDO> punches = new ArrayList<>(slice(MONDAY, "09:00", "12:00"));
+        punches.add(punchRow(2L, in, 1));
+        stubPunches(USER_ID, punches);
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of());
+
+        ForayAttendanceWeeklySummaryDO summary = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+
+        // 09:00→12:00 这一段闭合，计 3 小时；10:00 的签到没有签退 → 0 小时 + 1 个异常日
+        assertEquals(180, summary.getWorkedMinutes());
+        assertEquals(1, summary.getAnomalyDays());
+        assertNotNull(out);
+    }
+
+    @Test
+    @DisplayName("阈值来自规则表：规则改成 2400 时，30 小时不达标")
+    void thresholdComesFromRule() {
+        when(ruleService.getEffectiveRule()).thenReturn(ForayAttendanceRuleDO.builder()
+                .id(9L).requiredMinutesPerWeek(2400).status(0).build());
+        stubPunches(USER_ID, thirtyHours(MONDAY));
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of());
+
+        ForayAttendanceWeeklySummaryDO summary = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+
+        assertEquals(2400, summary.getRequiredMinutesPerWeek());
+        assertEquals(9L, summary.getRuleId());
+        assertFalse(summary.getMetRequired());
+    }
+
+    // ==================== 批量结算 ====================
+
+    @Test
+    @DisplayName("批量结算：单用户失败不影响其他人，失败者记入批次日志")
+    void batchSettlementIsolatesFailures() {
+        LocalDate start = MONDAY;
+        LocalDateTime from = ForayAttendanceCalculator.weekBegin(start);
+        LocalDateTime to = ForayAttendanceCalculator.weekEndExclusive(start);
+        when(punchMapper.selectDistinctUserIdsByTimeRange(any(), eq(from), eq(to))).thenReturn(List.of(1L, 2L));
+        when(leaveMapper.selectDistinctUserIdsByDateRange(any(), eq(start), eq(start.plusDays(6))))
+                .thenReturn(List.of(3L));
+        // 用户 1、3 正常；用户 2 的数据有问题（规则缺失 + 打卡查询抛异常）
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(1L), any(), any()))
+                .thenReturn(thirtyHours(start));
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(3L), any(), any())).thenReturn(List.of());
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(2L), any(), any()))
+                .thenThrow(new IllegalStateException("bad data"));
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(1L), any(), any())).thenReturn(List.of());
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(3L), any(), any())).thenReturn(List.of(
+                leaveRow(start), leaveRow(start.plusDays(1)), leaveRow(start.plusDays(2)), leaveRow(start.plusDays(3)),
+                leaveRow(start.plusDays(4)), leaveRow(start.plusDays(5)), leaveRow(start.plusDays(6))));
+        when(summaryMapper.selectByFingerprint(any(), any(), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(any(), any())).thenReturn(List.of());
+
+        ForayAttendanceSettleResultRespVO result = weekService.settleWeekForTenant(start,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource(), 1L);
+
+        assertEquals(3, result.getUserTotal());
+        assertEquals(2, result.getCreatedVersions());
+        assertEquals(0, result.getReusedVersions());
+        assertEquals(1, result.getFailedUsers());
+        assertEquals(List.of(2L), result.getFailedUserIds());
+        verify(settlementLogMapper).insert(any(ForayAttendanceSettlementLogDO.class));
+    }
+
+    @Test
+    @DisplayName("重复执行批量结算：全部复用、0 新增版本")
+    void repeatedBatchSettlementCreatesNoNewVersions() {
+        LocalDateTime from = ForayAttendanceCalculator.weekBegin(MONDAY);
+        LocalDateTime to = ForayAttendanceCalculator.weekEndExclusive(MONDAY);
+        when(punchMapper.selectDistinctUserIdsByTimeRange(any(), eq(from), eq(to))).thenReturn(List.of(USER_ID));
+        when(leaveMapper.selectDistinctUserIdsByDateRange(any(), any(), any())).thenReturn(List.of());
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(USER_ID), any(), any())).thenReturn(thirtyHours(MONDAY));
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+        ForayAttendanceWeeklySummaryDO existing = ForayAttendanceWeeklySummaryDO.builder()
+                .id(700L).userId(USER_ID).weekStartDate(MONDAY).calculationVersion(1).build();
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(existing);
+        when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(existing);
+
+        ForayAttendanceSettleResultRespVO result = weekService.settleWeekForTenant(MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource(), 1L);
+
+        assertEquals(0, result.getCreatedVersions());
+        assertEquals(1, result.getReusedVersions());
+        verify(summaryMapper, never()).insert(any(ForayAttendanceWeeklySummaryDO.class));
+        verify(dayRowMapper, never()).insert(any(ForayAttendanceDayRowDO.class));
+    }
+
+    @Test
+    @DisplayName("没人打卡也没人请假：仍然写入一条批次日志（0 人也要留痕）")
+    void emptyBatchStillWritesLog() {
+        when(punchMapper.selectDistinctUserIdsByTimeRange(any(), any(), any())).thenReturn(List.of());
+        when(leaveMapper.selectDistinctUserIdsByDateRange(any(), any(), any())).thenReturn(List.of());
+
+        ForayAttendanceSettleResultRespVO result = weekService.settleWeekForTenant(MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource(), 1L);
+
+        assertEquals(0, result.getUserTotal());
+        ArgumentCaptor<ForayAttendanceSettlementLogDO> captor =
+                ArgumentCaptor.forClass(ForayAttendanceSettlementLogDO.class);
+        verify(settlementLogMapper).insert(captor.capture());
+        assertEquals(MONDAY, captor.getValue().getWeekStartDate());
+        assertEquals(1, captor.getValue().getTriggerSource());
+        assertNotNull(captor.getValue().getEndTime());
+    }
+
+    @Test
+    @DisplayName("版本号取已有最大值 +1，不因中间版本缺失而回退")
+    void versionIsMaxPlusOne() {
+        stubPunches(USER_ID, thirtyHours(MONDAY));
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of(
+                ForayAttendanceWeeklySummaryDO.builder().id(1L).calculationVersion(1).build(),
+                ForayAttendanceWeeklySummaryDO.builder().id(2L).calculationVersion(5).build()));
+
+        ForayAttendanceWeeklySummaryDO summary = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.MANUAL.getSource());
+        assertEquals(6, summary.getCalculationVersion());
+        assertNotEquals(1, summary.getCalculationVersion());
+    }
+
+    @Test
+    @DisplayName("规则缺失时回落默认 1800 分钟，而不是算成全员达标")
+    void missingRuleFallsBackToDefaultThreshold() {
+        when(ruleService.getEffectiveRule()).thenReturn(null);
+        stubPunches(USER_ID, List.of());
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of());
+
+        ForayAttendanceWeeklySummaryDO summary = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+        assertEquals(1800, summary.getRequiredMinutesPerWeek());
+        // L1：规则整行缺失时写 0 哨兵而不是 NULL——快照必须能回答"这条结论是按哪条规则算的"
+        assertEquals(ForayAttendanceRuleServiceImpl.FALLBACK_RULE_ID, summary.getRuleId());
+        assertNotNull(summary.getRuleId());
+        assertFalse(summary.getMetRequired());
+    }
+
+    // ==================== H1：单用户重算 ====================
+
+    @Test
+    @DisplayName("H1 单用户重算：首次落一个版本，重复执行不涨版本")
+    void singleUserSettlementCreatesOneVersionAndIsIdempotent() {
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(USER_ID), any(), any())).thenReturn(thirtyHours(MONDAY));
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+        // 用一个独立的 Mapper mock 模拟「库」：指纹相同的行确实能被查回来
+        ForayAttendanceWeeklySummaryMapper db = mock(ForayAttendanceWeeklySummaryMapper.class);
+        java.util.Map<String, ForayAttendanceWeeklySummaryDO> stored = new java.util.HashMap<>();
+        AtomicLong versionIds = new AtomicLong(9000);
+        when(db.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any()))
+                .thenAnswer(invocation -> stored.get(invocation.getArgument(3, String.class)));
+        when(db.insert(any(ForayAttendanceWeeklySummaryDO.class))).thenAnswer(invocation -> {
+            ForayAttendanceWeeklySummaryDO record = invocation.getArgument(0);
+            record.setId(versionIds.incrementAndGet());
+            stored.put(record.getPunchFingerprint(), record);
+            return 1;
+        });
+        when(db.selectListByUserIdAndWeekStart(eq(USER_ID), eq(MONDAY)))
+                .thenAnswer(invocation -> new ArrayList<>(stored.values()));
+        when(db.selectLatestByUserIdAndWeekStart(eq(USER_ID), eq(MONDAY)))
+                .thenAnswer(invocation -> stored.isEmpty() ? null
+                        : new ArrayList<>(stored.values()).get(stored.size() - 1));
+        ReflectionTestUtils.setField(weekService, "summaryMapper", db);
+
+        ForayAttendanceSettleResultRespVO first = weekService.settleSingleUser(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+        assertEquals(1, first.getUserTotal());
+        assertEquals(1, first.getCreatedVersions());
+        assertEquals(0, first.getReusedVersions());
+        assertEquals(0, first.getFailedUsers());
+        assertEquals(1, stored.size(), "首次单用户结算只落一个版本");
+
+        ForayAttendanceSettleResultRespVO second = weekService.settleSingleUser(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+        assertEquals(0, second.getCreatedVersions(), "重复执行不应新增版本");
+        assertEquals(1, second.getReusedVersions());
+        assertEquals(1, stored.size(), "重复执行不新增版本");
+        verify(db, times(1)).insert(any(ForayAttendanceWeeklySummaryDO.class));
+        // 单用户补算绝不该碰整租户结算路径
+        verify(settlementLogMapper, never()).insert(any(ForayAttendanceSettlementLogDO.class));
+    }
+
+    // ==================== H3：GET /week/my 实时结算 ====================
+
+    @Test
+    @DisplayName("H3 无快照时 /week/my 先结算再返回：落 1 行且 settled=true，再调一次版本数仍为 1")
+    void myWeekSettlesOnDemandWhenNoSnapshot() {
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(USER_ID), any(), any())).thenReturn(thirtyHours(MONDAY));
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+        // 独立 mock 模拟「库」：第一次访问前没有任何版本，settle 落一版，第二次访问命中同指纹
+        ForayAttendanceWeeklySummaryMapper db = mock(ForayAttendanceWeeklySummaryMapper.class);
+        java.util.List<ForayAttendanceWeeklySummaryDO> versions = new java.util.ArrayList<>();
+        AtomicLong versionIds = new AtomicLong(7000);
+        when(db.selectLatestByUserIdAndWeekStart(eq(USER_ID), eq(MONDAY))).thenAnswer(invocation ->
+                versions.isEmpty() ? null : versions.get(versions.size() - 1));
+        when(db.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenAnswer(invocation -> {
+            String fingerprint = invocation.getArgument(3, String.class);
+            return versions.stream().filter(row -> fingerprint.equals(row.getPunchFingerprint()))
+                    .findFirst().orElse(null);
+        });
+        when(db.insert(any(ForayAttendanceWeeklySummaryDO.class))).thenAnswer(invocation -> {
+            ForayAttendanceWeeklySummaryDO record = invocation.getArgument(0);
+            record.setId(versionIds.incrementAndGet());
+            versions.add(record);
+            return 1;
+        });
+        when(db.selectListByUserIdAndWeekStart(eq(USER_ID), eq(MONDAY)))
+                .thenAnswer(invocation -> new ArrayList<>(versions));
+        when(dayRowMapper.selectListBySummaryId(anyLong())).thenReturn(List.of());
+        ReflectionTestUtils.setField(weekService, "summaryMapper", db);
+
+        ForayAttendanceWeekRespVO first;
+        ForayAttendanceWeekRespVO second;
+        try (org.mockito.MockedStatic<SecurityFrameworkUtils> security =
+                     org.mockito.Mockito.mockStatic(SecurityFrameworkUtils.class)) {
+            security.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(USER_ID);
+            first = weekService.getMyWeek(MONDAY.plusDays(2));
+            second = weekService.getMyWeek(MONDAY.plusDays(2));
+        }
+
+        assertEquals(1, versions.size(), "第一次访问即落一个版本");
+        assertTrue(first.getSettled(), "契约：/week/my 返回的是结算结论，不是预览");
+        assertEquals(versions.get(0).getId(), first.getSummaryId());
+        assertEquals(1800, first.getWorkedMinutes());
+        assertTrue(second.getSettled());
+        assertEquals(1, versions.size(), "第二次访问指纹未变，版本数仍为 1");
+        verify(db, times(1)).insert(any(ForayAttendanceWeeklySummaryDO.class));
+    }
+
+    @Test
+    @DisplayName("H3 结算失败时降级为只读预览（settled=false），绝不落库")
+    void myWeekFallsBackToPreviewWhenSettleFails() {
+        // 让 settle 抛错、但预览还能跑：settle 里读规则时失败（第一次调用），预览随后能读到规则
+        when(ruleService.getEffectiveRule())
+                .thenThrow(new IllegalStateException("规则表不可用"))
+                .thenReturn(ForayAttendanceRuleDO.builder().id(1L).name("default")
+                        .requiredMinutesPerWeek(1800).status(0).build());
+        when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(null);
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+
+        ForayAttendanceWeekRespVO respVO;
+        try (org.mockito.MockedStatic<SecurityFrameworkUtils> security =
+                     org.mockito.Mockito.mockStatic(SecurityFrameworkUtils.class)) {
+            security.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(USER_ID);
+            respVO = weekService.getMyWeek(MONDAY);
+        }
+
+        assertFalse(respVO.getSettled(), "结算失败的周只能返回只读预览");
+        assertEquals(0, respVO.getWorkedMinutes());
+        verify(summaryMapper, never()).insert(any(ForayAttendanceWeeklySummaryDO.class));
+    }
+
+    // ==================== M4：跨周会话只计本周部分 ====================
+
+    @Test
+    @DisplayName("M4 上周日 23:30 签到 / 本周一 03:30 签退：只把本周一那部分计进本周")
+    void crossWeekSessionCountsOnlyThisWeeksPart() {
+        LocalDate lastSunday = MONDAY.minusDays(1);
+        stubPunches(USER_ID, List.of(
+                punchRow(1L, LocalDateTime.of(lastSunday, LocalTime.of(23, 30)), 1),
+                punchRow(2L, LocalDateTime.of(MONDAY, LocalTime.of(3, 30)), 2)));
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of());
+
+        ForayAttendanceWeeklySummaryDO summary = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+
+        // 会话全长 4 小时，但周日 24:00 之前的部分属于上周：本周只应记 3.5 小时
+        assertEquals(210, summary.getWorkedMinutes());
+        assertEquals(0, new BigDecimal("3.5000").compareTo(summary.getWorkedHours()));
+        ArgumentCaptor<ForayAttendanceDayRowDO> rows = ArgumentCaptor.forClass(ForayAttendanceDayRowDO.class);
+        verify(dayRowMapper, times(7)).insert(rows.capture());
+        ForayAttendanceDayRowDO mondayRow = rows.getAllValues().stream()
+                .filter(row -> MONDAY.equals(row.getWorkDate())).findFirst().orElseThrow();
+        assertEquals(210 * 60, mondayRow.getWorkedSeconds());
+        assertTrue(rows.getAllValues().stream().noneMatch(row -> lastSunday.equals(row.getWorkDate())),
+                "上周日不在本周明细里");
+    }
+
+    // ==================== M6：快照分支回填 onLeave ====================
+
+    @Test
+    @DisplayName("M6 快照视图按本周请假日期集合回填 onLeave")
+    void snapshotViewBackfillsOnLeave() {
+        ForayAttendanceWeeklySummaryDO summary = ForayAttendanceWeeklySummaryDO.builder()
+                .id(888L).userId(USER_ID).weekStartDate(MONDAY).weekEndDate(MONDAY.plusDays(6))
+                .calculationVersion(1).ruleId(1L).requiredMinutesPerWeek(1800).workedMinutes(0)
+                .workedHours(BigDecimal.ZERO).anomalyMinutes(0).anomalyDays(0).leaveDays(2).onLeave(false)
+                .metRequired(false).punchFingerprint("fixture").settlementSource(1).build();
+        when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(summary);
+        List<ForayAttendanceDayRowDO> dayRows = new ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            dayRows.add(ForayAttendanceDayRowDO.builder().id((long) (100 + i)).summaryId(888L)
+                    .userId(USER_ID).workDate(MONDAY.plusDays(i)).workedHours(BigDecimal.ZERO)
+                    .workedSeconds(0).anomalySessions(0).build());
+        }
+        when(dayRowMapper.selectListBySummaryId(888L)).thenReturn(dayRows);
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any()))
+                .thenReturn(List.of(leaveRow(MONDAY), leaveRow(MONDAY.plusDays(1))));
+
+        ForayAttendanceWeekRespVO respVO = weekService.buildWeekView(USER_ID, MONDAY);
+
+        assertTrue(respVO.getSettled());
+        assertEquals(7, respVO.getDays().size());
+        assertEquals(2, respVO.getLeaveDates().size());
+        assertTrue(respVO.getDays().get(0).getOnLeave(), "周一请假 → onLeave=true");
+        assertTrue(respVO.getDays().get(1).getOnLeave(), "周二请假 → onLeave=true");
+        assertFalse(respVO.getDays().get(2).getOnLeave(), "周三未请假 → onLeave=false");
+    }
+
+    // ==================== 辅助 ====================
+
+    private void stubPunches(Long userId, List<ForayAttendancePunchDO> punches) {
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(userId), any(), any())).thenReturn(punches);
+    }
+
+    private void stubLeaves(Long userId, List<LocalDate> dates) {
+        List<ForayAttendanceLeaveDO> rows = new ArrayList<>(dates.size());
+        for (LocalDate date : dates) {
+            rows.add(leaveRow(date));
+        }
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(userId), any(), any())).thenReturn(rows);
+    }
+
+    private static ForayAttendanceLeaveDO leaveRow(LocalDate date) {
+        return ForayAttendanceLeaveDO.builder().userId(USER_ID).leaveDate(date).leaveKind(1).build();
+    }
+
+    private static List<ForayAttendancePunchDO> thirtyHours(LocalDate monday) {
+        List<ForayAttendancePunchDO> punches = new ArrayList<>();
+        long id = 1;
+        for (int i = 0; i < 5; i++) {
+            for (ForayAttendancePunchDO punch : slice(monday.plusDays(1 + i), "09:00", "15:00")) {
+                punch.setId(id++);
+                punches.add(punch);
+            }
+        }
+        return punches;
+    }
+
+    private static List<ForayAttendancePunchDO> slice(LocalDate day, String in, String out) {
+        return List.of(punch(day, in, 1), punch(day, out, 2));
+    }
+
+    private static ForayAttendancePunchDO punch(LocalDate day, String time, Integer type) {
+        return punchRow(0L, LocalDateTime.of(day, LocalTime.parse(time)), type);
+    }
+
+    private static ForayAttendancePunchDO punchRow(Long id, LocalDateTime time, Integer punchType) {
+        return ForayAttendancePunchDO.builder().id(id).userId(USER_ID).punchTime(time).punchType(punchType)
+                .status(0).build();
+    }
+}

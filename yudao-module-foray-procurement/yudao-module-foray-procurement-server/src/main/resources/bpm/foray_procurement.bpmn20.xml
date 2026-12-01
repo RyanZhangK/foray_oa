@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  采购申请审批流程（Foray）
+  - 流程定义 Key：foray_procurement（必须与 ProcurementProcessConstants.PROCESS_KEY 完全一致）
+  - 发起人：采购申请人（DRAFT → SUBMITTED 时调用 BpmProcessInstanceApi#createProcessInstance）
+  - 审批人：申请人所属部门的负责人；部门没有负责人时，BPM 候选人策略 START_USER_DEPT_LEADER_MULTI(38)
+    会自动向上找上级部门负责人，仍找不到则走流程的「审批人为空」策略（见 bpm 配置），不会静默通过。
+  - candidateParam=1 表示「一级部门负责人」，与 yudao BPM 的候选人参数约定一致。
+-->
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:flowable="http://flowable.org/bpmn"
+             targetNamespace="http://www.yudao.iocoder.cn/bpm">
+    <process id="foray_procurement" name="采购申请审批" isExecutable="true">
+        <documentation>申请人发起采购申请，由申请人部门负责人审批；审批通过后业务状态 APPROVED，驳回 REJECTED。</documentation>
+
+        <startEvent id="start" name="申请人发起">
+            <extensionElements>
+                <flowable:formProperty id="applicationNo" name="采购编号" type="string"/>
+                <flowable:formProperty id="totalAmount" name="合计金额" type="string"/>
+            </extensionElements>
+        </startEvent>
+        <sequenceFlow id="flow-start-to-approve" sourceRef="start" targetRef="deptLeaderApprove"/>
+
+        <!-- 组长（部门负责人）审批 -->
+        <userTask id="deptLeaderApprove" name="部门负责人审批" flowable:assignee="${deptLeaderUserId}">
+            <extensionElements>
+                <flowable:candidateStrategy>38</flowable:candidateStrategy>
+                <flowable:candidateParam>1</flowable:candidateParam>
+            </extensionElements>
+        </userTask>
+        <sequenceFlow id="flow-approve-to-end" sourceRef="deptLeaderApprove" targetRef="end"/>
+
+        <endEvent id="end" name="结束"/>
+    </process>
+</definitions>

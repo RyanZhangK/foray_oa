@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!--
+        模块父 pom 不继承根工程 foray：与 yudao-module-foray-schedule / attendance 保持一致的自包含形态
+        （groupId / version 显式声明）。根工程的 aggregation modules 已包含本模块，聚合构建照常生效。
+    -->
+    <groupId>cn.iocoder.cloud</groupId>
+
+    <artifactId>yudao-module-foray-procurement</artifactId>
+    <version>${revision}</version>
+    <packaging>pom</packaging>
+
+    <name>${project.artifactId}</name>
+    <description>
+        Foray 采购模块：申请单（申请编号 / 合计金额 / 业务状态） + 采购明细 + 发票（文件走 infra FileApi）。
+        审批接入 BPM（流程定义 foray_procurement，申请人发起、组长审批）。不含报销。
+        子模块：yudao-module-foray-procurement-api（对外契约）/ yudao-module-foray-procurement-server（实现）。
+    </description>
+
+    <properties>
+        <revision>2026.11-SNAPSHOT</revision>
+        <java.version>17</java.version>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+        <maven.compiler.source>17</maven.compiler.source>
+        <maven.compiler.target>17</maven.compiler.target>
+        <maven.compiler.parameters>true</maven.compiler.parameters>
+        <!-- 与基座 master-jdk17@762b2531 同步 -->
+        <spring.boot.version>3.5.16</spring.boot.version>
+        <lombok.version>1.18.48</lombok.version>
+        <mapstruct.version>1.7.0.Beta2</mapstruct.version>
+        <flatten-maven-plugin.version>1.7.2</flatten-maven-plugin.version>
+        <maven-compiler-plugin.version>3.14.0</maven-compiler-plugin.version>
+        <maven-surefire-plugin.version>3.5.3</maven-surefire-plugin.version>
+    </properties>
+
+    <modules>
+        <module>yudao-module-foray-procurement-api</module>
+        <module>yudao-module-foray-procurement-server</module>
+    </modules>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>cn.iocoder.cloud</groupId>
+                <artifactId>yudao-dependencies</artifactId>
+                <version>${revision}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>${maven-surefire-plugin.version}</version>
+                </plugin>
+                <!-- Lombok + MapStruct 组合，与基座根 pom 的 annotationProcessorPaths 保持一致。
+                     注意：必须保留显式 annotationProcessorPaths，否则 <compilerArgs> 一旦被其它配置覆盖，
+                     Lombok 处理器可能被 JDK 的隐式加载规则绕过，导致 getter/setter 全部“找不到符号”。 -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>${maven-compiler-plugin.version}</version>
+                    <configuration>
+                        <annotationProcessorPaths>
+                            <path>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                                <version>${lombok.version}</version>
+                            </path>
+                            <path>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok-mapstruct-binding</artifactId>
+                                <version>0.2.0</version>
+                            </path>
+                            <path>
+                                <groupId>org.mapstruct</groupId>
+                                <artifactId>mapstruct-processor</artifactId>
+                                <version>${mapstruct.version}</version>
+                            </path>
+                        </annotationProcessorPaths>
+                        <debug>false</debug>
+                        <!-- 显式 full：一旦被外部传 -proc:none，Lombok 会被静默跳过（表现为成百条「找不到符号 getXxx()」） -->
+                        <proc>full</proc>
+                        <!-- 关闭增量编译：JDK 17 共享符号表优化在 Lombok + MapStruct 多处理器场景会漏生成方法 -->
+                        <useIncrementalCompilation>false</useIncrementalCompilation>
+                        <compilerArgs>
+                            <arg>-parameters</arg>
+                            <arg>-XDuseUnsharedTable=false</arg>
+                        </compilerArgs>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+        <plugins>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>flatten-maven-plugin</artifactId>
+                <version>${flatten-maven-plugin.version}</version>
+                <configuration>
+                    <flattenMode>oss</flattenMode>
+                    <updatePomFile>true</updatePomFile>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>flatten</goal>
+                        </goals>
+                        <id>flatten</id>
+                        <phase>process-resources</phase>
+                    </execution>
+                    <execution>
+                        <goals>
+                            <goal>clean</goal>
+                        </goals>
+                        <id>flatten.clean</id>
+                        <phase>clean</phase>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

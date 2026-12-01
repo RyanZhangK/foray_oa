@@ -1,0 +1,112 @@
+package cn.iocoder.yudao.module.foray.procurement.service.application;
+
+import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementApplicationPageReqVO;
+import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementApplicationSaveVO;
+import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.application.ProcurementApplicationDO;
+
+import java.util.Collection;
+import java.util.List;
+
+/**
+ * 采购申请 Service 接口
+ *
+ * @author foray
+ */
+public interface ProcurementApplicationService {
+
+    // ========== 草稿维护 ==========
+
+    /**
+     * 创建采购申请（草稿）；申请编号由服务端取号，金额由服务端按明细汇总
+     *
+     * @param startUserId 申请人用户编号
+     * @param deptId      申请人部门编号
+     * @param saveVO      保存参数
+     * @return 申请编号
+     */
+    Long createApplication(Long startUserId, Long deptId, ProcurementApplicationSaveVO saveVO);
+
+    /**
+     * 修改采购申请（仅草稿 / 已驳回可改）；明细整体替换并重新汇总金额
+     */
+    void updateApplication(Long startUserId, ProcurementApplicationSaveVO saveVO);
+
+    /**
+     * 删除采购申请（仅草稿 / 已驳回）
+     */
+    void deleteApplication(Long startUserId, Long id);
+
+    /**
+     * 删除多个采购申请
+     */
+    void deleteApplicationList(Long startUserId, Collection<Long> ids);
+
+    // ========== 查询 ==========
+
+    ProcurementApplicationDO getApplication(Long id);
+
+    /**
+     * 获得采购申请（校验数据归属）
+     *
+     * @param id          申请编号
+     * @param loginUserId 当前登录用户
+     * @param admin       是否拥有查看全部数据的权限（foray:procurement:query）
+     */
+    ProcurementApplicationDO getApplicationForUser(Long id, Long loginUserId, boolean admin);
+
+    PageResult<ProcurementApplicationDO> getApplicationPage(ProcurementApplicationPageReqVO reqVO,
+                                                            Long loginUserId, boolean admin);
+
+    List<ProcurementApplicationDO> getApplicationList(Collection<Long> ids);
+
+    // ========== 审批流程 ==========
+
+    /**
+     * 提交审批：占用流程实例号 → 调 BPM 发起 → 回填真实实例号
+     *
+     * @return 流程实例编号
+     */
+    String submitApplication(Long loginUserId, Long id, String reason);
+
+    /**
+     * 取消审批（申请人主动撤销），BPM 流程同时取消
+     */
+    void cancelApplication(Long loginUserId, Long id, String reason);
+
+    /**
+     * 完成采购（APPROVED → PURCHASED）
+     */
+    void purchaseApplication(Long loginUserId, Long id, String remark);
+
+    /**
+     * 关闭申请（APPROVED / PURCHASED → CLOSED）
+     */
+    void closeApplication(Long loginUserId, Long id, String reason);
+
+    // ========== BPM 回调 ==========
+
+    /**
+     * 处理 BPM 流程状态变更（由 {@link cn.iocoder.yudao.module.foray.procurement.framework.bpm.core.ProcurementProcessStatusListener} 调用）
+     *
+     * 幂等：同一事件重复投递、或实例号与库中不一致时，直接忽略并返回 false。
+     *
+     * @param processInstanceId 流程实例编号
+     * @param bpmStatus         BPM 流程实例状态，见 BpmProcessInstanceStatusEnum
+     * @param reason            审批意见
+     * @return 是否真正更新了业务状态
+     */
+    boolean updateApplicationStatusByProcessInstance(String processInstanceId, String businessKey, Integer bpmStatus,
+                                                     String reason);
+
+    /**
+     * 更新合计金额（明细变更后回写）
+     */
+    void updateTotalAmount(Long applicationId);
+
+    /**
+     * 校验申请可编辑（草稿 / 已驳回），否则抛业务异常
+     */
+    ProcurementApplicationDO validateEditable(Long applicationId);
+
+}

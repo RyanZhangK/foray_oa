@@ -1,0 +1,30 @@
+# 构建产物
+target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# flatten-maven-plugin 生成的中间 pom
+.flattened-pom.xml
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+
+# 日志
+logs/
+*.log
+
+# 本地工具链、离线 Maven 仓库、agent 临时产物（不入版本库）
+.dsh-tmp/
+
+# Agent Teams 运行时状态
+.agent-teams/
+
+# 操作系统
+.DS_Store
+Thumbs.db

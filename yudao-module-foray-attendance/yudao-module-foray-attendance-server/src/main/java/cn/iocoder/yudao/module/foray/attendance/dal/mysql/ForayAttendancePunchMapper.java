@@ -1,0 +1,115 @@
+package cn.iocoder.yudao.module.foray.attendance.dal.mysql;
+
+import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
+import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.punch.vo.ForayAttendancePunchPageReqVO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendancePunchDO;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * 打卡记录 Mapper。
+ *
+ * <p>这里只写「按条件捞数据」的查询；幂等判定、禁止替他人打卡这些<b>业务判断</b>
+ * 全部放在 Service 层，Mapper 保持薄。
+ */
+@Mapper
+public interface ForayAttendancePunchMapper extends BaseMapperX<ForayAttendancePunchDO> {
+
+    /**
+     * 按客户端请求号查重（幂等重放的快速路径；并发时仍由唯一键兜底）。
+     *
+     * <p>不加 {@code status} 过滤：请求号一旦用过，无论那条记录后来是否被作废，都不允许再用第二次，
+     * 否则重放会得到一条「新」记录，指纹变化，多出一个版本。
+     */
+    default ForayAttendancePunchDO selectByUserIdAndClientRequestId(Long userId, String clientRequestId) {
+        return selectOne(ForayAttendancePunchDO::getUserId, userId,
+                ForayAttendancePunchDO::getClientRequestId, clientRequestId);
+    }
+
+    /**
+     * 查同一用户同一时刻同一类型的打卡（重复点击的兜底判重）。
+     */
+    default ForayAttendancePunchDO selectByUserIdAndPunchTimeAndPunchType(Long userId, LocalDateTime punchTime,
+                                                                         Integer punchType) {
+        return selectOne(ForayAttendancePunchDO::getUserId, userId,
+                ForayAttendancePunchDO::getPunchTime, punchTime,
+                ForayAttendancePunchDO::getPunchType, punchType);
+    }
+
+    /**
+     * 查某用户在一段时间内的全部打卡（含签退落在窗口内、签到在窗口前的跨日会话）。
+     *
+     * <p>窗口刻意<b>左扩一天</b>再由纯函数过滤：夜里 23:00 签到、次日 01:00 签退的会话，
+     * 签到在上一周，但它的时长有 1 小时属于本周，不能因为签到不在窗口内就丢掉。
+     *
+     * @param fromInclusive 起始时刻（含），调用方传入「周一 00:00 减 1 天」
+     * @param toExclusive   结束时刻（不含），调用方传入「下周一 00:00」
+     */
+    default List<ForayAttendancePunchDO> selectListByUserIdAndTimeRange(Long userId,
+                                                                        LocalDateTime fromInclusive,
+                                                                        LocalDateTime toExclusive) {
+        return selectList(new LambdaQueryWrapperX<ForayAttendancePunchDO>()
+                .eq(ForayAttendancePunchDO::getUserId, userId)
+                .in(ForayAttendancePunchDO::getStatus, List.of(0))
+                .ge(ForayAttendancePunchDO::getPunchTime, fromInclusive)
+                .lt(ForayAttendancePunchDO::getPunchTime, toExclusive)
+                .orderByAsc(ForayAttendancePunchDO::getPunchTime)
+                .orderByAsc(ForayAttendancePunchDO::getId));
+    }
+
+    /**
+     * 本人打卡分页。
+     */
+    default PageResult<ForayAttendancePunchDO> selectPage(Long userId, ForayAttendancePunchPageReqVO reqVO) {
+        return selectPage(reqVO, new LambdaQueryWrapperX<ForayAttendancePunchDO>()
+                .eq(ForayAttendancePunchDO::getUserId, userId)
+                .betweenIfPresent(ForayAttendancePunchDO::getPunchTime, reqVO.getPunchTime())
+                .eqIfPresent(ForayAttendancePunchDO::getPunchType, reqVO.getPunchType())
+                .eqIfPresent(ForayAttendancePunchDO::getStatus, reqVO.getStatus())
+                .orderByDesc(ForayAttendancePunchDO::getPunchTime)
+                .orderByDesc(ForayAttendancePunchDO::getId));
+    }
+
+    /**
+     * 管理端打卡分页（按人 / 时间段）。
+     */
+    default PageResult<ForayAttendancePunchDO> selectPage(ForayAttendancePunchPageReqVO reqVO) {
+        return selectPage(reqVO, new LambdaQueryWrapperX<ForayAttendancePunchDO>()
+                .eqIfPresent(ForayAttendancePunchDO::getUserId, reqVO.getUserId())
+                .betweenIfPresent(ForayAttendancePunchDO::getPunchTime, reqVO.getPunchTime())
+                .eqIfPresent(ForayAttendancePunchDO::getPunchType, reqVO.getPunchType())
+                .eqIfPresent(ForayAttendancePunchDO::getStatus, reqVO.getStatus())
+                .orderByDesc(ForayAttendancePunchDO::getPunchTime)
+                .orderByDesc(ForayAttendancePunchDO::getId));
+    }
+
+    /**
+     * 取一段时间内<b>有打卡</b>的用户编号（去重）。批次结算的「候选名单」之一。
+     */
+    @Select("SELECT DISTINCT user_id FROM foray_attendance_punch "
+            + "WHERE deleted = 0 AND status = 0 AND punch_time >= #{fromInclusive} AND punch_time < #{toExclusive} "
+            + "AND tenant_id = #{tenantId} ORDER BY user_id")
+    List<Long> selectDistinctUserIdsByTimeRange(@Param("tenantId") Long tenantId,
+                                               @Param("fromInclusive") LocalDateTime fromInclusive,
+                                               @Param("toExclusive") LocalDateTime toExclusive);
+
+    /**
+     * 查某人某类型的最近一次打卡（页面回显「上次签到」。）
+     */
+    default ForayAttendancePunchDO selectLastByUserIdAndPunchType(Long userId, Integer punchType) {
+        return selectOne(new LambdaQueryWrapperX<ForayAttendancePunchDO>()
+                .eq(ForayAttendancePunchDO::getUserId, userId)
+                .eq(ForayAttendancePunchDO::getPunchType, punchType)
+                .eq(ForayAttendancePunchDO::getStatus, 0)
+                .orderByDesc(ForayAttendancePunchDO::getPunchTime)
+                .orderByDesc(ForayAttendancePunchDO::getId)
+                .last("LIMIT 1"));
+    }
+
+}

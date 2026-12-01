@@ -1,0 +1,120 @@
+package cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo;
+
+import com.fasterxml.jackson.annotation.JsonFormat;
+import io.swagger.v3.oas.annotations.media.Schema;
+import lombok.Data;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * 一周考勤视图 Response VO。
+ *
+ * <p>这是「打卡 → 工时核算 → 出勤要求」的最终呈现：本周每次结算的结论 + 逐日明细 + 本周请假 + 本周值日。
+ * 数据一律来自已落库的结算快照（{@code foray_attendance_weekly_summary}），不在这里现算——
+ * 页面看到的数字必须与周结算跑出来的数字完全一致，否则用户会和报表吵架。
+ */
+@Schema(description = "管理后台 - 考勤周视图 Response VO")
+@Data
+public class ForayAttendanceWeekRespVO {
+
+    @Schema(description = "用户编号", example = "1")
+    private Long userId;
+
+    @Schema(description = "考勤周周一", example = "2026-11-30")
+    @JsonFormat(pattern = "yyyy-MM-dd")
+    private LocalDate weekStartDate;
+
+    @Schema(description = "考勤周周日", example = "2026-12-06")
+    @JsonFormat(pattern = "yyyy-MM-dd")
+    private LocalDate weekEndDate;
+
+    @Schema(description = "本周是否已达结算（无结算快照时为 false，前端应提示「本周待结算」）", example = "true")
+    private Boolean settled;
+
+    @Schema(description = "最新结算版本编号", example = "1024")
+    private Long summaryId;
+
+    @Schema(description = "结算版本号", example = "1")
+    private Integer calculationVersion;
+
+    @Schema(description = "本周有效小时数", example = "32.5000")
+    private BigDecimal workedHours;
+
+    @Schema(description = "本周有效分钟数", example = "1950")
+    private Integer workedMinutes;
+
+    @Schema(description = "本周出勤要求（分钟，结算时规则快照）", example = "1800")
+    private Integer requiredMinutesPerWeek;
+
+    @Schema(description = "本周出勤要求（小时）", example = "30.0000")
+    private BigDecimal requiredHours;
+
+    @Schema(description = "是否达标（整周请假记为达标）", example = "true")
+    private Boolean metRequired;
+
+    @Schema(description = "是否整周请假", example = "false")
+    private Boolean onLeave;
+
+    @Schema(description = "请假天数", example = "1")
+    private Integer leaveDays;
+
+    @Schema(description = "异常天数", example = "0")
+    private Integer anomalyDays;
+
+    @Schema(description = "打卡集合指纹", example = "a3f1…")
+    private String punchFingerprint;
+
+    @Schema(description = "结算来源：1 定时任务 / 2 手动", example = "1")
+    private Integer settlementSource;
+
+    @Schema(description = "结算时间", example = "2026-12-07 02:00:00")
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+    private LocalDateTime settledAt;
+
+    @Schema(description = "逐日明细")
+    private List<DayRow> days;
+
+    @Schema(description = "本周请假日期", example = "[\"2026-12-02\"]")
+    @JsonFormat(pattern = "yyyy-MM-dd")
+    private List<LocalDate> leaveDates;
+
+    @Schema(description = "本周值日人员（按日优先，缺省回落按星期）", example = "[1,2]")
+    private List<Long> dutyUserIds;
+
+    /**
+     * 单日明细。
+     */
+    @Schema(description = "管理后台 - 考勤单日明细")
+    @Data
+    public static class DayRow {
+
+        @Schema(description = "业务日期", example = "2026-12-01")
+        @JsonFormat(pattern = "yyyy-MM-dd")
+        private LocalDate workDate;
+
+        @Schema(description = "星期（1=周一 … 7=周日）", example = "2")
+        private Integer weekday;
+
+        @Schema(description = "该日有效小时数", example = "8.5000")
+        private BigDecimal workedHours;
+
+        @Schema(description = "该日异常会话数（缺签退）", example = "0")
+        private Integer anomalySessions;
+
+        @Schema(description = "该日最早签到", example = "2026-12-01 09:00:00")
+        @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+        private LocalDateTime firstCheckInAt;
+
+        @Schema(description = "该日最晚签退", example = "2026-12-01 18:30:00")
+        @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+        private LocalDateTime lastCheckOutAt;
+
+        @Schema(description = "该日是否请假", example = "false")
+        private Boolean onLeave;
+
+    }
+
+}

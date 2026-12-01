@@ -1,0 +1,67 @@
+package cn.iocoder.yudao.module.foray.attendance.service.week;
+
+import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceSettleResultRespVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceSettlementLogPageReqVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekPageReqVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekRespVO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceSettlementLogDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceWeeklySummaryDO;
+
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * 周结算 Service 接口。
+ */
+public interface ForayAttendanceWeekService {
+
+    /**
+     * 结算某个用户某一周，返回本次落库的版本。
+     *
+     * <p>幂等：同一周、同一规则、同一打卡指纹已存在时，直接返回已有版本，不新增。
+     *
+     * @param userId    用户编号
+     * @param weekStart 考勤周内任意一天（内部按周一归一化）
+     * @param source    触发来源，见 {@code ForayAttendanceSettlementSourceEnum}
+     */
+    ForayAttendanceWeeklySummaryDO settleUserWeek(Long userId, LocalDate weekStart, Integer source);
+
+    /**
+     * 结算某租户某一周的全部用户。
+     *
+     * <p>单用户失败不会中断整批：失败的编号记进批次日志，其余照常结算。
+     */
+    ForayAttendanceSettleResultRespVO settleWeek(LocalDate weekStart, Integer source);
+
+    /**
+     * 只结算一个用户（手动补算用）。
+     *
+     * @param userId    用户编号
+     * @param weekStart 周内任意一天，内部归一到周一
+     * @param source    触发来源
+     * @return 一次结算批次的结果（userTotal=1，便于前端统一展示）
+     */
+    ForayAttendanceSettleResultRespVO settleSingleUser(Long userId, LocalDate weekStart, Integer source);
+
+    /**
+     * 取本人某周的最新结算视图（无快照时先实时结算，失败才降级预览）。
+     */
+    ForayAttendanceWeekRespVO getMyWeek(LocalDate weekStart);
+
+    /**
+     * 周结算分页（每人每周默认只看最新版本）。
+     */
+    PageResult<ForayAttendanceWeeklySummaryDO> getWeekPage(ForayAttendanceWeekPageReqVO reqVO);
+
+    /**
+     * 取某用户某周的全部历史版本（新的在前），用于追溯。
+     */
+    List<ForayAttendanceWeeklySummaryDO> getWeekVersions(Long userId, LocalDate weekStart);
+
+    /**
+     * 结算批次日志分页。
+     */
+    PageResult<ForayAttendanceSettlementLogDO> getSettlementLogPage(ForayAttendanceSettlementLogPageReqVO reqVO);
+
+}
