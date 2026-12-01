@@ -1,4 +1,7 @@
-# 仓库 CI：把 tests/ 的静态契约测试、前端构建、后端构建统一交给 GitHub Actions 自动跑。
+# 仓库 CI：把 tests/ 的静态契约测试与前端构建交给 GitHub Actions 自动跑。
+# 后端 Maven 构建不在 CI 跑——核心 BOM cn.iocoder.cloud:yudao-dependencies:2026.10-SNAPSHOT
+# 是 yudao-cloud 官方工程的本地 SNAPSHOT（Maven Central 无此构件、也无 release），CI 解析不到，
+# 后端编译 + Java 单测仍由本地承担（bash /tmp/build-foray.sh 与 mvn -o -Dmaven.repo.local=$PWD/.ref/m2 test）。
 # 本地快速自检仍可用 ./run-tests.sh（约 3 秒），与下方 contract-tests 跑的是同一套 pytest。
 name: CI
 
@@ -8,7 +11,7 @@ on:
   pull_request:
 
 jobs:
-  # 1) 契约测试：tests/ 下 483 条纯静态契约测试（不连后端、不连数据库）。
+  # 1) 契约测试：tests/ 下全部纯静态契约测试（不连后端、不连数据库）。
   #    其中 test_template_structure / test_design_system 会调用 node 跑 @vue/compiler-sfc，
   #    所以本 job 需要 Node 并先 npm ci 装出 web/node_modules。
   contract-tests:
@@ -61,20 +64,3 @@ jobs:
       - name: 生产构建
         working-directory: web
         run: npm run build:only
-
-  # 3) 后端构建 + Java 单测：多模块 reactor（core / attendance / procurement / server）。
-  #    单测是纯逻辑 + Mockito，不连 MySQL/Redis；依赖从 Maven Central 解析（首次较慢，已配 maven 缓存）。
-  backend:
-    name: 后端构建与单测（Maven）
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: maven
-
-      - name: 编译 + 单测
-        run: mvn -B -ntp test

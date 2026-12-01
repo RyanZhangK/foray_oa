@@ -71,6 +71,9 @@ def test_frontend_files_exist() -> None:
 
 
 def test_reference_checkout_is_ignored() -> None:
-    """官方仓库克隆放在 .ref/ 里做只读对标，不能进版本库。"""
-    assert "*" in _read(".ref/.gitignore")
+    """官方仓库克隆放在 .ref/ 里做只读对标，不能进版本库。
+
+    判断依据只能是根 .gitignore 里的 `.ref/` 规则——`.ref/` 整个目录不入库，
+    CI 检出后根本没有 `.ref/.gitignore` 这个文件，读它必崩。
+    """
     assert ".ref/" in _read(".gitignore")
