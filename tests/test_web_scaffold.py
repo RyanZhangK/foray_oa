@@ -75,7 +75,7 @@ def test_navigation_comes_from_single_source():
     assert "NAV" in app and "navNo" in app
     # 页面名不得硬编码在 shell 里（否则新增页面要改两处）
     nav_ts = (WEB / "src" / "portal" / "nav.ts").read_text(encoding="utf-8")
-    for label in ["总览", "考勤", "物资采购", "数据质量"]:
+    for label in ["工作台", "采购", "日程", "考勤", "设置", "管理中心"]:
         assert label in nav_ts
         assert label not in app, f"App.vue 不该硬编码菜单文案：{label}"
 

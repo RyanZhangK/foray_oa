@@ -270,7 +270,8 @@ def test_unknown_colors_stay_in_tokens() -> None:
 def test_nav_contract_matches_plan_scope() -> None:
     text = _read(NAV)
 
-    for group in ("MANAGEMENT", "PERSONAL", "DIAGNOSTICS"):
+    # 2026-12 改版：侧栏收敛为「成员侧五页 + 仅授权可见的管理中心」两组
+    for group in ("WORKSPACE", "ADMIN"):
         assert group in text, f"导航缺少 {group} 分组"
 
     # plan.md 第 9 节排除项：MCP 端点不建，导航不得出现 MCP 入口
@@ -294,6 +295,9 @@ def _strip_ts_types(source: str) -> str:
     """
     out = INTERFACE_DECL.sub("", source)
     out = re.sub(r":\s*NavGroup\[\]", "", out)
+    # 2026-12 改版新增了 DRILL_ROUTES / REDIRECTS 两处类型标注，同样剥掉
+    out = re.sub(r":\s*(?:string|number|boolean)\[\]", "", out)
+    out = re.sub(r":\s*Record<[^>]+>", "", out)
     out = re.sub(
         r"\(([\w ]*?):\s*(?:string|number|boolean|Nav\w+(?:\s*\|\s*undefined)?)"
         r"(?:\s*\|\s*\w+)*\)",
@@ -339,9 +343,9 @@ console.log(JSON.stringify({{
 def test_nav_runtime_contract() -> None:
     """nav.ts 必须能被 Node 直接 import：三段式、连续编号、navNo 命中与未命中语义。"""
     probe = _run_nav_with_node()
-    assert probe["groups"] == ["MANAGEMENT", "PERSONAL", "DIAGNOSTICS"]
+    assert probe["groups"] == ["WORKSPACE", "ADMIN"]
     assert probe["nos"] == [f"{i:02d}" for i in range(1, len(probe["nos"]) + 1)], probe["nos"]
     assert len(set(probe["hrefs"])) == len(probe["hrefs"]), "导航路径不得重复"
-    assert probe["attendance"] == "02"
-    assert probe["homed"] == "07"
+    assert probe["attendance"] == "04"
+    assert probe["homed"] == "01"
     assert probe["unknown"] == "", "未命中必须返回空串（页头据此隐藏页码）"

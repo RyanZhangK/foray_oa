@@ -253,3 +253,40 @@
     transform: none;
   }
 }
+/* ── Panel / Empty / Notice ──────────────────────────────────────────── */
+
+.panel {
+  display: grid;
+  gap: 0;
+}
+
+.panel-head-extra {
+  margin-left: auto;
+}
+
+.panel-body {
+  padding-top: var(--sp-4);
+}
+
+.empty {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: center;
+  padding: var(--sp-7) var(--sp-5);
+  text-align: center;
+}
+
+.empty-title {
+  margin: 0;
+  font-size: var(--fs-15);
+  font-weight: 600;
+  color: var(--c-text-2);
+}
+
+.empty-hint {
+  margin: 0;
+  max-width: 46ch;
+  font-size: var(--fs-13);
+  line-height: 1.7;
+  color: var(--c-text-4);
+}

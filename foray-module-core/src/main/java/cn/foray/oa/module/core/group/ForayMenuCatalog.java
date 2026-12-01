@@ -27,17 +27,14 @@ public final class ForayMenuCatalog {
     }
 
     private static final List<Menu> MENUS = List.of(
-            // MANAGEMENT
-            new Menu("/overview", "01", "总览", "OVERVIEW", "MANAGEMENT"),
-            new Menu("/attendance", "02", "考勤", "ATTENDANCE", "MANAGEMENT"),
-            new Menu("/projects", "03", "项目", "PROJECTS", "MANAGEMENT"),
-            new Menu("/tasks", "04", "事项", "TASKS", "MANAGEMENT"),
-            new Menu("/procurement", "05", "物资采购", "PROCUREMENT", "MANAGEMENT"),
-            new Menu("/schedule", "06", "日程", "SCHEDULE", "MANAGEMENT"),
-            // PERSONAL
-            new Menu("/", "07", "工作台", "WORKBENCH", "PERSONAL"),
-            // DIAGNOSTICS
-            new Menu("/quality", "08", "数据质量", "DATA QUALITY", "DIAGNOSTICS"));
+            // WORKSPACE：成员侧五个一级页
+            new Menu("/", "01", "工作台", "WORKBENCH", "WORKSPACE"),
+            new Menu("/procurement", "02", "采购", "PROCUREMENT", "WORKSPACE"),
+            new Menu("/schedule", "03", "日程", "SCHEDULE", "WORKSPACE"),
+            new Menu("/attendance", "04", "考勤", "ATTENDANCE", "WORKSPACE"),
+            new Menu("/settings", "05", "设置", "SETTINGS", "WORKSPACE"),
+            // ADMIN：仅授权角色可见的管理中心（内部再分组织/权限/审批/通知/审计五个分区）
+            new Menu("/admin", "06", "管理中心", "ADMIN", "ADMIN"));
 
     /**
      * 访客固定可见：工作台 + 日程。两者都是「不涉及他人数据」的页面。
@@ -45,18 +42,21 @@ public final class ForayMenuCatalog {
     private static final Set<String> GUEST_MENUS = Set.of("/", "/schedule");
 
     /**
-     * 普通成员固定可见：总览、项目、事项、物资采购、工作台、日程。
+     * 普通成员固定可见：工作台、采购、日程、考勤、设置。
      *
-     * <p>不含考勤（考勤明细涉他人工时）与数据质量（诊断入口，运营内部用）。
+     * <p>2026-12 改版后考勤下放到成员：打卡、查自己的周视图、提请假都不涉及他人数据，
+     * 团队周视图仍由 {@code foray:attendance:team} 权限码单独把关，没有该码的成员请求会被拒。
+     *
+     * <p>不含管理中心——那五个分区里每一块都是跨组数据或配置。
      */
     private static final Set<String> MEMBER_MENUS = Set.of(
-            "/overview", "/projects", "/tasks", "/procurement", "/", "/schedule");
+            "/", "/procurement", "/schedule", "/attendance", "/settings");
 
     /**
-     * 组长 / 维护员在成员基础上多出考勤与数据质量。
+     * 组长 / 维护员在成员基础上多出管理中心。
      */
     private static final Set<String> LEADER_MENUS = Set.of(
-            "/overview", "/attendance", "/projects", "/tasks", "/procurement", "/schedule", "/", "/quality");
+            "/", "/procurement", "/schedule", "/attendance", "/settings", "/admin");
 
     private ForayMenuCatalog() {
     }
@@ -86,10 +86,10 @@ public final class ForayMenuCatalog {
     /**
      * 给定战队角色与所辖组别，算出可见导航项。
      *
-     * <p>规则（与 plan.md 4.2「按组看到不同菜单」对齐）：
+     * <p>规则（2026-12 改版：成员侧五个一级页 + 仅授权可见的管理中心）：
      * <ol>
      *   <li>站长：全部菜单；</li>
-     *   <li>组长 / 维护员：{@link #LEADER_MENUS}；</li>
+     *   <li>组长 / 维护员：{@link #LEADER_MENUS}（比成员多出管理中心）；</li>
      *   <li>队员：{@link #MEMBER_MENUS}；</li>
      *   <li>访客：{@link #GUEST_MENUS}；</li>
      *   <li>没有任何组的成员（groups 为空）再降一级：除访客菜单外不给业务菜单，

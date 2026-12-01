@@ -608,3 +608,16 @@ export function amountInput(value: string): string | null {
   const trimmed = value.trim();
   return trimmed === "" ? null : trimmed;
 }
+
+/** 服务端给出的可见页面与角色：前端只按它渲染入口，不自己推断。 */
+export interface MyMenus {
+  userId?: number | null;
+  role?: string | null;
+  viewableGroups?: string[] | null;
+  menus?: string[] | null;
+  items?: Array<{ href: string; no?: string | null; name?: string | null; en?: string | null }> | null;
+}
+
+export async function fetchMyMenus(): Promise<MyMenus> {
+  return forayGet<MyMenus>("/me/groups");
+}

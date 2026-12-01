@@ -48,7 +48,8 @@ def test_pages_are_wired_into_app() -> None:
         )
         assert component in app, f"App.vue 没有使用 {component}"
     # 主路由只覆盖导航项；迁移报告是数据质量页的附属视图，单独挂在一个入口上。
-    paged = app.split("const PAGES")[1].split("};")[0]
+    # 2026-12 改版把一级页与钻取页分开登记（PAGES / DRILL_PAGES），两边都算已挂载
+    paged = app.split("const PAGES")[1].split("};")[0] + app.split("const DRILL_PAGES")[1].split("};")[0]
     for component in ("OverviewPage", "WorkbenchPage", "QualityPage"):
         assert component in paged, f"App.vue 的 PAGES 映射里没有 {component}"
 

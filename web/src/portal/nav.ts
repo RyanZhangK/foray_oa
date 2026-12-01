@@ -1,10 +1,12 @@
 /**
- * 导航契约：侧栏三段式结构（MANAGEMENT / PERSONAL / DIAGNOSTICS）。
+ * 导航契约：侧栏分组结构（WORKSPACE / ADMIN）。
  *
- * 来自旧门户 src/portal/nav.ts，差异只有一处：
- * 按 plan.md 第 9 节排除项，去掉了旧门户的「09 外部接入指南」页——本系统不对外提供集成端点。
- * 编号是全站唯一的主键式标识：页头页码、面包屑、跳转提示都读它，
- * 因此新增页面只能追加编号，不得重排既有编号（否则旧书签与截图全部错位）。
+ * 编号是全站唯一的主键式标识：页头页码、面包屑、跳转提示都读它。
+ * 2026-12 改版把信息架构收敛为「成员侧 5 页 + 管理中心」，因此编号重排为 01~06；
+ * 旧编号（01 总览 / 07 工作台 …）随页面退役作废，旧书签由 App.vue 的重定向兜住。
+ *
+ * 新增页面只能追加编号，不得插队重排；后端 ForayMenuCatalog.java 有一份逐条镜像，
+ * 两边的 (href, no, name) 由 tests/test_group_scope.py 断言一致。
  */
 
 export interface NavItem {
@@ -26,29 +28,39 @@ export interface NavGroup {
 
 export const NAV: NavGroup[] = [
   {
-    label: "MANAGEMENT",
+    label: "WORKSPACE",
     items: [
-      { href: "/overview",     no: "01", name: "总览",     en: "OVERVIEW" },
-      { href: "/attendance",   no: "02", name: "考勤",     en: "ATTENDANCE" },
-      { href: "/projects",     no: "03", name: "项目",     en: "PROJECTS" },
-      { href: "/tasks",        no: "04", name: "事项",     en: "TASKS" },
-      { href: "/procurement",  no: "05", name: "物资采购", en: "PROCUREMENT" },
-      { href: "/schedule",     no: "06", name: "日程",     en: "SCHEDULE" },
+      { href: "/",            no: "01", name: "工作台", en: "WORKBENCH" },
+      { href: "/procurement", no: "02", name: "采购",   en: "PROCUREMENT" },
+      { href: "/schedule",    no: "03", name: "日程",   en: "SCHEDULE" },
+      { href: "/attendance",  no: "04", name: "考勤",   en: "ATTENDANCE" },
+      { href: "/settings",    no: "05", name: "设置",   en: "SETTINGS" },
     ],
   },
   {
-    label: "PERSONAL",
+    // 仅授权角色可见：可见性由服务端 /foray/me/groups 的 menus 决定，
+    // 前端只负责不渲染；真正的数据与操作校验仍在各自的接口上。
+    label: "ADMIN",
     items: [
-      { href: "/",             no: "07", name: "工作台",   en: "WORKBENCH" },
-    ],
-  },
-  {
-    label: "DIAGNOSTICS",
-    items: [
-      { href: "/quality",      no: "08", name: "数据质量", en: "DATA QUALITY" },
+      { href: "/admin",       no: "06", name: "管理中心", en: "ADMIN" },
     ],
   },
 ];
+
+/**
+ * 备用路由：不作为一级入口，但保留可达。
+ *
+ * 用途有两类：卡片与表格的「钻取」（事项、项目），以及旧书签的软着陆
+ * （/overview 与 /quality 在改版后并入工作台与管理中心）。
+ * 它们不进侧栏，因此不计入编号，也不在后端菜单目录里。
+ */
+export const DRILL_ROUTES: string[] = ["/tasks", "/projects", "/overview", "/quality"];
+
+/** 改版后的旧路径重定向：旧书签不 404，落到新归属。 */
+export const REDIRECTS: Record<string, string> = {
+  "/overview": "/",
+  "/quality": "/admin?tab=audit",
+};
 
 /** 按路径取编号；未命中返回空串（页头据此隐藏页码，而不是显示 00） */
 export function navNo(href: string): string {
