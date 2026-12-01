@@ -272,6 +272,12 @@
     var(--c-paper);
 }
 
+/* 启动期探活登录态的占位：v-loading 遮罩在上面居中转圈。 */
+.auth-boot {
+  min-height: 100vh;
+  background: var(--c-paper);
+}
+
 /* ---- Mobile drawer ------------------------------------------------------------------------- */
 .side-backdrop {
   display: none;

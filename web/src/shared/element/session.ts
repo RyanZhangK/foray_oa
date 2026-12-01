@@ -132,6 +132,12 @@ export async function loadProfile(): Promise<LoginUser | null> {
     code: number;
     data?: { id: number; nickname?: string; username?: string };
   };
+  // 令牌失效 / 被后端清掉（yudao 用 code=401 表达「账号未登录」）：清会话并返回 null，
+  // 让外壳知道这不是「普通人 403」而是「该回登录页了」，否则只靠本地缓存会一直赖在主界面。
+  if (body.code === 401) {
+    clearSession();
+    return null;
+  }
   if (body.code !== 0 || !body.data) return getLoginUser();
   const user: LoginUser = {
     userId: body.data.id,

@@ -25,8 +25,9 @@ import {
 const current = ref("/");
 const navOpen = ref(false);
 
-/** 登录态：没令牌就整屏登录页；令牌变化后重读一次用户信息。 */
-const user = ref<LoginUser | null>(getToken() ? getLoginUser() : null);
+/** 登录态：先探活再裁决；令牌失效时 loadProfile 会清会话并返回 null。 */
+const user = ref<LoginUser | null>(null);
+const authChecking = ref(false);
 const loggedIn = computed(() => user.value !== null);
 
 function onLoginDone(): void {
@@ -36,9 +37,17 @@ function onLoginDone(): void {
   });
 }
 
-// 刷新后只剩令牌，昵称要再查一次；查不到就退回登录名。
-onMounted(() => {
-  if (getToken()) void loadProfile().then((profile) => (user.value = profile));
+// 刷新后只剩令牌：先探活一次再决定给主界面还是登录页，避免「令牌已失效却仍显示主界面、接口全 401」。
+onMounted(async () => {
+  if (!getToken()) return;
+  authChecking.value = true;
+  try {
+    user.value = await loadProfile();
+  } catch {
+    user.value = null;
+  } finally {
+    authChecking.value = false;
+  }
 });
 
 function logout(): void {
@@ -77,7 +86,8 @@ const page = computed(() => PAGES[current.value]);
 </script>
 
 <template>
-  <LoginPage v-if="!loggedIn" @done="onLoginDone" />
+  <div v-if="authChecking" class="auth-boot" v-loading="true" element-loading-text="正在验证登录状态…"></div>
+  <LoginPage v-else-if="!loggedIn" @done="onLoginDone" />
 
   <div v-else class="app-shell" :class="{ 'nav-open': navOpen }">
     <div class="signal-bar" aria-hidden="true"></div>

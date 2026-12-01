@@ -71,7 +71,7 @@ onMounted(() => {
 
 <template>
   <div class="login-shell">
-    <el-card class="login-card" shadow="always">
+    <el-card v-loading="busy || feishuBusy" element-loading-text="请稍候…" class="login-card" shadow="always">
       <template #header>
         <div class="row" style="justify-content: space-between">
           <h2 class="login-title">Foray OA</h2>
@@ -89,11 +89,10 @@ onMounted(() => {
 
         <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
 
-        <el-button type="primary" class="login-submit" :loading="busy" native-type="submit">登录</el-button>
-        <el-button class="login-submit" :loading="feishuBusy" @click="startFeishu">用飞书登录</el-button>
+        <el-button type="primary" class="login-submit" :disabled="busy" native-type="submit">登录</el-button>
+        <el-button class="login-submit" :disabled="feishuBusy" @click="startFeishu">用飞书登录</el-button>
 
         <p v-if="feishuHint" class="t-micro login-hint">{{ feishuHint }}</p>
-        <p class="t-micro login-hint">账号在本系统维护；账号被停用时登录会被拒绝。</p>
       </el-form>
     </el-card>
   </div>
