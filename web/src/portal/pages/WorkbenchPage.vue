@@ -39,14 +39,31 @@ function rowClass({ row }: { row: WorkbenchItem }): string {
     <p v-if="error" class="note-err">接口不可用：{{ error }}</p>
 
     <template v-else-if="data">
-      <div class="wb-summary">
-        <el-statistic title="待办" :value="data.summary.openCount" />
-        <el-statistic title="逾期" :value="data.summary.overdueCount" />
-        <el-statistic title="临期" :value="data.summary.dueSoonCount" />
-        <el-statistic title="缺截止" :value="data.summary.missingDueCount" />
-        <el-statistic title="待批复采购" :value="data.pendingProcurementCount" />
-        <el-statistic title="下一个截止" :value="data?.summary.nextDueBoundary ?? 0" :formatter="formatStamp" />
+      <!-- 重点区：逾期 / 临期 / 下一截止。三者回答的是「今天要先处理什么」，
+           所以给最大的字号与语义色；其余计数退到下面一行小字。 -->
+      <div class="wb-focus">
+        <div class="wb-focus-tile tone-danger">
+          <p class="ov-label">逾期</p>
+          <p class="wb-focus-no">{{ data.summary.overdueCount }}</p>
+          <p class="t-sub">{{ data.summary.overdueCount > 0 ? "已过截止时间，需要当天处理" : "没有逾期事项" }}</p>
+        </div>
+        <div class="wb-focus-tile tone-warn">
+          <p class="ov-label">临期</p>
+          <p class="wb-focus-no">{{ data.summary.dueSoonCount }}</p>
+          <p class="t-sub">{{ data.summary.dueSoonCount > 0 ? "临近截止，需要盯一下" : "近期没有到期事项" }}</p>
+        </div>
+        <div class="wb-focus-tile">
+          <p class="ov-label">下一个截止</p>
+          <p class="wb-focus-due t-num">{{ formatStamp(data.summary.nextDueBoundary) }}</p>
+          <p class="t-sub">{{ data.summary.nextDueBoundary === null ? "待办里都还没有排期" : "按截止时间最早的一条" }}</p>
+        </div>
       </div>
+
+      <p class="wb-secondary">
+        <span>待办 <b class="t-num">{{ data.summary.openCount }}</b></span>
+        <span>缺截止 <b class="t-num">{{ data.summary.missingDueCount }}</b></span>
+        <span>待批复采购 <b class="t-num">{{ data.pendingProcurementCount }}</b></span>
+      </p>
 
       <el-table :data="data.items" :row-class-name="rowClass" class="wb-table">
         <el-table-column label="优先级" width="96">
@@ -141,11 +158,62 @@ function rowClass({ row }: { row: WorkbenchItem }): string {
 </template>
 
 <style scoped>
-.wb-summary {
-  display: flex;
-  flex-wrap: wrap;
+.wb-focus {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: var(--sp-4);
   margin-bottom: var(--sp-3);
+}
+.wb-focus-tile {
+  padding: var(--sp-4) var(--sp-5);
+  border: 1px solid var(--c-hidden);
+  border-radius: var(--radius-lg);
+  background: var(--c-white);
+  box-shadow: var(--shadow-sm);
+}
+.wb-focus-tile.tone-danger {
+  background: var(--c-danger-bg);
+  border-color: var(--c-danger-line);
+}
+.wb-focus-tile.tone-warn {
+  background: var(--c-warn-bg);
+  border-color: var(--c-warn-line);
+}
+.wb-focus-no {
+  margin: 0;
+  font-family: var(--f-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-32);
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--c-ink);
+  /* 只对颜色给一点过渡：数值刷新时数字本身换掉，不给它做位移或缩放。 */
+  transition: color var(--t-fast) var(--ease-soft);
+}
+.wb-focus-tile.tone-danger .wb-focus-no {
+  color: var(--c-danger);
+}
+.wb-focus-tile.tone-warn .wb-focus-no {
+  color: var(--c-warn);
+}
+.wb-focus-due {
+  margin: 0;
+  font-size: var(--fs-24);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--c-ink);
+}
+.wb-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-5);
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-13);
+  color: var(--c-text-3);
+}
+.wb-secondary b {
+  font-weight: 600;
+  color: var(--c-ink);
 }
 .wb-table {
   margin-bottom: var(--sp-3);

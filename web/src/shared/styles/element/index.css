@@ -196,6 +196,48 @@
   color: var(--c-ink);
 }
 
+/* 弹窗进出：下移 8px 的短距离淡入，关闭沿原路收回——进出方向一致，
+   人不会觉得「打开从上面掉下来、关闭却往下沉」。Element 自带的位移是 -20px，
+   幅度偏大、时长 300ms 偏长，这里统一收到 token 上。 */
+@keyframes foray-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes foray-dialog-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.dialog-fade-enter-active .el-overlay-dialog {
+  animation: foray-dialog-in var(--t-entrance) var(--ease-out);
+}
+
+.dialog-fade-leave-active .el-overlay-dialog {
+  animation: foray-dialog-out var(--t-fast) var(--ease-accelerate);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog-fade-enter-active .el-overlay-dialog,
+  .dialog-fade-leave-active .el-overlay-dialog {
+    animation: none;
+  }
+}
+
 /* ---- Tag -------------------------------------------------------------------------- */
 .el-tag {
   border-radius: var(--radius-pill);

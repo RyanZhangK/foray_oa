@@ -98,9 +98,11 @@
   align-items: center;
   gap: var(--sp-3);
   min-height: var(--tap-min);
-  padding: 0 var(--sp-3);
+  padding: 0 var(--sp-3) 0 calc(var(--sp-3) - 1px);
   border-radius: var(--radius);
+  /* 左边框常驻 2px：当前项只换颜色，不靠加宽边框把文字挤偏 1px。 */
   border: 1px solid transparent;
+  border-left-width: 2px;
   color: var(--c-text-2);
   font-size: var(--fs-14);
 }
@@ -119,9 +121,11 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .side-nav-item {
-    transition: background-color var(--t-fast) var(--ease-out),
-      color var(--t-fast) var(--ease-out),
-      border-color var(--t-fast) var(--ease-out);
+    /* 切页是「状态变化」而不是「进入」，用标准曲线 + 200ms：
+       比 120ms 更容易跟住眼睛，又短于 240ms 的进入时长，不会显得拖。 */
+    transition: background-color var(--t-base) var(--ease-soft),
+      color var(--t-base) var(--ease-soft),
+      border-color var(--t-base) var(--ease-soft);
   }
 }
 
@@ -130,14 +134,13 @@
   color: var(--c-ink);
 }
 
+/* 当前项：浅底 + 左侧 2px 主色条，文字用正文色。
+   之前是「主色底 + 主色全框 + 主色字 + 主色编号」四重强调，侧栏比页面标题还抢眼。 */
 .side-nav-item[aria-current="page"] {
-  background: var(--c-primary-soft);
-  border-color: var(--c-primary);
-  color: var(--c-primary-deep);
-}
-
-.side-nav-item[aria-current="page"] .nav-no {
-  color: var(--c-primary);
+  background: var(--c-hover);
+  border-color: transparent;
+  border-left-color: var(--c-primary);
+  color: var(--c-ink);
 }
 
 /* ---- Topbar --------------------------------------------------------------------- */
@@ -176,7 +179,8 @@
 }
 
 .crumb b {
-  color: var(--c-primary-deep);
+  /* 面包屑里的页码只是定位信息，不该比页面标题更显眼。 */
+  color: var(--c-text-3);
   font-weight: 700;
 }
 
@@ -186,8 +190,8 @@
   letter-spacing: 0.06em;
   padding: 3px 10px;
   border-radius: var(--radius-pill);
-  background: var(--c-primary-soft);
-  color: var(--c-primary-deep);
+  background: var(--c-sec-btn);
+  color: var(--c-text-3);
 }
 
 .topbar-user {
@@ -234,7 +238,8 @@
   font-size: var(--fs-11);
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--c-primary);
+  /* 分组名让位给标题：它是「你在哪」，标题才是「这是什么」。 */
+  color: var(--c-text-4);
 }
 
 .page-title {

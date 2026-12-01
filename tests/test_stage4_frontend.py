@@ -102,7 +102,11 @@ def test_pages_use_design_tokens_not_raw_values() -> None:
         page = read(PAGES / name)
         raw_colors = re.findall(r"#[0-9a-fA-F]{3,8}\b", page)
         assert not raw_colors, f"{name} 写了裸色值 {raw_colors}；一律用 var(--c-*)"
-        assert not re.search(r"border-radius\s*:", page), f"{name} 写了圆角；全站零圆角"
+        # 阶段 5 起圆角是令牌（8px），页面可以引用 --radius*，但不能自己写死 px 值。
+        for raw in re.findall(r"border-radius:\s*([^;]+);", page):
+            assert "var(--radius" in raw or raw.strip() == "50%", (
+                f"{name} 写了裸圆角值 {raw!r}；一律用 var(--radius*)"
+            )
     for name in STAGE4_PAGES:
         page = read(PAGES / name)
         if "style scoped" in page:
