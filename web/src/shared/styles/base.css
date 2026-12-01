@@ -63,7 +63,7 @@ textarea {
 }
 
 a {
-  color: var(--c-primary);
+  color: var(--c-primary-text);
   text-decoration: none;
 }
 
@@ -73,7 +73,7 @@ a:hover {
 
 ::selection {
   background: var(--c-primary);
-  color: var(--c-white);
+  color: var(--c-on-solid);
 }
 
 button::-moz-focus-inner,

@@ -273,7 +273,7 @@
   padding-top: calc(var(--bar-h) + var(--sp-6));
   background:
     radial-gradient(1200px 600px at 15% -10%, var(--c-primary-soft), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, var(--c-signal-b) 0%, transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, var(--c-primary-faint) 0%, transparent 55%),
     var(--c-paper);
 }
 
@@ -337,7 +337,7 @@
     display: block;
     position: fixed;
     inset: var(--bar-h) 0 0 0;
-    background: var(--c-ink-30);
+    background: var(--c-scrim-soft);
     z-index: 35;
     border: 0;
     cursor: pointer;

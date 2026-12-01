@@ -3,67 +3,83 @@
    ----------------------------------------------------------------------------
    All colour, radius, spacing and motion values live here. Components and
    Element Plus read these variables; do not scatter raw values elsewhere.
+
+   色板是「石墨蓝」深色底：画布最深、卡片抬一档、次级面再抬一档，
+   靠亮度差而不是阴影分层——深色底上的黑影几乎看不见。
+   主色拆成两个角色：
+     --c-primary       填充（按钮底、选中底、进度条），配 --c-primary-ink 白字
+     --c-primary-text  文字（链接、强调文字、标签字），比填充色亮一档
+   两者不能互换：填充色当文字放在卡片上只有 3.6，文字色当按钮底配白字只有 2.3。
    ========================================================================== */
 
 :root {
   /* ---- Colour: neutrals --------------------------------------------------- */
-  --c-white: #FFFFFF;
-  --c-paper: #F4F6FA;
-  --c-surface: #EEF1F7;
-  --c-hidden: #E8EDF5;
-  --c-hover: #E9EEF6;
-  --c-active: #DFE6F0;
-  --c-divider: #E3E8F1;
-  --c-border: #E3E8F1;
-  --c-muted: #B6BECB;
-  --c-sec-btn: #EEF1F7;
-  --c-hairline: #D6DCE8;
+  --c-white: #171F2C;      /* 卡片 / 浮层 / 表格底 */
+  --c-paper: #0D1219;      /* 画布（最深） */
+  --c-surface: #212A3A;    /* 次级面：表头、次级面板 */
+  --c-hidden: #232D3E;     /* 极轻描边（卡片轮廓） */
+  --c-hover: #1F2836;      /* 悬停底 */
+  --c-active: #283345;     /* 选中 / 激活底 */
+  --c-divider: #2A3448;    /* 分割线 */
+  --c-border: #3A4560;      /* 控件描边：输入框、复选框、次要按钮，比分割线更实 */
+  --c-muted: #6B7688;      /* 禁用态文字 */
+  --c-sec-btn: #1F2836;    /* 次要按钮 / 页头小标签底 */
+  --c-hairline: #333F55;
 
   /* ---- Colour: ink (text ramp) -------------------------------------------- */
-  --c-ink: #161C26;
-  --c-ink-2: #2B3444;
-  --c-text-2: #3F4A5A;
-  --c-text-3: #556175;
-  --c-text-4: #9AA4B5;
+  --c-ink: #E9EEF7;
+  --c-ink-2: #D6DEEA;
+  --c-text-2: #C4CDDB;
+  --c-text-3: #A6B1C3;
+  --c-text-4: #7C8798;
 
   /* ---- Colour: brand (indigo primary) ------------------------------------- */
-  --c-primary: #4F6EF7;
-  --c-primary-deep: #3B51D6;
-  --c-primary-soft: #EEF1FE;
-  --c-primary-faint: #F7F8FF;
-  --c-primary-ink: #FFFFFF;
+  --c-primary: #5468E8;          /* 角色：填充 */
+  --c-primary-fill: #5468E8;
+  --c-primary-fill-hover: #4657CB;
+  --c-primary-text: #93A7FF;     /* 角色：文字 / 链接 */
+  --c-primary-deep: #AAB9FF;     /* 文字悬停（更亮） */
+  --c-primary-soft: #232C4A;     /* 主色浅底：标签底、聚焦环 */
+  --c-primary-faint: #1B2237;    /* 主色极浅底：页头渐变起点 */
+  --c-primary-line: #33406E;     /* 主色描边 */
+  --c-primary-ink: #FFFFFF;      /* 填充上的字 */
+  --c-on-solid: #FFFFFF;         /* 实色底上的通用白字（选中区、勾选标记） */
 
   /* ---- Colour: signal-bar gradient ---------------------------------------- */
-  --c-signal-a: #4F6EF7;
-  --c-signal-b: #8B7CF6;
+  --c-signal-a: #93A7FF;
+  --c-signal-b: #B3A6FF;
 
   /* ---- Colour: semantic status -------------------------------------------- */
-  --c-ok: #0F7A3D;
-  --c-ok-bg: #E6F4EC;
-  --c-ok-line: #B7DFC9;
+  --c-ok: #5FCE8F;
+  --c-ok-bg: #14291C;
+  --c-ok-line: #2A5338;
 
-  --c-warn: #975A00;
-  --c-warn-bg: #FFF4E3;
-  --c-warn-line: #FFD9A3;
+  --c-warn: #E8B263;
+  --c-warn-bg: #33240F;
+  --c-warn-line: #5E451B;
 
-  --c-danger: #C62820;
-  --c-danger-2: #9C1E18;
-  --c-danger-bg: #FDECEB;
-  --c-danger-line: #F5C2BE;
+  --c-danger: #FF8078;
+  --c-danger-2: #FF9A95;
+  --c-danger-bg: #351614;
+  --c-danger-line: #5E2723;
 
-  --c-info: #1F6FB2;
-  --c-info-bg: #E9F3FB;
-  --c-info-line: #BBDCF2;
+  --c-info: #74B8EC;
+  --c-info-bg: #102333;
+  --c-info-line: #1F425E;
 
   /* ---- Colour: ink opacity helpers (rgba, not hex) ------------------------- */
-  --c-ink-06: rgba(22, 28, 38, 0.06);
-  --c-ink-08: rgba(22, 28, 38, 0.08);
-  --c-ink-10: rgba(22, 28, 38, 0.10);
-  --c-ink-14: rgba(22, 28, 38, 0.14);
-  --c-ink-30: rgba(22, 28, 38, 0.30);
-  --c-ink-55: rgba(22, 28, 38, 0.55);
-  --c-ink-80: rgba(22, 28, 38, 0.80);
-  --c-paper-92: rgba(244, 246, 250, 0.92);
+  --c-ink-06: rgba(233, 238, 247, 0.06);
+  --c-ink-08: rgba(233, 238, 247, 0.08);
+  --c-ink-10: rgba(233, 238, 247, 0.10);
+  --c-ink-14: rgba(233, 238, 247, 0.14);
+  --c-ink-30: rgba(233, 238, 247, 0.30);
+  --c-ink-55: rgba(233, 238, 247, 0.55);
+  --c-ink-80: rgba(233, 238, 247, 0.80);
+  --c-paper-92: rgba(13, 18, 25, 0.92);
+
+  /* ---- Colour: scrim (遮罩与弹层背后的压实层) ------------------------------ */
+  --c-scrim: rgba(4, 6, 10, 0.72);
+  --c-scrim-soft: rgba(4, 6, 10, 0.50);
 
   /* ---- Colour: role mapping (semantic aliases) ----------------------------- */
   --paper: var(--c-paper);
@@ -77,13 +93,15 @@
   /* ---- Radius -------------------------------------------------------------- */
   --radius: 8px;
   --radius-sm: 6px;
+  --radius-xs: 3px;         /* 14px 级控件（复选框）专用，6px 会把它压成圆 */
   --radius-lg: 12px;
   --radius-pill: 999px;
 
   /* ---- Shadow -------------------------------------------------------------- */
-  --shadow-sm: 0 1px 2px rgba(22, 28, 38, 0.04), 0 1px 3px rgba(22, 28, 38, 0.06);
-  --shadow-md: 0 4px 12px rgba(22, 28, 38, 0.08);
-  --shadow-lg: 0 12px 32px rgba(22, 28, 38, 0.12);
+  /* 深色底上阴影只做「压实」，分层主要靠 --c-surface 的亮度差与描边。 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.30);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.50);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.62);
 
   /* ---- Structure & metrics ------------------------------------------------- */
   --bar-h: 3px;
@@ -157,63 +175,4 @@
     --t-entrance: 0s;
     --t-nav: 0s;
   }
-}
-
-html.dark {
-  --c-white: #151A23;
-  --c-paper: #1B2130;
-  --c-surface: #222939;
-  --c-hidden: #242C3D;
-  --c-hover: #2A3245;
-  --c-active: #323B50;
-  --c-divider: #2C3446;
-  --c-border: #2C3446;
-  --c-muted: #6C7689;
-  --c-sec-btn: #262E40;
-  --c-hairline: #333C51;
-
-  --c-ink: #E8EDF5;
-  --c-ink-2: #D5DCE8;
-  --c-text-2: #C3CBD8;
-  --c-text-3: #A6B0C2;
-  --c-text-4: #7C8799;
-
-  --c-primary: #6C86FF;
-  --c-primary-deep: #8A9EFF;
-  --c-primary-soft: #2E3A63;
-  --c-primary-faint: #242C45;
-  --c-primary-ink: #FFFFFF;
-
-  --c-signal-a: #6C86FF;
-  --c-signal-b: #9B8CF8;
-
-  --c-ok: #57C98A;
-  --c-ok-bg: #16311F;
-  --c-ok-line: #2A5B3D;
-
-  --c-warn: #F0B45C;
-  --c-warn-bg: #3A2A10;
-  --c-warn-line: #6B4B1E;
-
-  --c-danger: #FF7B74;
-  --c-danger-2: #FF9A95;
-  --c-danger-bg: #3A1714;
-  --c-danger-line: #6B2A26;
-
-  --c-info: #6FB6EA;
-  --c-info-bg: #13283A;
-  --c-info-line: #22496B;
-
-  --c-ink-06: rgba(232, 237, 245, 0.06);
-  --c-ink-08: rgba(232, 237, 245, 0.08);
-  --c-ink-10: rgba(232, 237, 245, 0.10);
-  --c-ink-14: rgba(232, 237, 245, 0.14);
-  --c-ink-30: rgba(232, 237, 245, 0.30);
-  --c-ink-55: rgba(232, 237, 245, 0.55);
-  --c-ink-80: rgba(232, 237, 245, 0.80);
-  --c-paper-92: rgba(27, 33, 48, 0.92);
-
-  --shadow-sm: 0 1px 2px rgba(6, 8, 14, 0.35), 0 1px 3px rgba(6, 8, 14, 0.45);
-  --shadow-md: 0 4px 12px rgba(6, 8, 14, 0.45);
-  --shadow-lg: 0 12px 32px rgba(6, 8, 14, 0.55);
 }

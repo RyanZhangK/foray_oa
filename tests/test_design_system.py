@@ -45,7 +45,8 @@ def _read(path: Path) -> str:
 def _tokens() -> dict[str, str]:
     """把 tokens.css 的 :root 声明解析成 {变量名: 值}。
 
-    只解析 :root 块：`html.dark` 是暗色覆盖，不是基准色板。
+    只解析 :root 块：色板只有一份，`html.dark` 已随「常驻深色」的定稿移除，
+    不再存在「基准亮色 + 暗色覆盖」两套值。
     """
     text = _read(TOKENS)
     root = re.search(r":root\s*\{([^}]*)\}", text, re.DOTALL)
@@ -124,17 +125,52 @@ def test_modern_radius_replaces_cut_corners() -> None:
 
 
 def test_indigo_primary_replaces_acid_yellow() -> None:
-    """主色改为靛蓝；酸性黄 #FFFA00 及其令牌整体移除。"""
+    """主色仍是靛蓝；酸性黄 #FFFA00 及其令牌整体移除。"""
     tokens = _tokens()
-    assert tokens.get("--c-primary", "").strip().upper() == "#4F6EF7", "主色应为靛蓝 #4F6EF7"
-    assert tokens.get("--c-paper", "").strip().upper() == "#F4F6FA", "画布应为冷灰纸白"
-    assert tokens.get("--c-ink", "").strip().upper() == "#161C26", "正文应为墨黑中性灰"
+    assert tokens.get("--c-primary", "").strip().upper() == "#5468E8", "主色填充应为靛蓝 #5468E8"
+    assert tokens.get("--c-primary-text", "").strip().upper() == "#93A7FF", "文字主色应比填充亮一档"
+    assert tokens.get("--c-paper", "").strip().upper() == "#0D1219", "画布应为最深底色"
+    assert tokens.get("--c-ink", "").strip().upper() == "#E9EEF7", "正文应为近白中性色"
 
     assert "--c-yellow" not in tokens, "旧酸性黄令牌应移除"
     assert "#FFFA00" not in _read(TOKENS).upper(), "酸性黄 #FFFA00 必须整体移除"
 
     # 强调色角色别名（--accent）应指向主色，而不是残留的黄色
     assert tokens.get("--accent", "").strip() == "var(--c-primary)", "--accent 应指向主色"
+
+
+def test_primary_splits_fill_and_text_roles() -> None:
+    """深色底下主色必须拆成两个角色，否则总有一个用例是糊的。
+
+    填充色要配白字（按钮底），文字色要在深底上读（链接、标签字）。
+    同一个值同时干这两件事必翻车：填充色当文字只有 3.6:1，文字色配白字只有 2.3:1。
+    """
+    tokens = _tokens()
+    fill = tokens["--c-primary"].strip()
+    text = tokens["--c-primary-text"].strip()
+    paper = tokens["--c-paper"].strip()
+    surface = tokens["--c-surface"].strip()
+
+    assert fill != text, "填充主色与文字主色不能是同一个值"
+
+    ratio = _contrast(tokens["--c-primary-ink"].strip(), fill)
+    assert ratio >= 4.5, f"填充主色 {fill} 配字只有 {ratio:.2f}:1，按钮文字会糊"
+
+    for bg_name, bg in (("--c-paper", paper), ("--c-surface", surface)):
+        ratio = _contrast(text, bg)
+        assert ratio >= 4.5, f"文字主色 {text} 在 {bg_name} 上只有 {ratio:.2f}:1"
+
+
+def test_card_lifts_above_canvas_in_dark_palette() -> None:
+    """画布最深、卡片抬一档：深色底上卡片若比画布更暗，会读成「凹进去」。"""
+    tokens = _tokens()
+    paper = tokens["--c-paper"].strip()
+    card = tokens["--c-white"].strip()
+    surface = tokens["--c-surface"].strip()
+
+    assert _luminance(card) > _luminance(paper), "卡片亮度必须高于画布"
+    assert _luminance(surface) > _luminance(card), "次级面亮度必须高于卡片"
+    assert _contrast(card, paper) >= 1.12, "卡片与画布的可感知差异太小，结构会糊成一片"
 
 
 def test_text_contrast_meets_wcag_aa() -> None:

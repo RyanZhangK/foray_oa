@@ -49,7 +49,7 @@
   font-size: var(--fs-10);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--c-primary);
+  color: var(--c-primary-text);
 }
 
 .module-tag {
@@ -81,7 +81,7 @@
 
 /* 可点击的名称：整站唯一入口，hover 才给下划线与主色加深。 */
 .t-primary {
-  color: var(--c-primary);
+  color: var(--c-primary-text);
   font-weight: 500;
   text-decoration: none;
   cursor: pointer;

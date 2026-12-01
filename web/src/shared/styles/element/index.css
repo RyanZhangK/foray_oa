@@ -6,7 +6,11 @@
    Component-level refinements (radius, shadow, focus) follow below.
    ========================================================================== */
 
-:root {
+/* Element 的暗色变量挂的是 `html.dark`（特异性 0,1,1），比 `:root`（0,1,0）高一级，
+   所以我们的映射必须同样作用在 `html.dark` 上，否则官方暗色值会盖掉这里——
+   表格行底色、进度条状态色这类「只读变量」的组件会退回官方色。 */
+:root,
+html.dark {
   /* ---- Family & base size ------------------------------------------------------ */
   --el-font-family: var(--f-sans);
   --el-font-size-base: var(--fs-14);
@@ -28,7 +32,7 @@
   --el-color-primary-light-7: color-mix(in srgb, var(--c-primary) 30%, var(--c-white));
   --el-color-primary-light-8: color-mix(in srgb, var(--c-primary) 20%, var(--c-white));
   --el-color-primary-light-9: color-mix(in srgb, var(--c-primary) 10%, var(--c-white));
-  --el-color-primary-dark-2: var(--c-primary-deep);
+  --el-color-primary-dark-2: var(--c-primary-fill-hover);
 
   /* ---- Success ---------------------------------------------------------------------- */
   --el-color-success: var(--c-ok);
@@ -75,7 +79,7 @@
   --el-color-info-dark-2: color-mix(in srgb, var(--c-info) 80%, var(--c-ink));
 
   /* ---- Neutral surfaces ---------------------------------------------------------------- */
-  --el-color-white: var(--c-white);
+  --el-color-white: var(--c-on-solid);
   --el-color-black: var(--c-ink);
 
   --el-text-color-primary: var(--c-ink);
@@ -115,8 +119,8 @@
   --el-box-shadow: var(--shadow-md);
   --el-box-shadow-dark: var(--shadow-lg);
 
-  --el-mask-color: var(--c-ink-55);
-  --el-overlay-color-lighter: var(--c-ink-06);
+  --el-mask-color: var(--c-scrim);
+  --el-overlay-color-lighter: var(--c-scrim-soft);
 }
 
 /* ---- Buttons --------------------------------------------------------------------- */
@@ -129,22 +133,22 @@
   --el-button-bg-color: var(--c-primary);
   --el-button-border-color: var(--c-primary);
   --el-button-hover-text-color: var(--c-primary-ink);
-  --el-button-hover-bg-color: var(--c-primary-deep);
-  --el-button-hover-border-color: var(--c-primary-deep);
+  --el-button-hover-bg-color: var(--c-primary-fill-hover);
+  --el-button-hover-border-color: var(--c-primary-fill-hover);
   --el-button-active-text-color: var(--c-primary-ink);
-  --el-button-active-bg-color: var(--c-primary-deep);
-  --el-button-active-border-color: var(--c-primary-deep);
+  --el-button-active-bg-color: var(--c-primary-fill-hover);
+  --el-button-active-border-color: var(--c-primary-fill-hover);
 }
 
 .el-button--default {
-  --el-button-hover-text-color: var(--c-primary);
-  --el-button-hover-border-color: var(--c-primary);
+  --el-button-hover-text-color: var(--c-primary-text);
+  --el-button-hover-border-color: var(--c-primary-text);
   --el-button-hover-bg-color: var(--c-primary-soft);
 }
 
 .el-button.is-link,
 .el-button.is-text {
-  --el-button-text-color: var(--c-primary);
+  --el-button-text-color: var(--c-primary-text);
   --el-button-hover-text-color: var(--c-primary-deep);
 }
 
@@ -244,6 +248,17 @@
   font-weight: 500;
 }
 
+/* 主色标签单独取值：Element 拿 --el-color-primary 同时当底和字，
+   深色底下会得到「深靛蓝底 + 深靛蓝字」。这里底走 --c-primary-soft、
+   字走 --c-primary-text、边线走 --c-primary-line，三个角色各司其职。
+   只覆盖非 dark 变体：dark 标签的底就是主色填充，白字本来就够（4.6:1）。 */
+.el-tag.el-tag--primary:not(.el-tag--dark) {
+  --el-tag-bg-color: var(--c-primary-soft);
+  --el-tag-border-color: var(--c-primary-line);
+  --el-tag-text-color: var(--c-primary-text);
+  --el-tag-hover-color: var(--c-primary-text);
+}
+
 /* ---- Card --------------------------------------------------------------------------- */
 .el-card {
   border-radius: var(--radius-lg);
@@ -272,7 +287,7 @@
 /* ---- Pagination ----------------------------------------------------------------------------- */
 .el-pagination {
   --el-pagination-button-bg-color: var(--c-white);
-  --el-pagination-hover-color: var(--c-primary);
+  --el-pagination-hover-color: var(--c-primary-text);
 }
 
 .el-pagination.is-background .el-pager li.is-active {
@@ -286,11 +301,23 @@
 }
 
 /* ---- Checkbox / radio -------------------------------------------------------------------------- */
+/* 复选框内框是 14px 见方，跟着 --el-border-radius-small（6px）会变成圆点，
+   这里单独收到 --radius-xs。 */
+.el-checkbox {
+  --el-checkbox-border-radius: var(--radius-xs);
+}
+
 .el-checkbox,
 .el-radio {
   --el-checkbox-checked-text-color: var(--c-ink);
   --el-checkbox-checked-bg-color: var(--c-primary);
   --el-checkbox-checked-border-color: var(--c-primary);
+}
+
+/* ---- Empty --------------------------------------------------------------------------------------- */
+/* Element 的空状态插图是浅色系 SVG，在深色底上过亮，压一档让它退到背景里。 */
+.el-empty__image {
+  opacity: 0.55;
 }
 
 /* ---- Alert --------------------------------------------------------------------------------------- */
@@ -300,7 +327,8 @@
 
 /* ---- Mobile ---------------------------------------------------------------------------------------- */
 @media (max-width: 900px) {
-  :root {
+  :root,
+  html.dark {
     --el-component-size: var(--tap-min);
     --el-font-size-base: var(--touch-font);
   }
