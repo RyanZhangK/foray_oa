@@ -1,7 +1,7 @@
 -- =====================================================================================
 -- Foray 战队 OA · 物资采购表（foray-module-procurement）
 --
--- 依据：docs/stage0-field-mapping.md 第 2.8 节（procurement → foray_procurement + 附件子表）、
+-- 依据：阶段 0 字段对照 第 2.8 节（procurement → foray_procurement + 附件子表）、
 --       第 3.1 节（附件复用 infra_file）与 3.3 节（写权限表）。
 -- 目标库：MySQL 8.0，InnoDB，utf8mb4 / utf8mb4_bin（与 foray-schema.sql 一致）。
 --

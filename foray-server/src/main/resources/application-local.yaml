@@ -5,7 +5,7 @@
 # 这里不再有 spring.autoconfigure.exclude：那套黑名单会把 Redis / 定时任务 / 多租户的自动配置
 # 整个摘掉，导致登录取不到 token、租户拦截器不生效，属于骨架期临时手段，已按本轮需求清除。
 #
-# 起停顺序（详见 docs/stage1-data.md）：
+# 起停顺序（详见 阶段 1 数据接入）：
 #   1. docker compose --env-file docker/foray.env up -d
 #   2. scripts/init-db.sh                # 用官方 SQL 初始化 foray_oa 库
 #   3. java -jar foray-server/target/foray-server-*.jar --spring.profiles.active=local

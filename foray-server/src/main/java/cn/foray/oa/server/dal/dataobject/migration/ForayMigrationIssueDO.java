@@ -10,7 +10,7 @@ import lombok.EqualsAndHashCode;
 /**
  * 迁移与数据质量问题 DO（表 {@code foray_migration_issue}）。
  *
- * <p>口径来源：docs/stage0-id-mapping.md 第 3 节（人员人工确认清单）与第 5 节
+ * <p>口径来源：阶段 0 ID 映射 第 3 节（人员人工确认清单）与第 5 节
  * （校验结果写 issue，迁移收口以 {@code resolved = 0} 的条数为交付口径）。
  *
  * <p>一条 issue = 一行旧记录上的一处问题，因此不建唯一键：同一条旧事项可能既「缺负责人」

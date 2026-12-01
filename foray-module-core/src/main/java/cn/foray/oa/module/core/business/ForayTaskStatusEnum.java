@@ -26,7 +26,7 @@ import java.util.Set;
  *
  * <p>「是否算完成」不再看 exec_status，而是看生成列 {@code final_status}
  * （{@code accept_result = 1 → 3；= 3 → 4；否则取 exec_status}），口径见
- * docs/stage0-field-mapping.md 2.2 节。
+ * 阶段 0 字段对照 2.2 节。
  */
 @Getter
 @AllArgsConstructor

@@ -1,7 +1,7 @@
 -- =====================================================================================
 -- Foray 战队 OA · 考勤与值日表（foray-module-attendance）
 --
--- 依据：docs/stage0-field-mapping.md 第 2.5.2 节（考勤结算 → foray_attendance_week +
+-- 依据：阶段 0 字段对照 第 2.5.2 节（考勤结算 → foray_attendance_week +
 --       明细）、2.5.3 节（考勤计算规则）、2.7 节（duty → foray_duty），
 --       以及 plan.md 第 2 节业务规则与第 6.3 节技术设计。
 -- 目标库：MySQL 8.0，InnoDB，utf8mb4 / utf8mb4_bin（与 foray-schema.sql 一致）。
@@ -104,7 +104,7 @@ CREATE TABLE IF NOT EXISTS foray_attendance_leave (
 -- -------------------------------------------------------------------------------------
 -- 4. 值日登记 foray_attendance_duty（旧 foray_duty）
 --
---    两种登记方式（docs/stage0-field-mapping.md 2.7）：duty_date 与 weekday 二选一，
+--    两种登记方式（阶段 0 字段对照 2.7）：duty_date 与 weekday 二选一，
 --    用 CHECK 约束把它钉在库里——服务层校验会漏（导入脚本、手写 SQL 都能绕过），
 --    而这条约束不会。查询时的优先级（按日期行覆盖按星期行）在服务层实现。
 --    sort 用于同日多人排班的展示顺序。

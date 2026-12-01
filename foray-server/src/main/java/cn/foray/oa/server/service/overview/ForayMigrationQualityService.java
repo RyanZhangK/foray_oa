@@ -3,7 +3,7 @@ package cn.foray.oa.server.service.overview;
 import cn.foray.oa.server.controller.admin.migration.vo.ForayMigrationQualityRespVO;
 
 /**
- * 数据质量 Service：按 {@code docs/stage0-field-mapping.md} §5 的七条口径出清单。
+ * 数据质量 Service：按 {@code 阶段 0 字段对照} §5 的七条口径出清单。
  *
  * <p>这七条不是随便凑的：每一条都对应旧 Base 里真实出现过的一类脏数据
  * （缺负责人、缺日期、状态与验收互相矛盾、结束早于开始、关联失效、附件没重传、考勤周时长越界）。

@@ -5,7 +5,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 /**
- * 值日表的两种登记方式（{@code docs/stage0-field-mapping.md} §2.7）。
+ * 值日表的两种登记方式（{@code 阶段 0 字段对照} §2.7）。
  *
  * <p>旧表每行是「日期」或「星期」二选一，加上一串值日人员。新库保留这个形态而不是
  * 强行归一成「日期」：按星期登记的是<b>长期规则</b>（例如「每周二器材组值日」），

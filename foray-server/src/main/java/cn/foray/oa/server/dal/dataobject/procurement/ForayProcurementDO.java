@@ -15,7 +15,7 @@ import java.time.LocalDate;
 /**
  * Foray 采购单 DO（表 {@code foray_procurement}）。
  *
- * <p>字段与 {@code docs/stage0-field-mapping.md} 2.8 节逐项对应。四处刻意设计：
+ * <p>字段与 {@code 阶段 0 字段对照} 2.8 节逐项对应。四处刻意设计：
  * <ol>
  *   <li>{@code code} 由服务端在事务内取号生成（见 {@code ForayProcCodeSeqService}），
  *       有唯一索引兜底；旧实现「读整表取最大号 + 1」的并发撞号在这里被消灭；</li>

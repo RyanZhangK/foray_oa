@@ -14,7 +14,7 @@ import java.time.LocalDateTime;
 /**
  * Foray 事项 DO（表 {@code foray_task}）。
  *
- * <p>字段与 {@code docs/stage0-field-mapping.md} 2.2 节逐项对应。三处关键设计：
+ * <p>字段与 {@code 阶段 0 字段对照} 2.2 节逐项对应。三处关键设计：
  * <ol>
  *   <li>{@code execStatus} 与 {@code acceptResult} 分开存：「执行到哪」与「验收过没过」互不覆盖，
  *       验收被退回不会把执行进度清零；</li>

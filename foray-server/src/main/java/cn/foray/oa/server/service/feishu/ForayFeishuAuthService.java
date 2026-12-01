@@ -35,7 +35,7 @@ public interface ForayFeishuAuthService {
      *
      * <p>绑定顺序：open_id &gt; user_id &gt; 邮箱 &gt; 姓名。命中多个用户时报错要求人工确认，
      * 不猜。绑定结果写进 {@code system_social_user} 之外的轻量表
-     * （见 {@code docs/stage1-auth-and-theme.md} 的绑定表说明），避免动 yudao 的社交登录表结构。
+     * （见 {@code 阶段 1 认证与主题} 的绑定表说明），避免动 yudao 的社交登录表结构。
      *
      * @return yudao 用户编号
      */

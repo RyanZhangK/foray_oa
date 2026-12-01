@@ -14,7 +14,7 @@ import java.time.LocalDate;
  *
  * <p>按天而不是按区间落库：判断「整周请假」只需要数这七天有没有填满，
  * 不必在区间上做减法，也不必处理「跨周请假怎么拆」这类边界。
- * 跨周请假在录入时就拆成行，这与 {@code docs/stage0-field-mapping.md} 2.5.3
+ * 跨周请假在录入时就拆成行，这与 {@code 阶段 0 字段对照} 2.5.3
  * 节「跨周请假按周拆分」的要求一致。
  */
 @TableName("foray_attendance_leave")

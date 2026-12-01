@@ -3,9 +3,6 @@
 这些测试<b>不启动 Spring</b>：本仓没有 Web 层测试基座（要一片 MySQL + Redis + 租户上下文），
 所以聚合口径的验证方式是把「口径」写在源码里、再用测试把口径钉住——
 一旦有人改了分母、改了空集合语义、改了 72 小时常量，这里就得跟着改，改动因此是显式的。
-
-真实接口的回执在 docs/stage4-migration-and-overview.md 的「实测回执」一节，
-由 tests/test_stage4_doc.py 逆查文档里有没有这些端点的返回样例。
 """
 
 from __future__ import annotations

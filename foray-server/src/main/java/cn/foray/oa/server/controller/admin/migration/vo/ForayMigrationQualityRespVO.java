@@ -9,7 +9,7 @@ import java.util.List;
 /**
  * 数据质量响应：七类问题清单 + 未解决人工确认条目。
  *
- * <p>口径来自 {@code docs/stage0-field-mapping.md} §5 与 {@code docs/stage0-id-mapping.md} §5，
+ * <p>口径来自 {@code 阶段 0 字段对照} §5 与 {@code 阶段 0 ID 映射} §5，
  * 这里只做聚合与分页，不提供「一键修数据」这类写接口——修数据要么重新跑迁移、
  * 要么走业务接口，质量页只负责指出问题在哪里。
  */

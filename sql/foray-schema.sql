@@ -1,7 +1,7 @@
 -- =====================================================================================
 -- Foray 战队 OA · foray-core 业务表（事项 / 项目 / 日程 / 里程碑）
 --
--- 依据：docs/stage0-field-mapping.md 第 2.1 ~ 2.4 节、第 4 节全表清单。
+-- 依据：阶段 0 字段对照 第 2.1 ~ 2.4 节、第 4 节全表清单。
 -- 目标库：MySQL 8.0，InnoDB，utf8mb4 / utf8mb4_bin（与 docker-compose.yml 的
 --         --collation-server=utf8mb4_bin 一致；用 bin 而不是 general_ci，
 --         是因为事项名与项目名里有大量英文缩写，大小写敏感的排序更符合直觉）。
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS foray_project_owner (
 -- -------------------------------------------------------------------------------------
 -- 4. 事项 foray_task（核心表）
 --
---    exec_status 与 accept_result 拆开存，理由见 docs/stage0-field-mapping.md 2.2.1：
+--    exec_status 与 accept_result 拆开存，理由见 阶段 0 字段对照 2.2.1：
 --    旧门户把「执行到哪」与「验收过没过」压在一个字符串状态里，
 --    退回一次就丢失原有执行进度。新库拆成两列后，
 --    final_status 作为 STORED 生成列统一回答「这条事项最终算什么状态」，

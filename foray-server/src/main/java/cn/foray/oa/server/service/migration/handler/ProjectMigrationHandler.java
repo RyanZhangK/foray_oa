@@ -25,7 +25,7 @@ import java.util.List;
 /**
  * projects → foray_project。
  *
- * <p>旧表里最容易出错的三件事，这里逐条处理（docs/stage0-field-mapping.md §2.1）：
+ * <p>旧表里最容易出错的三件事，这里逐条处理（阶段 0 字段对照 §2.1）：
  * <ol>
  *   <li><b>空名称</b>：旧表允许空名，新库 name 非空 → 落「(未命名)」并记 {@code data_issue}，不丢弃；</li>
  *   <li><b>未知状态</b>：旧值「延期」这种选项名不在四态里 → 落默认「筹备中」并记 {@code unknown_enum}；</li>

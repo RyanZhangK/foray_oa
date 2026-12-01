@@ -8,8 +8,8 @@ import java.util.Arrays;
 /**
  * 迁移问题类型（{@code foray_migration_issue.kind}）。
  *
- * <p>口径来源：docs/stage0-id-mapping.md §3（人员人工确认清单）、§5（校验八项）、
- * docs/stage0-field-mapping.md §0.1（{@code _invalid} 记录落 {@code data_issue}）。
+ * <p>口径来源：阶段 0 ID 映射 §3（人员人工确认清单）、§5（校验八项）、
+ * 阶段 0 字段对照 §0.1（{@code _invalid} 记录落 {@code data_issue}）。
  *
  * <p>为什么要把类型分这么细：迁移收口的判据是「未解决条数为 0」（plan.md 阶段 4 出口条件），
  * 但不同类型的人工处理方式完全不同——人员待确认要去花名册里找人，关联失效要决定挂哪个项目，

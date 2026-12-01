@@ -36,7 +36,7 @@
 
         <!-- yudao 复用模块：按 plan.md 3.3，只引 system / infra 两个的 -server 包；
              它们的 -api 包会由 -server 传递引入，业务模块之间据此协作。
-             首次构建前需按 docs/stage1-skeleton.md 把这些模块装进本地仓库。
+             首次构建前需按 阶段 1 骨架 把这些模块装进本地仓库。
              阶段 2 起引入 bpm-server（Flowable 8.0.0）：事项验收与采购批复都要走流程实例，
              审批结论由流程结束后回写业务列（见 framework/bpm）。
 

@@ -22,7 +22,7 @@ import java.util.Map;
  *
  * <p>{@link #invalid} 对应旧 Base 的 {@code _invalid} 标记：记录没通过旧系统自己的校验。
  * 这类记录<strong>不丢弃</strong>，落库后登记 {@code data_issue} 进人工确认清单
- * （docs/stage0-field-mapping.md §0.1）。
+ * （阶段 0 字段对照 §0.1）。
  */
 public final class LegacyCell {
 

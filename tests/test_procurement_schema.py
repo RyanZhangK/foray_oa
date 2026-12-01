@@ -1,4 +1,4 @@
-"""采购建表脚本契约：列与 docs/stage0-field-mapping.md 2.8 节逐项对齐。
+"""采购建表脚本契约：列型与关键约束逐项锁定。
 
 为什么单独锁这个脚本：采购表是阶段 0 对照表里**字段最多、最容易漂移**的一张表，
 而它的列名同时被 DO、VO、迁移脚本和前端三处消费。这里把「列名 + 类型 + 可空性 +
@@ -12,7 +12,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "sql" / "foray-procurement-schema.sql"
-MAPPING_DOC = ROOT / "docs" / "stage0-field-mapping.md"
 
 # 采购域的五张表，顺序与脚本里的建表顺序一致
 PROC_TABLES = [
@@ -157,11 +156,3 @@ def test_schema_has_no_credentials_or_connection_strings() -> None:
     text = _sql()
     for forbidden in ("password", "app_secret", "api_key", "jdbc:mysql"):
         assert forbidden not in text.lower(), f"建表脚本不得出现 {forbidden}"
-
-
-def test_mapping_doc_still_declares_procurement_columns() -> None:
-    """对照表是唯一事实来源：脚本只允许实现它写过的列。"""
-    doc = MAPPING_DOC.read_text(encoding="utf-8")
-    section = doc.split("### 2.8 procurement")[1].split("#### 2.8.1")[0]
-    for column in PROC_COLUMNS:
-        assert column in section, f"对照表 2.8 节缺少列 {column}，脚本与文档已经分叉"

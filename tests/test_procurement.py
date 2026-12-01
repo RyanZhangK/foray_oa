@@ -2,7 +2,6 @@
 
 这一层刻意用「读源码断言」而不是跑集成测试：采购的关键风险不是算法错，
 而是**权限面漏一个口子**或**编号换了一种撞号方式**，这两类错误都能在源码结构上钉死。
-真库行为由 docs/stage2-procurement-and-bpm.md 的实测回执承担。
 """
 
 from __future__ import annotations

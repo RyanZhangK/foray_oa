@@ -22,7 +22,7 @@ import java.util.List;
 /**
  * milestones → foray_milestone。
  *
- * <p>要点（docs/stage0-field-mapping.md §2.3）：
+ * <p>要点（阶段 0 字段对照 §2.3）：
  * <ul>
  *   <li>时间精度决定落哪一列：纯日期只写 {@code target_date}，精确时刻只写 {@code target_time}，
  *       两列都写会让「按天排序」和「按时刻排序」出现两种口径；</li>

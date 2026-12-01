@@ -83,7 +83,7 @@ function tableStatusText(status: number | null): string {
         </div>
 
         <p class="t-micro" style="color: var(--c-text-3)">
-          统计时刻 {{ formatStamp(CHECKS.data.value.sampledAt) }} · 口径与判定详见 docs/stage4-migration-and-overview.md §7
+          统计时刻 {{ formatStamp(CHECKS.data.value.sampledAt) }} · 口径与判定详见 阶段 4 迁移与总览 §7
         </p>
       </template>
     </section>

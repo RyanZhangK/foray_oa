@@ -26,7 +26,7 @@ import java.util.List;
  *       ——这是阶段 2 踩过的坑（{@code IN ()} 被优化器当成恒真）。</li>
  *   <li>「已完成」一律以 {@code accept_result = 1} 为准，不看 {@code exec_status}。
  *       事项的执行状态与验收状态是两条独立链路，只看 exec_status 会把「自评完成但没验收」
- *       算成完成，这正是 docs/stage0-field-mapping.md §2.2.1 要求的口径。</li>
+ *       算成完成，这正是 阶段 0 字段对照 §2.2.1 要求的口径。</li>
  * </ol>
  */
 @Slf4j
@@ -174,7 +174,7 @@ public class ForayOverviewServiceImpl implements ForayOverviewService {
      *
      * <p>为什么不用 {@code Math.round(done * 100.0 / total)}：浮点在小数值上会出现
      * 「1/3 显示 33、2/3 显示 67」之外的不一致，这里用整数算式 {@code (done*200 + n) / (2n)}，
-     * 与 docs/stage0-field-mapping.md §2.2.4 给出的项目完成率公式同源。
+     * 与 阶段 0 字段对照 §2.2.4 给出的项目完成率公式同源。
      */
     static int rate(long numerator, long denominator) {
         if (denominator <= 0) {

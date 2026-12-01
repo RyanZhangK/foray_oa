@@ -8,7 +8,7 @@ import java.util.Arrays;
 /**
  * 旧飞书 Base 里参与迁移的表，以及它们的迁移顺序。
  *
- * <p>顺序不是随便排的（docs/stage0-id-mapping.md §2.1）：
+ * <p>顺序不是随便排的（阶段 0 ID 映射 §2.1）：
  * <pre>projects → roster → milestones/schedule → tasks → duty/procurement</pre>
  * 先有项目才有事项的项目引用，先有人员才有负责人/参与人。
  *

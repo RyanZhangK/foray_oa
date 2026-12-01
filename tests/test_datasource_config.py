@@ -282,12 +282,3 @@ def test_wx_config_storage_is_memory():
     assert "type: Memory" in text or "type: memory" in text, (
         "wx.mp / wx.miniapp 的 config-storage.type 必须是 Memory"
     )
-
-
-def test_docs_record_admin_password_and_real_receipts():
-    """文档必须写清真库联调的实际口令口径与回执，且不能残留"未联调"的自述。"""
-    doc = (ROOT / "docs/stage1-data.md").read_text(encoding="utf-8")
-    assert "admin123" in doc, "初始管理员口令应为 admin123（不是 infra_config 的 123456）"
-    assert "total=27" in doc or "total" in doc, "应记录带 token 取业务数据的实际回执"
-    assert "未联调" not in doc.split("## 8")[0], "§7 不应再声称未联调"
-    assert "RpcPathPrefixPostProcessor" in doc, "应记录 RPC 前缀的落地位置"

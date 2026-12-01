@@ -11,7 +11,7 @@
 import { ref, shallowRef, type Ref } from "vue";
 import { forayFetch } from "../element/theme";
 
-/** 总览：四块计数，口径见 docs/stage4-migration-and-overview.md §6.2。 */
+/** 总览：四块计数，口径见 阶段 4 迁移与总览 §6.2。 */
 export interface OverviewResp {
   visibleDeptIds: number[] | null;
   allGroups: boolean;

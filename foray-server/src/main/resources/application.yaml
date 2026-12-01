@@ -1,6 +1,6 @@
 # Foray OA 单体服务（阶段 1）
 #
-# 配置分层约定（本工程硬约束，见 docs/stage1-data.md）：
+# 配置分层约定（本工程硬约束，见 阶段 1 数据接入）：
 #   1. 本文件只放「与机器无关」的公共结构：数据源形状、连接池参数、Redis / XXL-Job / 多租户 / 微信的开关，
 #      以及所有对外连接的口令占位。口令一律写成 ${ENV:默认值}，仓库里不出现真实凭据。
 #   2. 本机差异（端口、库名、地址、调试日志级别）放 application-local.yaml。
@@ -275,7 +275,7 @@ xxl:
 
 --- #################### 飞书 SSO ####################
 # 全部从环境变量读；三项凭据缺任意一项，后端自动降级为 mock 登录（不报错、不阻塞启动），
-# 细节见 foray-server 里的 ForayFeishuConfiguration 与 docs/stage1-auth-and-theme.md。
+# 细节见 foray-server 里的 ForayFeishuConfiguration 与 阶段 1 认证与主题。
 # app-id / app-secret / redirect-uri 不给默认值：写死默认值等于把凭据塞进仓库。
 foray:
   feishu:
@@ -291,7 +291,7 @@ foray:
     # 允许登录的邮箱后缀，留空表示不限制；多个用逗号分隔
     allowed-email-suffixes: ${FORAY_FEISHU_ALLOWED_EMAIL_SUFFIXES:}
 
-  # 阶段 4 一次性迁移（plan.md 阶段 4 / docs/stage0-id-mapping.md §2）。
+  # 阶段 4 一次性迁移（plan.md 阶段 4 / 阶段 0 ID 映射 §2）。
   # 全部默认关闭：正常启动不会碰任何旧数据，只有显式 --foray.migration.run=true 才会执行。
   migration:
     run: ${FORAY_MIGRATION_RUN:false}

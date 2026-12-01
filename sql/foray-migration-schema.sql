@@ -1,8 +1,8 @@
 -- =====================================================================================
 -- Foray 战队 OA · 阶段 4 汇总与迁移（迁移期专用表）
 --
--- 依据：docs/stage0-id-mapping.md 第 2 节（foray_legacy_id_map）、第 5 节（校验口径与
---       foray_migration_issue）、第 6 节（批次回滚），docs/stage0-field-mapping.md 第 4 节
+-- 依据：阶段 0 ID 映射 第 2 节（foray_legacy_id_map）、第 5 节（校验口径与
+--       foray_migration_issue）、第 6 节（批次回滚），阶段 0 字段对照 第 4 节
 --       （「迁移」一行的三张表），以及 plan.md 第 5 节阶段 4 与第 6.1 节（真源与迁移）。
 -- 目标库：MySQL 8.0，InnoDB，utf8mb4 / utf8mb4_bin（与其他 foray_* 脚本一致）。
 --
@@ -34,7 +34,7 @@
 --
 --    batch_no 让「整批回滚」成为一条可审计的 SQL：
 --    DELETE FROM foray_legacy_id_map WHERE batch_no = ? AND legacy_table = ?，
---    对应的业务行按 target_id 同事务删除（docs/stage0-id-mapping.md 第 6 节 L1）。
+--    对应的业务行按 target_id 同事务删除（阶段 0 ID 映射 第 6 节 L1）。
 -- -------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS foray_legacy_id_map (
     id           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',

@@ -151,13 +151,13 @@ yudao 前端（`yudao-ui-admin-vue3`）是 Vue3 + Element Plus + Vite，与旧�
 
 | 阶段 | 状态 | 交付记录 |
 | --- | --- | --- |
-| 0 定形态 | 已完成 | `docs/stage0-field-mapping.md`、`docs/stage0-id-mapping.md` |
-| 1 底座 | 已完成 | 设计系统 `docs/design-system.md`；骨架与数据层接线 `docs/stage1-skeleton.md`、`docs/stage1-data.md`；飞书 SSO / 组角色 / 白标 `docs/stage1-auth-and-theme.md` |
-| 2 核心业务 | 已完成 | 事项 / 项目 / 日程 / 里程碑见 `docs/stage2-core-business.md`；物资采购与 Flowable 验收/批复流见 `docs/stage2-procurement-and-bpm.md` |
-| 3 考勤 | 已完成 | 纯函数周结算、打卡录入、幂等结算任务、请假周与值日表见 `docs/stage3-attendance.md` |
-| 4 汇总与迁移 | 已完成 | 总览 / 工作台 / 数据质量 / 迁移报告四个后端接口与四个前端页面，一次性迁移命令与校验清单见 `docs/stage4-migration-and-overview.md` |
-| 5 代码审计与优化 | 进行中 | 后端审计 + 前端框架调研 + 前端重置 + 对抗性审计四面并行；启动自检已完成（服务端 48080 / 前端 5173 均可登录、核心页面可打开，475 Python + 72 Java 全绿） |
-| 6 部署 | 进行中 | 部署准入 `GET /foray/migration/gate` 与切流清单/回滚口径见 `docs/stage5-release.md`；逐批试行与反悔演练见 `docs/stage5-cutover-runbook.md`；局域网部署手册与 nginx 反代示例见 `docs/stage6-deploy.md`；实际部署至局域网服务器待执行，5 条迁移签认待定 |
+| 0 定形态 | 已完成 | 字段级对照表与 id 映射方案：旧值形状→新列型、旧 id→新 id、人员双键匹配、校验八项、回滚三级 |
+| 1 底座 | 已完成 | 设计系统（现代组件库重制 + HarmonyOS Sans 字体族）；骨架与数据层接线；飞书 SSO / 组角色权限 |
+| 2 核心业务 | 已完成 | 事项 / 项目 / 日程 / 里程碑；物资采购与 Flowable 验收 / 批复流 |
+| 3 考勤 | 已完成 | 纯函数周结算、打卡录入、幂等结算任务、请假周与值日表 |
+| 4 汇总与迁移 | 已完成 | 总览 / 工作台 / 数据质量 / 迁移报告四个后端接口与四个前端页面；一次性迁移命令（幂等批次、checksum 漂移检测、前后行数守恒） |
+| 5 代码审计与优化 | 进行中 | 后端审计 + 前端框架调研 + 前端重置 + 对抗性审计；启动自检已完成（服务端 48080 / 前端 5173 均可登录、核心页面可打开，测试全绿） |
+| 6 部署 | 进行中 | 部署准入 `GET /foray/migration/gate`（五条判据）、切流清单与回滚口径、逐批试行与反悔演练（探针 + 台账）、局域网部署手册与 nginx 反代示例见 `deploy/nginx.conf.example`；实际部署至局域网服务器待执行，5 条迁移签认待定 |
 
 ---
 

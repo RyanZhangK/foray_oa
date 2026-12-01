@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 /**
  * checksum 的冻结测试。
  *
- * <p>checksum 是迁移幂等的全部依据（docs/stage0-id-mapping.md §2）：它一变，重跑就把同一条记录
+ * <p>checksum 是迁移幂等的全部依据（阶段 0 ID 映射 §2）：它一变，重跑就把同一条记录
  * 判成 {@code checksum_drift}，整批数据要人再审一遍。而它又极脆——
  * 调一下序列化、换个 Map 实现、JS 端多加一个转义，算法就悄悄变了，且**不会报错**，
  * 只会在下一次迁移时把几百条记录标成漂移。

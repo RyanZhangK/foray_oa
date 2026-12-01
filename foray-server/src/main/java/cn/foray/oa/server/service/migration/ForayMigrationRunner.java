@@ -13,7 +13,7 @@ import java.util.List;
 /**
  * 迁移总调度：按依赖顺序把七张旧表依次交给 {@link ForayLegacyMigrator}。
  *
- * <p>三条硬性约束（docs/stage0-id-mapping.md §2.1）：
+ * <p>三条硬性约束（阶段 0 ID 映射 §2.1）：
  * <ol>
  *   <li><b>顺序不可乱</b>：项目先落库，里程碑/日程/事项才有关联可以解析；
  *       花名册先校对，人员字段才有缓存可以命中。顺序由 {@link LegacyTable#getPrerequisites()} 表达。</li>

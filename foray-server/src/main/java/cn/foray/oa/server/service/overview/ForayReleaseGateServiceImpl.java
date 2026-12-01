@@ -53,7 +53,7 @@ public class ForayReleaseGateServiceImpl implements ForayReleaseGateService {
         boolean ran = report.getBatchNo() != null && !report.getBatchNo().isEmpty();
         gates.add(gate("migration_ran", "至少跑过一次迁移",
                 ran ? 1L : 0L, "= 1", ran, true,
-                "还没跑过迁移：先按 docs/stage4-migration-and-overview.md §3 跑一次（建议先 --dry-run）"));
+                "还没跑过迁移：先按 阶段 4 迁移与总览 §3 跑一次（建议先 --dry-run）"));
 
         // 2. 核心门槛：人工确认条目清零（plan.md 第 7 节第 1 条）。
         long unresolved = issueMapper.countUnresolved();
@@ -90,7 +90,7 @@ public class ForayReleaseGateServiceImpl implements ForayReleaseGateService {
         // 5. 提示项：回滚演练。账本里没有这个事实，如实标注查不到。
         gates.add(gate("rollback_rehearsed", "回滚演练已做（账本无法核对，需人工确认）",
                 0L, "人工确认", true, false,
-                "docs/stage0-id-mapping.md §6 的 L1 单批回滚未在预发库跑过："
+                "阶段 0 ID 映射 §6 的 L1 单批回滚未在预发库跑过："
                         + "上线前请人工演练一次并按 DELETE ... WHERE batch_no=? 核对"));
 
         long blocking = gates.stream()

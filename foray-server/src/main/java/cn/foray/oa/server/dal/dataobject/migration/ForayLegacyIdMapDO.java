@@ -10,7 +10,7 @@ import lombok.EqualsAndHashCode;
 /**
  * 旧飞书记录 id → 新主键映射 DO（表 {@code foray_legacy_id_map}）。
  *
- * <p>口径来源：docs/stage0-id-mapping.md 第 2 节。这张表是整条一次性迁移的**唯一追溯来源**——
+ * <p>口径来源：阶段 0 ID 映射 第 2 节。这张表是整条一次性迁移的**唯一追溯来源**——
  * 任何一条新记录都能反查它在旧飞书 Base 里的 {@code legacyTable + legacyId}，运维排查、
  * 整批回滚、上线后反向导出都靠它。
  *

@@ -10,7 +10,7 @@ import java.util.TreeMap;
 /**
  * 旧飞书 Base 的一条记录（一张表的某一行），以及它的 checksum。
  *
- * <p>checksum 是幂等与漂移检测的枢纽（docs/stage0-id-mapping.md §2）：
+ * <p>checksum 是幂等与漂移检测的枢纽（阶段 0 ID 映射 §2）：
  * 同一份导出再跑一次，checksum 不变就说明旧记录没被改过，走 update 分支即可；
  * 变了就登记 {@code checksum_drift}，让人决定是重新迁一遍还是接受现状。
  *

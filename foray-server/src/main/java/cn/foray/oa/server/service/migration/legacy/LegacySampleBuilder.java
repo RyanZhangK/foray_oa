@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * 构造样本生成器：按 docs/stage0-field-mapping.md 里记的**旧值形状**造数据。
+ * 构造样本生成器：按 阶段 0 字段对照 里记的**旧值形状**造数据。
  *
  * <p>存在的理由（用户在本阶段拍板第 1 条）：真实飞书导出还没到手，
  * 但迁移逻辑、校验八项、issue 清单、幂等批次都必须先跑通。拿手写的

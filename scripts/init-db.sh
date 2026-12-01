@@ -45,7 +45,7 @@ EOF
 fi
 
 [[ -f "$ENV_FILE" ]] || fail "缺少 env 文件：$ENV_FILE。先 cp docker/foray.env.example docker/foray.env 并改掉里面的 CHANGE-ME。"
-[[ -f "$SQL_FILE" ]] || fail "缺少官方 SQL：$SQL_FILE。该文件来自只读对标的 yudao-cloud（docs/stage1-data.md 第 2 节有获取命令）。"
+[[ -f "$SQL_FILE" ]] || fail "缺少官方 SQL：$SQL_FILE。该文件来自只读对标的 yudao-cloud（阶段 1 数据接入 第 2 节有获取命令）。"
 
 set -a
 # shellcheck disable=SC1090

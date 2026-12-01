@@ -8,7 +8,7 @@ import java.util.Set;
 /**
  * 组别口径服务：把「战队五组」落到 yudao 的部门 / 岗位上，并回答「这个人能看到哪些菜单」。
  *
- * <p>边界说明（模块化单体硬约束，见 docs/stage1-skeleton.md）：
+ * <p>边界说明（模块化单体硬约束，见 阶段 1 骨架）：
  * 本接口在 {@code foray-module-core} 里，只能依赖 yudao 的 api 包（{@code DeptApi} / {@code PostApi} /
  * {@code AdminUserApi} 之类），不得引用 yudao 的 service / dal 实现，也不得依赖
  * {@code foray-module-attendance} / {@code foray-module-procurement} / {@code foray-server}。

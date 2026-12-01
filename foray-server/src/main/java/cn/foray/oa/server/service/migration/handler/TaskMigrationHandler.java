@@ -27,7 +27,7 @@ import java.util.List;
 /**
  * tasks → foray_task（外加子表 foray_task_extra_project）。
  *
- * <p>这是迁移里最重的一张表，四个坑全在这里（docs/stage0-field-mapping.md §2.2）：
+ * <p>这是迁移里最重的一张表，四个坑全在这里（阶段 0 字段对照 §2.2）：
  * <ol>
  *   <li><b>多项目</b>：旧表「所属项目」是多选，新库只能有一个 {@code project_id}。
  *       约定取 record_id 最小的那个当主项目（稳定、可复现），其余全部进附加项目子表——

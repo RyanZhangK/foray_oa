@@ -13,7 +13,7 @@ import java.time.LocalDateTime;
 /**
  * Foray 里程碑 DO（表 {@code foray_milestone}）。
  *
- * <p>字段与 {@code docs/stage0-field-mapping.md} 2.3 节对应。
+ * <p>字段与 {@code 阶段 0 字段对照} 2.3 节对应。
  * 目标时间双列（{@code targetDate} 纯日期 / {@code targetTime} 精确时刻），
  * 由 {@code timePrecision} 决定，与事项的截止精度同口径。
  */

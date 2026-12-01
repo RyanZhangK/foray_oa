@@ -27,7 +27,7 @@ import org.springframework.stereotype.Component;
  *   <li>旧表里写了组别但对不上的，同样记清单。</li>
  * </ul>
  *
- * <p>这样「迁移期间不批量启用新账号」（docs/stage0-id-mapping.md §3、审计 P1-10）这条约束
+ * <p>这样「迁移期间不批量启用新账号」（阶段 0 ID 映射 §3、审计 P1-10）这条约束
  * 才有落点：脚本只有登记权，没有建号权。
  */
 @Slf4j

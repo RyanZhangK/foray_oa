@@ -25,7 +25,7 @@ import java.util.List;
 /**
  * procurement → foray_procurement（外加 foray_procurement_group）。
  *
- * <p>金额是这张表唯一的硬账（docs/stage0-field-mapping.md §2.8）：
+ * <p>金额是这张表唯一的硬账（阶段 0 字段对照 §2.8）：
  * <ul>
  *   <li>新库 {@code total_price} 由服务端算 = {@code unit_price * quantity}，前端传什么都会被覆盖；</li>
  *   <li>旧表里总价常常被手改过（谈判价、拆分付款），迁移时<b>不沿用旧总价</b>，

@@ -51,7 +51,7 @@ public class FeignModuleRpcRemover implements BeanDefinitionRegistryPostProcesso
      *
      * <p>只动 yudao 的模块内 RPC（{@code *.module.*.api}），不碰框架层的
      * {@code *CommonApi} —— 那些在单体里没有本地实现，本来就该由代理提供。
-     * 每个被摘掉的代理都必须有同名 {@code *Impl}，见 docs/stage2-procurement-and-bpm.md。
+     * 每个被摘掉的代理都必须有同名 {@code *Impl}，见 阶段 2 采购与 BPM。
      */
     private static final String[] FEIGN_CLIENT_PACKAGES = {
             "cn.iocoder.yudao.module.system.api",

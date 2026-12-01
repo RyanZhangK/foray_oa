@@ -12,7 +12,7 @@ import java.time.LocalDate;
 /**
  * Foray 项目 DO（表 {@code foray_project}）。
  *
- * <p>字段与 {@code docs/stage0-field-mapping.md} 2.1 节逐项对应。
+ * <p>字段与 {@code 阶段 0 字段对照} 2.1 节逐项对应。
  * 注意本表**不带 tenant_id**（{@link BaseDO} 本来就没有），与 plan.md 的
  * 「业务表跨租户共享、租户隔离在 yudao 侧」一致。
  *

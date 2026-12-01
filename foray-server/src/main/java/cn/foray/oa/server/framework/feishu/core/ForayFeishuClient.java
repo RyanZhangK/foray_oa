@@ -27,7 +27,7 @@ import java.util.Map;
  * 用 JDK 自带的 {@link HttpClient} 更轻，也没有额外依赖要打进单体。
  *
  * <p>实测状态（2026-11-29）：本机没有真实飞书应用凭据，{@link #isAvailable()} 为 false，
- * 全链路走 mock；真实回调尚未联调，详见 docs/stage1-auth-and-theme.md 的「未联调项」。
+ * 全链路走 mock；真实回调尚未联调，详见 阶段 1 认证与主题 的「未联调项」。
  */
 @Slf4j
 @Component

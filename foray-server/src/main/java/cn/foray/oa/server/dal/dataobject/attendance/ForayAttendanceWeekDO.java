@@ -15,7 +15,7 @@ import java.time.LocalDate;
 /**
  * Foray 考勤周汇总 DO（表 {@code foray_attendance_week}）。
  *
- * <p>字段与 {@code docs/stage0-field-mapping.md} 2.5.2 节逐项对应。三处刻意设计：
+ * <p>字段与 {@code 阶段 0 字段对照} 2.5.2 节逐项对应。三处刻意设计：
  * <ol>
  *   <li>{@code (userId, weekStart)} 唯一索引是结算幂等的兜底：Job 只写<b>绝对值</b>
  *       （重算结果覆写），不做 {@code total = total + delta}；重复触发写的是同一个答案，

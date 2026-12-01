@@ -2,14 +2,13 @@
 
 本文件同时承担两个职责（对应 dev_task OA-PLAN-12 的 I1 与其余项）：
 
-* **I1**：``sql/foray-schema.sql`` 的 DDL 契约——12 张表齐全、列型与
-  ``docs/stage0-field-mapping.md`` 逐项一致、``final_status`` 是生成列、
+* **I1**：``sql/foray-schema.sql`` 的 DDL 契约——12 张表齐全、列型逐项锁定、
+  ``final_status`` 是生成列、
   脚本可幂等重复执行、``foray_*`` 表不带 ``tenant_id``。
 * 其余断言分布在 ``tests/test_group_scope.py`` / ``tests/test_datasource_config.py``，
   以及 ``foray-module-core`` 里的 JUnit（72h 与完成率）。
 
-这里**不连数据库**：CI 上没有 MySQL，DDL 用文本断言锁口径，
-真实执行回执记录在 ``docs/stage2-core-business.md`` §7。
+这里**不连数据库**：CI 上没有 MySQL，DDL 用文本断言锁口径。
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = ROOT / "sql" / "foray-schema.sql"
 
-# 阶段 2 归属 foray-core 的 12 张表（docs/stage0-field-mapping.md 第 4 节）
+# 阶段 2 归属 foray-core 的 12 张表
 CORE_TABLES = [
     "foray_project",
     "foray_project_collab",
@@ -125,7 +124,7 @@ def test_final_status_is_a_stored_generated_column():
 
 
 def test_task_columns_match_field_mapping():
-    """逐项核对 docs/stage0-field-mapping.md 2.2 节的列型。"""
+    """逐项锁定 foray_task 的列型与可空性。"""
     expected = {
         "name": "VARCHAR(200) NOT NULL",
         "project_id": "BIGINT       NULL",

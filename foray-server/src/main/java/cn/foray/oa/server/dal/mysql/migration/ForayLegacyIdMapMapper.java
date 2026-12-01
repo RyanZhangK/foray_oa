@@ -47,7 +47,7 @@ public interface ForayLegacyIdMapMapper extends BaseMapperX<ForayLegacyIdMapDO> 
     }
 
     /**
-     * 按批次号取本次迁移写入的映射，供整批回滚（docs/stage0-id-mapping.md 第 6 节 L1）使用。
+     * 按批次号取本次迁移写入的映射，供整批回滚（阶段 0 ID 映射 第 6 节 L1）使用。
      */
     /**
      * 全量映射行数（跨批次）。迁移报告的「已映射」用它：

@@ -247,11 +247,7 @@ def test_nav_contract_matches_plan_scope() -> None:
     )
 
 
-def test_design_doc_records_font_decision() -> None:
-    """字体改为 HarmonyOS Sans 是已拍板决定，必须随资产一起记录（plan.md 的修订属另一任务）。"""
-    doc = _read(ROOT / "docs" / "design-system.md")
-    assert "HarmonyOS Sans" in doc, "设计系统交付说明需记录字体拍板结果"
-    assert "不提交" in doc or "不迁移" in doc, "需说明不搬运字体二进制"
+
 
 
 def _strip_ts_types(source: str) -> str:

@@ -10,7 +10,6 @@ from pathlib import Path
 
 根目录 = Path(__file__).resolve().parent.parent
 文档 = 根目录 / "plan.md"
-设计系统 = 根目录 / "docs" / "design-system.md"
 令牌 = 根目录 / "web" / "src" / "shared" / "styles" / "tokens.css"
 忽略清单 = 根目录 / ".gitignore"
 
@@ -106,10 +105,8 @@ def test_阶段表与结论一致():
     assert "双跑对照" not in 表, "一次性迁移不需要双跑对照"
 
 
-def test_设计系统文档与拍板一致():
-    正文 = 设计系统.read_text(encoding="utf-8")
+def test_字体样式落在_tokens():
     样式 = 令牌.read_text(encoding="utf-8")
-    assert "HarmonyOS Sans" in 正文, "设计系统文档应记录鸿蒙字体拍板"
     assert "HarmonyOS Sans" in 样式, "tokens.css 应声明 HarmonyOS Sans 字体族"
     assert "@font-face" not in 样式, "tokens.css 不应再引入字体二进制"
     assert "ui/fonts" not in 样式, "tokens.css 不应引用旧字体目录"

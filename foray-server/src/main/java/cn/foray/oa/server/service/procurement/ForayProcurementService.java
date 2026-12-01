@@ -11,7 +11,7 @@ import java.util.List;
 /**
  * Foray 采购单 Service。
  *
- * <p>四条口径必须由本接口的实现类保证（与 {@code docs/stage0-field-mapping.md} 2.8 节对齐）：
+ * <p>四条口径必须由本接口的实现类保证（与 {@code 阶段 0 字段对照} 2.8 节对齐）：
  * <ol>
  *   <li><b>编号唯一</b>：{@code code} 只在创建时生成一次，走
  *       {@code foray_proc_code_seq} 的行锁取号，事务内自增；改单不换号；</li>

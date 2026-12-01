@@ -60,7 +60,7 @@
                 <scope>import</scope>
             </dependency>
             <!-- yudao-cloud 官方 BOM：纳入 yudao-* 全部版本管理。
-                 下载失败时见 docs/stage1-skeleton.md 的离线降级说明。 -->
+                 下载失败时见 阶段 1 骨架 的离线降级说明。 -->
             <dependency>
                 <groupId>cn.iocoder.cloud</groupId>
                 <artifactId>yudao-dependencies</artifactId>

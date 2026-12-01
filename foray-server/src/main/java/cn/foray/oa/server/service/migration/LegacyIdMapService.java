@@ -12,7 +12,7 @@ import org.springframework.stereotype.Service;
 import static cn.foray.oa.server.enums.ForayErrorCodeConstants.MIGRATION_BATCH_NO_INVALID;
 
 /**
- * 旧 id 映射登记的**幂等入口**（docs/stage0-id-mapping.md §2）。
+ * 旧 id 映射登记的**幂等入口**（阶段 0 ID 映射 §2）。
  *
  * <p>整条迁移的重复执行安全全靠这里，规则只有三条：
  * <ol>

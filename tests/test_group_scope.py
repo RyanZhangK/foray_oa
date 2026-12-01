@@ -4,8 +4,6 @@
 - 五个组、五个角色的名字与编码必须与旧门户一致（迁移时人员靠名字对齐）；
 - 菜单清单必须与 web/src/portal/nav.ts 逐条一致（否则前后端各说一套）；
 - 角色档位必须形成递增偏序，且访客看不到管理菜单。
-
-运行期行为（真库 seed、按组返回不同菜单）在 docs/stage1-auth-and-theme.md §7 有 curl 回执。
 """
 
 from __future__ import annotations

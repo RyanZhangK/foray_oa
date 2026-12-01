@@ -9,9 +9,6 @@
    TenantLineInnerInterceptor 补 tenant_id；一旦租户被关掉或被提前 clear，
    system_dept 写进来 tenant_id 恒为 0，账号就再也解析不出组。
 3. 写权限要分层：访客不能写、组长只能写本组、维护员与站长可以跨组。
-
-运行期行为（真库 admin/mec001/alg001 三个账号的对照）在
-docs/stage2-core-business.md §6 有 curl 回执。
 """
 
 from __future__ import annotations
