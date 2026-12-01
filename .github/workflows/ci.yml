@@ -1,0 +1,80 @@
+# 仓库 CI：把 tests/ 的静态契约测试、前端构建、后端构建统一交给 GitHub Actions 自动跑。
+# 本地快速自检仍可用 ./run-tests.sh（约 3 秒），与下方 contract-tests 跑的是同一套 pytest。
+name: CI
+
+on:
+  push:
+    branches: [master, dev, main]
+  pull_request:
+
+jobs:
+  # 1) 契约测试：tests/ 下 483 条纯静态契约测试（不连后端、不连数据库）。
+  #    其中 test_template_structure / test_design_system 会调用 node 跑 @vue/compiler-sfc，
+  #    所以本 job 需要 Node 并先 npm ci 装出 web/node_modules。
+  contract-tests:
+    name: 契约测试（pytest tests）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 安装前端依赖（供 node 相关契约测试使用）
+        working-directory: web
+        run: npm ci
+
+      - name: 安装 pytest
+        run: python3 -m pip install pytest
+
+      - name: 跑契约测试
+        run: python3 -m pytest tests -q
+
+  # 2) 前端构建：类型检查 + 生产构建。失败即阻断（模板结构 / 类型 / 打包问题都在这里拦下）。
+  frontend:
+    name: 前端构建（vue-tsc + vite build）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 安装依赖
+        working-directory: web
+        run: npm ci
+
+      - name: 类型检查
+        working-directory: web
+        run: npx vue-tsc --noEmit
+
+      - name: 生产构建
+        working-directory: web
+        run: npm run build:only
+
+  # 3) 后端构建 + Java 单测：多模块 reactor（core / attendance / procurement / server）。
+  #    单测是纯逻辑 + Mockito，不连 MySQL/Redis；依赖从 Maven Central 解析（首次较慢，已配 maven 缓存）。
+  backend:
+    name: 后端构建与单测（Maven）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: 编译 + 单测
+        run: mvn -B -ntp test
