@@ -16,7 +16,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 飞书 SSO 默认实现。
@@ -40,6 +42,17 @@ import java.util.UUID;
 @Service
 public class ForayFeishuAuthServiceImpl implements ForayFeishuAuthService {
 
+    /** state 的有效期（毫秒）：飞书授权码本身 5 分钟有效，state 跟着这个窗口走。 */
+    private static final long STATE_EXPIRE_MS = 5 * 60_000L;
+
+    /**
+     * 已下发的 state → 过期时刻（epoch 毫秒）。回调时一次性消费，防登录串用与重放。
+     *
+     * <p>存内存即可：单体部署下 state 本就跟着进程走；重启会清空，那批没走完的
+     * 登录也随之失效——用户重新点一次「用飞书登录」即可，代价可接受。
+     */
+    private final Map<String, Long> issuedStates = new ConcurrentHashMap<>();
+
     @Resource
     private ForayFeishuProperties properties;
 
@@ -55,26 +68,42 @@ public class ForayFeishuAuthServiceImpl implements ForayFeishuAuthService {
     @Override
     public AuthorizeTicket createAuthorizeTicket() {
         String state = UUID.randomUUID().toString().replace("-", "");
+        issuedStates.put(state, System.currentTimeMillis() + STATE_EXPIRE_MS);
         if (!feishuClient.isAvailable()) {
-            List<String> missing = properties.missingKeys();
-            String reason = missing.isEmpty() ? "foray.feishu.enable=false" : "缺少 " + String.join(", ", missing);
+            if (!properties.isMockEnabled()) {
+                // 没有真实凭据、又没有显式放行 mock：直接拒绝，而不是下发一个能拿 admin 令牌的地址。
+                List<String> missing = properties.missingKeys();
+                String reason = missing.isEmpty() ? "foray.feishu.enable=false" : "缺少 " + String.join(", ", missing);
+                throw new IllegalStateException("飞书登录不可用：" + reason
+                        + "。生产环境请配齐 FORAY_FEISHU_APP_ID / APP_SECRET / REDIRECT_URI；"
+                        + "本地联调可显式设置 FORAY_FEISHU_MOCK_ENABLED=true 启用模拟登录");
+            }
             // mock 模式下把 state 编进本工程的 mock 端点，前端无需判断环境
             String url = "/admin-api/foray/feishu/mock-authorize?state=" + state;
-            return new AuthorizeTicket(url, state, true, reason);
+            return new AuthorizeTicket(url, state, true, properties.missingKeys().isEmpty()
+                    ? "foray.feishu.enable=false" : "缺少 " + String.join(", ", properties.missingKeys()));
         }
         return new AuthorizeTicket(feishuClient.buildAuthorizeUrl(state), state, false, null);
     }
 
     @Override
     public AuthLoginRespVO login(String code, String state) {
+        // 防 CSRF / 防重放：state 必须是我们刚下发、未消费、未过期的。
+        // order 关键：先 consume 再换身份——即使换身份失败，这个 state 也作废，
+        // 否则攻击者能拿同一个 state 反复试。
+        consumeState(state);
         ForayFeishuUserIdentity identity;
         if (feishuClient.isAvailable()) {
             identity = feishuClient.exchangeCode(code);
-        } else {
-            // 降级路径：不调飞书，直接用配置里的 mock 用户
+        } else if (properties.isMockEnabled()) {
+            // 降级路径：不调飞书，直接用配置里的 mock 用户（仅显式启用 mock 时）
             identity = ForayFeishuUserIdentity.mock("mock");
             log.warn("[foray-feishu] mock 登录生效：未配置飞书凭据（缺失 {}），本次身份为 mock",
                     properties.missingKeys());
+        } else {
+            // 双保险：正常流程 createAuthorizeTicket 已经在 mock 未启用时拒绝，
+            // 这里防的是有人绕过授权地址直接打 callback/mock-authorize。
+            throw new IllegalStateException("飞书凭据未配置，且 mock 登录未显式启用，拒绝登录");
         }
         Long userId = resolveUserId(identity);
         AdminUserDO user = adminUserService.getUser(userId);
@@ -88,6 +117,23 @@ public class ForayFeishuAuthServiceImpl implements ForayFeishuAuthService {
         log.info("[foray-feishu] 登录成功：userId={} mock={} token 有效期至 {}",
                 user.getId(), identity.isMock(), accessToken.getExpiresTime());
         return resp;
+    }
+
+    /**
+     * 校验并一次性消费 state：不存在、已被用过、或已过期都拒绝。
+     * 先 {@link Map#remove} 再判断，保证「一次 state 只允许一次登录」。
+     */
+    private void consumeState(String state) {
+        if (state == null || state.isBlank()) {
+            throw new IllegalStateException("登录校验未通过：state 缺失，请重新发起飞书登录");
+        }
+        Long expireAt = issuedStates.remove(state);
+        if (expireAt == null) {
+            throw new IllegalStateException("登录校验未通过：state 无效或已被使用，请重新发起飞书登录");
+        }
+        if (expireAt < System.currentTimeMillis()) {
+            throw new IllegalStateException("登录校验未通过：state 已过期，请重新发起飞书登录");
+        }
     }
 
     @Override

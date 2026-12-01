@@ -1,13 +1,28 @@
 <script setup lang="ts">
 import {
+  dueText,
   formatHours,
   formatStamp,
+  taskStatusText,
   useForayQuery,
+  type TaskRow,
   type WorkbenchItem,
   type WorkbenchResp,
 } from "../../shared/api/foray";
+import { useProcessDetail } from "../../shared/api/useProcessDetail";
 
 const { data, error, loading, reload } = useForayQuery<WorkbenchResp>(() => "/workbench/summary");
+const { detail, detailError, openDetail, closeDetail } = useProcessDetail<TaskRow>("task", (id) => `/task/get?id=${encodeURIComponent(id)}`);
+
+function statusTagType(row: TaskRow): "success" | "warning" | "danger" | "info" | "primary" {
+  if (row.acceptResult === 1) return "success";
+  if (row.acceptResult === 2) return "warning";
+  if (row.acceptResult === 3) return "info";
+  if (row.execStatus === 2) return "danger";
+  if (row.execStatus === 3) return "success";
+  if (row.execStatus === 1) return "primary";
+  return "info";
+}
 
 function dueBoundaryText(item: WorkbenchItem): string {
   if (!item.dueBoundary) return "未排期";
@@ -50,7 +65,7 @@ function rowClass({ row }: { row: WorkbenchItem }): string {
         </el-table-column>
         <el-table-column label="事项" min-width="220">
           <template #default="{ row }">
-            <span class="t-primary">{{ row.name }}</span>
+            <a class="t-primary wb-link" href="#" @click.prevent="openDetail(row.id)">{{ row.name }}</a>
             <span class="t-sm" style="color: var(--c-text-3)">（项目 {{ row.projectId ?? "—" }}）</span>
           </template>
         </el-table-column>
@@ -107,6 +122,31 @@ function rowClass({ row }: { row: WorkbenchItem }): string {
       </el-row>
     </template>
   </section>
+
+  <el-dialog
+    v-if="detail || detailError"
+    :model-value="true"
+    title="事项详情"
+    width="520px"
+    align-center
+    @update:model-value="() => closeDetail()"
+  >
+    <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
+    <el-descriptions v-else-if="detail" :column="1" border>
+      <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
+      <el-descriptions-item label="状态">
+        <el-tag :type="statusTagType(detail)" size="small" disable-transitions>{{ taskStatusText(detail) }}</el-tag>
+      </el-descriptions-item>
+      <el-descriptions-item label="主责组">{{ detail.ownerDeptName ?? "未分配组" }}</el-descriptions-item>
+      <el-descriptions-item label="项目">{{ detail.projectName ?? "未挂项目" }}</el-descriptions-item>
+      <el-descriptions-item label="截止"><span class="t-num">{{ dueText(detail) }}</span></el-descriptions-item>
+      <el-descriptions-item label="优先级">{{ detail.priority ?? "—" }}</el-descriptions-item>
+      <el-descriptions-item v-if="detail.blockerNote" label="受阻原因">{{ detail.blockerNote }}</el-descriptions-item>
+    </el-descriptions>
+    <template #footer>
+      <el-button @click="closeDetail">关闭</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -146,5 +186,9 @@ function rowClass({ row }: { row: WorkbenchItem }): string {
 }
 .wb-risks :deep(.el-table__row) {
   --el-table-border-color: transparent;
+}
+.wb-link {
+  text-decoration: none;
+  cursor: pointer;
 }
 </style>

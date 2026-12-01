@@ -211,8 +211,38 @@ public class ForayTaskServiceImpl implements ForayTaskService {
                             .in(ForayTaskCollabDO::getDeptId, visibleDepts));
             reqVO.setCollabTaskIds(collabs.stream().map(ForayTaskCollabDO::getTaskId).distinct().toList());
         }
+        if (Boolean.TRUE.equals(reqVO.getOverdueOnly())) {
+            return pageOverdueOnly(reqVO);
+        }
         PageResult<ForayTaskDO> page = taskMapper.selectPage(reqVO);
         return new PageResult<>(buildRespList(page.getList()), page.getTotal());
+    }
+
+    /**
+     * 「只看临期与逾期」的服务端筛选：先全量取可见范围，再用 {@link ForayDueRule} 过滤，
+     * 分页基于过滤后的总数，而不是只筛当前页。
+     *
+     * <p>为什么不在 SQL 里复刻边界口径：逾期/临期要按「纯日期取次日 00:00、精确时刻取本身」
+     * 这种跨 {due_date, due_time, due_precision} 三列的规则算，写进 SQL 等于在
+     * {@link ForayDueRule} 之外再维护一份极易漂移的拷贝。战队规模百级，全量取回来过滤，
+     * 内存代价和正确性的收益完全不对等。
+     */
+    private PageResult<ForayTaskRespVO> pageOverdueOnly(ForayTaskPageReqVO reqVO) {
+        ForayTaskPageReqVO full = BeanUtils.toBean(reqVO, ForayTaskPageReqVO.class);
+        full.setOverdueOnly(null);
+        full.setPageNo(1);
+        full.setPageSize(10_000);
+        List<ForayTaskRespVO> hit = buildRespList(taskMapper.selectPage(full).getList()).stream()
+                .filter(vo -> Boolean.TRUE.equals(vo.getOverdue()) || Boolean.TRUE.equals(vo.getDueSoon()))
+                .toList();
+        int pageNo = Math.max(reqVO.getPageNo(), 1);
+        int pageSize = Math.max(reqVO.getPageSize(), 1);
+        int from = (pageNo - 1) * pageSize;
+        if (from >= hit.size()) {
+            return new PageResult<>(List.of(), (long) hit.size());
+        }
+        int to = Math.min(from + pageSize, hit.size());
+        return new PageResult<>(new ArrayList<>(hit.subList(from, to)), (long) hit.size());
     }
 
     @Override

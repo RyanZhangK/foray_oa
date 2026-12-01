@@ -51,7 +51,18 @@ public class ForayFeishuProperties {
     /** 允许登录的邮箱后缀，为空表示不限制。 */
     private List<String> allowedEmailSuffixes = List.of();
 
-    /** mock 模式下使用的 yudao 用户编号（默认 admin=1），仅本地联调。 */
+    /**
+     * 是否显式启用 mock 登录（环境变量 FORAY_FEISHU_MOCK_ENABLED）。
+     *
+     * <p><b>为什么默认 false、必须显式声明才放行：</b>凭据缺失时，如果不开关，
+     * 任何未认证请求都能走 mock 身份拿令牌，而 mock 身份默认落在 admin（编号 1）上——
+     * 生产一旦漏配飞书凭据，就等于留了一个「匿名登录为管理员」的后门。
+     * 所以本地联调想用降级登录，得写死 {@code FORAY_FEISHU_MOCK_ENABLED=true}；
+     * 生产部署不要设置它，配齐真实凭据即可。
+     */
+    private Boolean mockEnabled = false;
+
+    /** mock 模式下使用的 yudao 用户编号（默认 admin=1），仅在 mock 显式启用时生效。 */
     private Long mockUserId = 1L;
 
     /** 调飞书的超时（毫秒）。 */
@@ -63,6 +74,13 @@ public class ForayFeishuProperties {
     public boolean isUsable() {
         return Boolean.TRUE.equals(enable)
                 && hasText(appId) && hasText(appSecret) && hasText(redirectUri);
+    }
+
+    /**
+     * 是否允许 mock 降级登录：只有显式声明 {@code FORAY_FEISHU_MOCK_ENABLED=true} 才为真。
+     */
+    public boolean isMockEnabled() {
+        return Boolean.TRUE.equals(mockEnabled);
     }
 
     /**

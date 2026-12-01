@@ -33,6 +33,9 @@ public class ForayTaskPageReqVO extends PageParam {
     @Schema(description = "验收结果", example = "1")
     private Integer acceptResult;
 
+    @Schema(description = "只看临期与逾期（true 时服务层用 ForayDueRule 过滤，分页基于过滤后总数）", example = "true")
+    private Boolean overdueOnly;
+
     @Schema(description = "数据权限：可见的部门编号集合（服务层填充）", hidden = true)
     private List<Long> ownerDeptIds;
 

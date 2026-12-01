@@ -3,7 +3,7 @@
  * 事项列表页：只读列表 + 分页 + 新建。
  * 写操作（验收、状态推进）走 Flowable 流程，入口在 BPM 待办；临期/逾期直接读后端字段。
  */
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   FORAY_GROUPS,
   forayPost,
@@ -27,13 +27,20 @@ const pageSize = ref(20);
 const onlyLate = ref(false);
 
 const query = useForayQuery<PageResult<TaskRow>>(
-  () => `/task/page?pageNo=${pageNo.value}&pageSize=${pageSize.value}`,
+  () =>
+    `/task/page?pageNo=${pageNo.value}&pageSize=${pageSize.value}` +
+    (onlyLate.value ? "&overdueOnly=true" : ""),
 );
 
 const rows = computed(() => query.data.value?.list ?? []);
 const total = computed(() => query.data.value?.total ?? 0);
-const visible = computed(() => (onlyLate.value ? rows.value.filter((row) => row.overdue || row.dueSoon) : rows.value));
 const lastPage = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
+
+// 「只看临期与逾期」是服务端筛选：切开关重置到第一页重新加载，分页与总数都基于过滤后结果。
+watch(onlyLate, () => {
+  pageNo.value = 1;
+  void query.reload();
+});
 
 function changePage(page: number): void {
   pageNo.value = page;
@@ -172,7 +179,7 @@ function setDueDate(value: unknown): void {
     <p v-if="formNotice" class="note-ok">{{ formNotice }}</p>
     <p v-else-if="query.error.value" class="note-err">{{ query.error.value }}</p>
 
-    <el-table :data="visible" v-loading="query.loading.value" row-key="id">
+    <el-table :data="rows" v-loading="query.loading.value" row-key="id">
       <el-table-column label="优先级" width="88">
         <template #default="{ row }">
           <el-tag :type="priorityTagType(priorityOf(row))" size="small" disable-transitions>

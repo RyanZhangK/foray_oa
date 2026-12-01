@@ -87,8 +87,16 @@ public class ForayLegacyCutoverServiceImpl implements ForayLegacyCutoverService 
         return result;
     }
 
+    /**
+     * 追加一次切流。{@code synchronized} 串行化「读最新 → 记 prev → 追加」这三步，
+     * 避免两个并发请求都基于同一行 prev 追加，导致台账顺序错乱、探针读到过期状态。
+     *
+     * <p>这里锁的是整个服务实例的方法（低频人工运维操作，串行无代价）；多实例部署时
+     * 单靠进程内锁不够，需要 {@code selectLatestByUserId} 走 {@code FOR UPDATE} 行锁，
+     * 但本次是模块化单体单实例，不做这种过度设计。
+     */
     @Override
-    public ForayLegacyCutoverRespVO change(Long userId, Boolean cutover, String batchNo, String note) {
+    public synchronized ForayLegacyCutoverRespVO change(Long userId, Boolean cutover, String batchNo, String note) {
         ForayLegacyCutoverDO latest = cutoverMapper.selectLatestByUserId(userId);
         ForayLegacyCutoverDO row = new ForayLegacyCutoverDO();
         row.setUserId(userId);
@@ -105,8 +113,12 @@ public class ForayLegacyCutoverServiceImpl implements ForayLegacyCutoverService 
         return toResp(row, loadUsers(List.of(row)).get(userId));
     }
 
+    /**
+     * 反悔演练。同样 {@code synchronized}：与 {@link #change} 互斥，保证回退核对的是
+     * 「刚刚那一刻」的最新状态，而不是与某个切流请求交错后基于过期数据回退。
+     */
     @Override
-    public ForayLegacyCutoverRespVO.RehearseRespVO rehearse(String batchNo, Integer steps) {
+    public synchronized ForayLegacyCutoverRespVO.RehearseRespVO rehearse(String batchNo, Integer steps) {
         int requested = steps == null || steps < 1 ? 1 : Math.min(steps, MAX_STEPS);
         List<ForayLegacyCutoverDO> candidates = new ArrayList<>();
         if (batchNo == null || batchNo.isBlank()) {

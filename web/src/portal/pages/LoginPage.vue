@@ -99,6 +99,9 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.login-card {
+  width: min(420px, calc(100vw - 48px));
+}
 .login-title {
   margin: 0;
   font-size: var(--fs-20);

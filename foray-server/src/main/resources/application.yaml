@@ -285,7 +285,10 @@ foray:
     redirect-uri: ${FORAY_FEISHU_REDIRECT_URI:}
     base-url: ${FORAY_FEISHU_BASE_URL:https://open.feishu.cn}
     success-redirect: ${FORAY_FEISHU_SUCCESS_REDIRECT:/}
-    # mock 模式下使用的本系统用户（默认 admin=1），只在没有凭据时生效
+    # 是否显式启用 mock 降级登录。默认 false：凭据缺失时拒绝登录，避免匿名拿到 mock 身份令牌。
+    # 本地联调想不申请飞书应用就登录，显式设 FORAY_FEISHU_MOCK_ENABLED=true。
+    mock-enabled: ${FORAY_FEISHU_MOCK_ENABLED:false}
+    # mock 模式下使用的本系统用户（默认 admin=1），仅在 mock 显式启用时生效
     mock-user-id: ${FORAY_FEISHU_MOCK_USER_ID:1}
     http-timeout-millis: ${FORAY_FEISHU_HTTP_TIMEOUT_MILLIS:5000}
     # 允许登录的邮箱后缀，留空表示不限制；多个用逗号分隔

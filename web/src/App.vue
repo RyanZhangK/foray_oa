@@ -3,7 +3,7 @@
  * 应用外壳：侧栏三段式导航 + 页头 + 页面挂载点。
  * 导航一律读 portal/nav.ts；路由用 href → 组件的哈希映射；登录态在此裁决一次。
  */
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { NAV, navNo, type NavItem } from "./portal/nav";
 import AttendancePage from "./portal/pages/AttendancePage.vue";
 import LoginPage from "./portal/pages/LoginPage.vue";
@@ -22,7 +22,13 @@ import {
   type LoginUser,
 } from "./shared/element/session";
 
-const current = ref("/");
+/** 从 URL 哈希还原当前页；哈希只承载「页级」语义（不含查询串），默认工作台。 */
+function hashToPath(): string {
+  const raw = window.location.hash.replace(/^#/, "");
+  return raw.startsWith("/") ? raw : "/";
+}
+
+const current = ref(hashToPath());
 const navOpen = ref(false);
 
 /** 登录态：先探活再裁决；令牌失效时 loadProfile 会清会话并返回 null。 */
@@ -66,6 +72,18 @@ function logout(): void {
   user.value = null;
 }
 
+// 前进/后退/手动改哈希时同步当前页，使深链接（如 #/tasks）刷新后仍回到原页面。
+function syncFromHash(): void {
+  const path = hashToPath();
+  if (path !== current.value) current.value = path;
+}
+onMounted(() => {
+  window.addEventListener("hashchange", syncFromHash);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("hashchange", syncFromHash);
+});
+
 const currentItem = computed<NavItem | undefined>(() =>
   NAV.flatMap((group) => group.items).find((item) => item.href === current.value),
 );
@@ -89,7 +107,9 @@ const PAGES: Record<string, unknown> = {
 // 菜单文案的单一来源在 portal/nav.ts，这里不写死页名。
 
 function go(href: string): void {
-  current.value = href;
+  // 统一通过 location.hash 驱动页面切换：前进/后退/手改地址栏都由 hashchange 收敛，
+  // 避免 current 与地址栏各存一份状态、互相漂移。
+  window.location.hash = href;
   navOpen.value = false;
 }
 
