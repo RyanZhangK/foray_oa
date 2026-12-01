@@ -313,7 +313,7 @@ def test_process_titles_carry_business_name() -> None:
     deployer = _text(DEPLOYER)
     assert "titleTemplate" in deployer, "部署规格里没有标题模板"
     assert "setTitleSetting" in deployer, "没把标题设置写进模型元信息"
-    assert "hasTitleSetting" in deployer, (
+    assert "titleMatches(info, spec)" in deployer, (
         "幂等判据必须包含标题模板：只看 deploymentId 会让新增标题永远补不上"
     )
 
@@ -394,17 +394,22 @@ def test_deployer_redeploys_when_bpmn_content_changes() -> None:
     deployer = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "framework" / "bpm" / "ForayProcessDeployer.java"
     text = strip_comments(deployer.read_text(encoding="utf-8"))
 
-    assert "isDeployedContentCurrent(existing.getDeploymentId(), spec.resource(), bpmnXml)" in text, \
-        "幂等判据必须比较部署产物内容"
-    assert "repositoryService.getResourceAsStream(deploymentId, resourceName)" in text, \
-        "要读部署产物，不能读模型草稿"
-    assert "normalize(deployed).equals(normalize(expected))" in text
+    assert "metadataMatches(existing, spec, bpmnXml)" in text, \
+        "幂等判据必须包含 BPMN 内容指纹"
+    assert "deployFingerprint(bpmnXml)" in text, "指纹要由待部署的 XML 算出来"
+    assert "description.contains(deployFingerprint(bpmnXml))" in text, \
+        "指纹要落在模型元信息的描述里，启动时读回来比"
+    # 曾经用「逐行比较部署产物」：Flowable 会把资源名改成 xxx.bpmn、yudao 还会重写 XML，
+    # 结果每次启动都判不一致、每次重启多一个流程定义版本（实测本地累积 29 个）。
+    assert "isDeployedContentCurrent" not in text, "不要再用读部署产物逐行比较"
+    assert "getResourceAsStream" not in text, "不要再用原始路径去取部署资源（名字对不上）"
 
-    # 归一化只统一换行与行首尾空白，不能把内容差异也吃掉
-    normalize_body = text.split("private static String normalize(String xml)")[1].split("\n    }")[0]
-    assert 'replace("\\r\\n", "\\n")' in normalize_body
-    assert "strip()" in normalize_body
-    assert "toLowerCase" not in normalize_body, "大小写敏感，别把差异吃掉"
+    fingerprint_body = text.split("private static String deployFingerprint(String bpmnXml)")[1].split("\n    }")[0]
+    assert 'MessageDigest.getInstance("SHA-256")' in fingerprint_body
+    assert 'getBytes(StandardCharsets.UTF_8)' in fingerprint_body, "指纹必须按 UTF-8 算，平台默认编码会让 Windows 上算不一样"
+    # 指纹不能先做大小写/空白归一：BPMN 里大小写是有语义的，归一会把真实改动吃掉
+    assert "toLowerCase" not in fingerprint_body
+    assert "strip()" not in fingerprint_body
 
 
 def test_listener_reads_decision_from_history_not_execution_id() -> None:

@@ -5,6 +5,7 @@ import cn.foray.oa.module.core.group.ForayGroupMappingService;
 import cn.foray.oa.module.core.group.ForayMenuCatalog;
 import cn.foray.oa.module.core.group.ForayRoleEnum;
 import cn.foray.oa.module.core.group.dto.ForayGroupMenuRespDTO;
+import cn.foray.oa.server.framework.bpm.ForayProcessDeployer;
 import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.system.controller.admin.dept.vo.dept.DeptListReqVO;
@@ -88,6 +89,17 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
 
     @Resource
     private MenuService menuService;
+
+    /**
+     * seed 收尾时补跑一次 BPM 流程部署。
+     *
+     * <p>为什么放在这里：流程部署的 BPMN 里写着 {@code ${forayRoleId:foray_leader}}，
+     * 角色没建出来之前换不掉占位符，Flowable 会把它当数字解析直接抛
+     * {@code NumberFormatException}（阶段 6 空库首次部署实测）。启动期只能跳过，
+     * 由 seed 完成之后补一次，运维就不必记住「seed 完还要重启一遍」。
+     */
+    @Resource
+    private ForayProcessDeployer processDeployer;
 
     /**
      * foray 业务权限码：目录 → 功能 → 按钮，三段式与左侧菜单编号同构。
@@ -269,6 +281,16 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
 
         // 4. 业务权限码（菜单 + 授权）—— 必须在角色建好之后，否则没有 roleId 可挂
         List<String> grantedPermissions = seedMenusAndGrants();
+
+        // 5. 角色刚建好，补跑一次 BPM 流程部署
+        //    启动期 ForayProcessDeployer 会因为「角色还不存在」整批跳过（BPMN 里的候选参数占位符换不掉），
+        //    空库首次部署必然走到那条分支。seed 完成后这里补上，运维就不用再手动重启一遍。
+        try {
+            processDeployer.deployNow();
+        } catch (RuntimeException ex) {
+            // 部署失败不该回滚 seed（部门/角色/菜单已经建好），但必须留下能直接定位的日志。
+            log.error("[foray-group] seed 后补部署 BPM 流程失败：{}", ex.getMessage(), ex);
+        }
 
         log.info("[foray-group] 组口径初始化完成：根部门 {}，新建部门 {}，新建岗位 {}，新建角色 {}，授权 {}",
                 rootId, createdDepts, createdPosts, createdRoles, grantedPermissions);

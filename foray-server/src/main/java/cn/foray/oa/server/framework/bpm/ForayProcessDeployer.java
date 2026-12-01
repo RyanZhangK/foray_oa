@@ -21,6 +21,8 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,9 +92,39 @@ public class ForayProcessDeployer implements ApplicationRunner {
     }
 
     /**
+     * 供 seed 之后补部署：逻辑与启动期一致，区别只在租户上下文要还原给调用方。
+     *
+     * <p>为什么要单独一个入口：空库首次部署时角色还不存在，启动期只能整批跳过；
+     * 把「补部署」挂在 {@code ForayGroupMappingServiceImpl#seed} 末尾，运维就不必再记住
+     * 「seed 完还要手动重启一次」——阶段 6 在真机上第一次部署就是踩这个坑。
+     */
+    public void deployNow() {
+        Long previous = TenantContextHolder.getTenantId();
+        TenantContextHolder.setTenantId(FORAY_TENANT_ID);
+        try {
+            doDeploy();
+        } finally {
+            if (previous != null) {
+                TenantContextHolder.setTenantId(previous);
+            } else {
+                TenantContextHolder.clear();
+            }
+        }
+    }
+
+    /**
      * 逐条幂等部署。
      */
     private void doDeploy() {
+        // 角色没就绪时整批跳过：BPMN 的 candidateParam 写的是 ${forayRoleId:foray_leader}，
+        // 占位符换不掉就会被 Flowable 当数字解析（NumberFormatException: Unparseable number），
+        // 而且失败会在 ACT_RE_MODEL 留下一行 deployment_id 为空的半成品，下次启动还得先清理。
+        // 空库首次部署必然走到这里，所以只记 warn 返回，由 seed() 收尾时调 deployNow() 补上。
+        if (findRoleIdByCode(LEADER_ROLE_CODE) == null) {
+            log.warn("[doDeploy][角色({}) 尚未创建，本轮跳过流程部署；跑完 POST /admin-api/foray/group/seed 会自动补部署]",
+                    LEADER_ROLE_CODE);
+            return;
+        }
         for (Map.Entry<String, DeploySpec> entry : SPECS.entrySet()) {
             String key = entry.getKey();
             DeploySpec spec = entry.getValue();
@@ -113,11 +145,11 @@ public class ForayProcessDeployer implements ApplicationRunner {
         // 1. 部署过；
         // 2. 元信息里有我们要的标题模板（只看 deploymentId 会让新增的 titleTemplate 永远补不上——
         //    加标题模板之前部署过的模型每次启动都被判「已部署，跳过」，重启后待办标题还是老的）；
-        // 3. 部署产物里的 BPMN 与资源文件一致（只看前两条会让改了 BPMN 永远不生效——
+        // 3. 元信息里的 BPMN 指纹与当前资源一致（只看前两条会让改了 BPMN 永远不生效——
         //    实测踩到：网关变量从 approved 改成 forayPassed，线上还在跑读 approved 的老版本，
         //    组长一点通过就抛 Unknown property 报 500）。
-        if (existing != null && existing.getDeploymentId() != null && hasTitleSetting(existing, spec)
-                && isDeployedContentCurrent(existing.getDeploymentId(), spec.resource(), bpmnXml)) {
+        if (existing != null && existing.getDeploymentId() != null
+                && metadataMatches(existing, spec, bpmnXml)) {
             log.info("[deployIfAbsent][流程({}) 已部署且内容未变，跳过（deploymentId={}）]", key, existing.getDeploymentId());
             return;
         }
@@ -197,9 +229,14 @@ public class ForayProcessDeployer implements ApplicationRunner {
     }
 
     /**
+     * 两条流程都用它做候选角色；它没建出来之前，部署必然失败。
+     */
+    private static final String LEADER_ROLE_CODE = "foray_leader";
+
+    /**
      * BPMN 里会用到角色编号的占位符编码。
      */
-    private static final List<String> ROLE_CODE_PLACEHOLDERS = List.of("foray_leader");
+    private static final List<String> ROLE_CODE_PLACEHOLDERS = List.of(LEADER_ROLE_CODE);
 
     /**
      * 构造流程模型的保存参数。
@@ -226,7 +263,8 @@ public class ForayProcessDeployer implements ApplicationRunner {
         BpmModelSaveReqVO reqVO = new BpmModelSaveReqVO();
         reqVO.setKey(key);
         reqVO.setName(spec.name());
-        reqVO.setDescription("由 ForayProcessDeployer 在启动时从 classpath 部署：" + spec.resource());
+        reqVO.setDescription("由 ForayProcessDeployer 在启动时从 classpath 部署：" + spec.resource()
+                + "（" + deployFingerprint(bpmnXml) + "）");
         reqVO.setBpmnXml(bpmnXml);
         reqVO.setType(BpmModelTypeEnum.BPMN.getType());
         reqVO.setFormType(BpmModelFormTypeEnum.CUSTOM.getType());
@@ -252,30 +290,6 @@ public class ForayProcessDeployer implements ApplicationRunner {
      * 每次启动都会被判成「已部署，跳过」，于是新增的 titleSetting 永远补不上——
      * 实测踩到过一次，现象是重启后待办标题还是老的。
      */
-    /**
-     * 部署产物里的 BPMN 是否与当前资源一致。
-     *
-     * <p>比的是部署产物（{@code ACT_GE_BYTEARRAY}）而不是模型草稿：真正执行的是部署产物，
-     * 模型草稿可能已被改过却没重新部署。比较前做行级归一化，
-     * 避免 CRLF/LF 或行尾空白差异导致每次启动都重复部署。
-     *
-     * @param deploymentId 部署编号
-     * @param resourceName 资源名（如 {@code foray_task_accept.bpmn20.xml}）
-     * @param expected     本次准备部署的内容
-     * @return true=内容一致，可以跳过部署
-     */
-    private boolean isDeployedContentCurrent(String deploymentId, String resourceName, String expected) {
-        try {
-            String deployed = new String(repositoryService.getResourceAsStream(deploymentId, resourceName).readAllBytes(),
-                    StandardCharsets.UTF_8);
-            return normalize(deployed).equals(normalize(expected));
-        } catch (Exception ex) {
-            // 读不出来就当作不一致，重新部署一次。重复部署只是多一个版本，不破坏数据。
-            log.warn("[isDeployedContentCurrent][流程({}) 读取部署产物失败，按需要重新部署处理：{}]",
-                    resourceName, ex.getMessage());
-            return false;
-        }
-    }
 
     /**
      * 比较 BPMN 内容前的归一化：统一换行、去掉每行首尾空白。
@@ -286,18 +300,20 @@ public class ForayProcessDeployer implements ApplicationRunner {
      * @param xml 原始文本
      * @return 归一化后的文本
      */
-    private static String normalize(String xml) {
-        StringBuilder sb = new StringBuilder();
-        for (String line : xml.replace("\r\n", "\n").split("\n", -1)) {
-            sb.append(line.strip()).append('\n');
-        }
-        return sb.toString();
-    }
 
-    private boolean hasTitleSetting(Model existing, DeploySpec spec) {
-        if (spec.titleTemplate() == null) {
-            return true;
-        }
+    /**
+     * 模型元信息是否与当前 BPMN 资源一致：标题模板 + 内容指纹。
+     *
+     * <p>为什么不用「读部署产物逐行比较」：Flowable 部署时会把资源名规范化成
+     * {@code foray_task_accept.bpmn}（去掉目录、改扩展名），按原始路径
+     * {@code bpmn/foray_task_accept.bpmn20.xml} 取资源直接抛异常，被 catch 成「不一致」，
+     * 于是每次启动都重新部署一次——阶段 6 在真机上发现：本地库累积到 29 个版本、
+     * NAS 上两次启动就两个版本，全是这么来的。就算路径对上，yudao 部署时也会重写 XML
+     * （实测 2390 → 2366 字节），逐行比较同样不可靠。
+     *
+     * <p>所以把 BPMN 内容的 sha256 写进模型描述，启动时比指纹：改了就重部署，没改就跳过。
+     */
+    private boolean metadataMatches(Model existing, DeploySpec spec, String bpmnXml) {
         // META_INFO_ 存在 BpmProcessDefinitionInfoDO 里，主键是**流程定义编号**（ACT_RE_PROCDEF.ID_），
         // 不是 deploymentId —— 一开始传 deploymentId 查，永远返回 null，于是每次启动都重新部署。
         String processDefinitionId = findProcessDefinitionId(existing.getDeploymentId());
@@ -308,10 +324,41 @@ public class ForayProcessDeployer implements ApplicationRunner {
         if (info == null) {
             return false;
         }
+        if (!titleMatches(info, spec)) {
+            return false;
+        }
+        String description = info.getDescription();
+        return description != null && description.contains(deployFingerprint(bpmnXml));
+    }
+
+    private boolean titleMatches(BpmProcessDefinitionInfoDO info, DeploySpec spec) {
+        if (spec.titleTemplate() == null) {
+            return true;
+        }
         BpmModelMetaInfoVO.TitleSetting titleSetting = info.getTitleSetting();
         return titleSetting != null
                 && Boolean.TRUE.equals(titleSetting.getEnable())
                 && spec.titleTemplate().equals(titleSetting.getTitle());
+    }
+
+    /**
+     * BPMN 内容指纹。
+     *
+     * @param bpmnXml 已替换占位符的流程 XML
+     * @return {@code sha256:<hex>}；拿不到算法时返回固定串（等价于每次都重新部署）
+     */
+    private static String deployFingerprint(String bpmnXml) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(bpmnXml.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder("sha256:");
+            for (byte b : digest) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException ex) {
+            return "sha256:unavailable";
+        }
     }
 
     /**
