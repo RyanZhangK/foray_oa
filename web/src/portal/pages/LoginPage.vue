@@ -71,13 +71,15 @@ onMounted(() => {
 
 <template>
   <div class="login-shell">
-    <el-card v-loading="busy || feishuBusy" element-loading-text="请稍候…" class="login-card" shadow="always">
+    <el-card class="login-card" shadow="always">
       <template #header>
         <div class="row row-between">
           <h2 class="login-title">Foray OA</h2>
           <el-tag type="primary" effect="plain">战队内部</el-tag>
         </div>
       </template>
+
+      <p class="login-desc">事项、采购、考勤都在这里办。可以走飞书账号，也可以用管理员分配的账号密码。</p>
 
       <el-form label-position="top" @submit.prevent="submit">
         <el-form-item label="账号">
@@ -89,8 +91,8 @@ onMounted(() => {
 
         <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
 
-        <el-button type="primary" class="login-submit" :disabled="busy" native-type="submit">登录</el-button>
-        <el-button class="login-submit" :disabled="feishuBusy" @click="startFeishu">用飞书登录</el-button>
+        <el-button type="primary" class="login-submit" :loading="busy" native-type="submit">登录</el-button>
+        <el-button class="login-submit" plain :loading="feishuBusy" @click="startFeishu">用飞书登录</el-button>
 
         <p v-if="feishuHint" class="t-micro login-hint">{{ feishuHint }}</p>
       </el-form>
@@ -99,14 +101,22 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 桌端 480px：420px 时「用飞书登录」与密码框挤在一起读着像两组不同来源的入口，
+   加宽后一段说明文字也能放下一行，不用折行。手机端仍然留 48px 边距。 */
 .login-card {
-  width: min(420px, calc(100vw - 48px));
+  width: min(480px, calc(100vw - 48px));
 }
 .login-title {
   margin: 0;
   font-size: var(--fs-20);
   font-weight: 700;
   color: var(--c-ink);
+}
+.login-desc {
+  margin: 0 0 var(--sp-5);
+  font-size: var(--fs-13);
+  line-height: 1.7;
+  color: var(--c-text-3);
 }
 .login-submit {
   width: 100%;
