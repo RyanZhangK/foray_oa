@@ -22,3 +22,4 @@ LOG_FILE_IS_UNDEFINED*
 
 # 本地 Redis 快照（start-infra.sh 在该目录启动 redis-server）
 dump.rdb
+.deploy-tmp/
