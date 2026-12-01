@@ -126,14 +126,17 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         FORAY_MENU_ACTIONS.put("项目管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除"});
         FORAY_MENU_ACTIONS.put("事项管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除", "accept:验收"});
         FORAY_MENU_ACTIONS.put("里程碑管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除"});
-        FORAY_MENU_ACTIONS.put("日程管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除"});
+        // publish 单列：组织类日程一旦发出去会推给整组人，跟「给自己记一条」不是同一件事
+        FORAY_MENU_ACTIONS.put("日程管理", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除", "publish:发布"});
         // 采购的 approve 是 stage 2 唯一的「业务审批」动作，权限面必须单独一个码，
         // 不能靠 update 兜着——否则维护员能顺手把组长批复也改掉（leader_approval 是唯一受限列）
-        FORAY_MENU_ACTIONS.put("物资采购", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除", "approve:批复"});
+        // invoice 单列：发票是报销凭据，能录采购申请不等于能替别人补票据
+        FORAY_MENU_ACTIONS.put("物资采购", new String[]{"query:查询", "create:新增", "update:修改", "delete:删除", "approve:批复", "invoice:发票"});
         // 考勤的权限面按「动作」切而不是按「能不能写」切：签到只关自己，
         // 但代录请假和看本组是两种不同授权，合成一个 query/write 会让队员顺手看到全组
+        // rank 单列：排行榜会横向比较同组工时，口径与可见范围单独把关（服务端只按可见组统计）
         FORAY_MENU_ACTIONS.put("考勤管理", new String[]{"punch:签到签退", "query:查询",
-                "leave:请假录入", "team:按组查看"});
+                "leave:请假录入", "team:按组查看", "rank:排行"});
         // 值日表是全队公共配置：读全队可读，写只给站长与维护员（见 isActionAllowed）
         FORAY_MENU_ACTIONS.put("值日表", new String[]{"query:查询", "write:维护"});
         // 迁移运维台：数据质量清单 + 迁移报告 + 切流台账。只授给站长与维护员（见 isActionAllowed），
@@ -141,10 +144,22 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         // 不能和「队员也能看的业务数据」混在同一个权限里。
         // write 单独成码的理由：切流会真改「谁还能用旧门户」，是写操作，不能拿 query（读）码去放行。
         FORAY_MENU_ACTIONS.put("迁移运维", new String[]{"query:查询", "write:维护台账", "resolve:签认"});
+        // 管理中心五个分区各自成码：组织与成员会动别人的账号，审批配置会改谁能批，审计会读全队操作，
+        // 合成一个 admin 码等于把「能看审计」和「能批量改角色」绑在一起
+        FORAY_MENU_ACTIONS.put("管理中心", new String[]{"org:组织与成员", "role:角色与权限",
+                "approval:审批配置", "notice:通知发布", "audit:操作审计"});
+        // 成员目录：日程接收范围预览、采购申请人下拉、考勤人名、管理中心组织四处共用，
+        // 单独成码是因为它会把「本组有谁」一次性列出来，不能挂在别的业务码上顺带放行
+        FORAY_MENU_ACTIONS.put("成员目录", new String[]{"query:查询"});
+        // 个性化偏好：只影响自己的界面，读写都只允许落在本人那一行（服务层按登录用户过滤）
+        FORAY_MENU_ACTIONS.put("偏好设置", new String[]{"query:查询", "update:修改"});
     }
 
     /** 「迁移运维」功能名：权限面只给站长与维护员。 */
     private static final String MIGRATION_FEATURE = "迁移运维";
+
+    /** 「偏好设置」功能名：只落本人那一行，写权限不随角色收窄。 */
+    private static final String PREFERENCE_FEATURE = "偏好设置";
 
     /** 功能名 → （yudao 菜单 path 用的英文段）。 */
     private static final Map<String, String> FORAY_MENU_KEYS = new LinkedHashMap<>();
@@ -161,6 +176,9 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         FORAY_MENU_KEYS.put("考勤管理", "attendance");
         FORAY_MENU_KEYS.put("值日表", "duty");
         FORAY_MENU_KEYS.put("迁移运维", "migration");
+        FORAY_MENU_KEYS.put("管理中心", "admin");
+        FORAY_MENU_KEYS.put("成员目录", "member");
+        FORAY_MENU_KEYS.put("偏好设置", "preference");
         FORAY_MENU_KEYS.forEach((name, key) -> FEATURE_NAME_BY_KEY.put(key, name));
     }
 
@@ -406,6 +424,10 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
         if (roleEnum == ForayRoleEnum.ADMIN) {
             return true;
         }
+        // 偏好设置只落本人那一行，不属于业务写权限：队员也必须能改自己的界面偏好
+        if (PREFERENCE_FEATURE.equals(featureName)) {
+            return true;
+        }
         // 值日表的写只给维护员与站长：它是全队公共配置，组长改它等于改别人的排班
         if ("write".equals(action) && roleEnum != ForayRoleEnum.MAINTAINER) {
             return false;
@@ -426,7 +448,7 @@ public class ForayGroupMappingServiceImpl implements ForayGroupMappingService {
             // 队员能打卡、看自己的周视图与请假，也能录采购申请（这是旧门户的实际工作流），
             // 但批复与跨组查看仍只有审批角色能点
             return "query".equals(action) || "create".equals(action)
-                    || "punch".equals(action);
+                    || "punch".equals(action) || "rank".equals(action);
         }
         // LEADER / MAINTAINER：读写；MAINTAINER 不含批复（canApproveProcurement 的分界在 LEADER）
         if ("approve".equals(action)) {

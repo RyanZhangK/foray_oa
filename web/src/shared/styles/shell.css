@@ -194,8 +194,45 @@
   color: var(--c-text-3);
 }
 
-.topbar-user {
+.bell {
+  /* 通知中心入口：与"退出"同级但更轻，避免和页面主操作抢注意力。 */
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-pill);
+  background: var(--c-sec-btn);
+  color: var(--c-text-3);
+  font: 500 var(--fs-12) / 1 var(--f-cn);
+  cursor: pointer;
+  transition:
+    color var(--t-fast) var(--ease-soft),
+    border-color var(--t-fast) var(--ease-soft);
+}
+
+.bell::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--c-primary-text);
+}
+
+.bell:hover {
+  color: var(--c-ink);
+  border-color: var(--c-primary-line);
+}
+
+.bell:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+
+.topbar-user {
+  margin-left: 0;
   font-size: var(--fs-13);
   color: var(--c-text-2);
   font-weight: 500;

@@ -28,14 +28,22 @@ FEATURES = {
     "project": ["query", "create", "update", "delete"],
     "task": ["query", "create", "update", "delete", "accept"],
     "milestone": ["query", "create", "update", "delete"],
-    "schedule": ["query", "create", "update", "delete"],
-    "procurement": ["query", "create", "update", "delete", "approve"],
-    "attendance": ["punch", "query", "leave", "team"],
+    # publish 单列：组织类日程会推给整组人，与"给自己记一条"不是同一件事
+    "schedule": ["query", "create", "update", "delete", "publish"],
+    # invoice 单列：发票是报销凭据，能录采购申请不等于能替别人补票据
+    "procurement": ["query", "create", "update", "delete", "approve", "invoice"],
+    # rank 单列：排行榜横向比较同组工时，可见范围与口径单独把关
+    "attendance": ["punch", "query", "leave", "team", "rank"],
     "duty": ["query", "write"],
     # 阶段 4 的迁移运维台：数据质量清单 + 迁移报告 + 切流台账 + 逐条签认，只授给站长与维护员。
     # resolve 单独成码的理由：签认会把条目从收口清单里划掉，能看的人不一定有权替全队签字。
     # write 单独成码的理由：切流会真改「谁还能用旧门户」，是写操作，不能拿 query（读）码去放行。
     "migration": ["query", "write", "resolve"],
+    # 2026-12 改版新增的三组：管理中心五个分区各自成码（能看审计不等于能批量改角色）；
+    # 成员目录会把「本组有谁」一次性列出来，单独成码；偏好设置只动本人那一行。
+    "admin": ["org", "role", "approval", "notice", "audit"],
+    "member": ["query"],
+    "preference": ["query", "update"],
 }
 
 # foray_* 业务表一律不带 tenant_id，必须整体进 ignore-tables
@@ -194,7 +202,10 @@ def test_controllers_are_mounted_under_foray_prefix() -> None:
     因此按 admin 根目录递归找，而不是假设全在 core 子包。
     """
     admin_dir = ROOT / "foray-server/src/main/java/cn/foray/oa/server/controller/admin"
-    for feature in FEATURES:
+    # admin / member / preference 是 2026-12 改版新增的权限面，不按"一个功能一个控制器"铺开：
+    # 管理中心与偏好设置由各自的聚合控制器承载，成员目录由 member 包提供。
+    composed = {"admin", "member", "preference"}
+    for feature in (f for f in FEATURES if f not in composed):
         matches = list(admin_dir.rglob(f"Foray{feature.capitalize()}Controller.java"))
         assert len(matches) == 1, f"Foray{feature.capitalize()}Controller.java 应恰好存在一个，实际 {len(matches)}"
         path = matches[0]
