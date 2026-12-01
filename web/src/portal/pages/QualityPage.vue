@@ -45,7 +45,7 @@ function tableStatusText(status: number | null): string {
 <template>
   <div class="dq-wrap">
     <section class="card" v-loading="CHECKS.loading.value">
-      <div class="row" style="justify-content: space-between">
+      <div class="row row-between">
         <h2 class="module-title">七条口径</h2>
         <el-button @click="CHECKS.reload">刷新</el-button>
       </div>
@@ -89,7 +89,7 @@ function tableStatusText(status: number | null): string {
     </section>
 
     <section class="card" v-loading="REPORT.loading.value">
-      <div class="row" style="justify-content: space-between">
+      <div class="row row-between">
         <h2 class="module-title">最近批次</h2>
         <el-button @click="REPORT.reload">刷新</el-button>
       </div>
@@ -138,11 +138,6 @@ function tableStatusText(status: number | null): string {
 .dq-wrap {
   display: grid;
   gap: var(--sp-3);
-}
-.module-title {
-  font-size: var(--fs-18);
-  font-weight: 700;
-  color: var(--c-ink);
 }
 .dq-table {
   margin-bottom: var(--sp-3);

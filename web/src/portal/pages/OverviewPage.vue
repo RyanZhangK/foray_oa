@@ -20,7 +20,7 @@ const attendanceNote = computed(() => {
 
 <template>
   <section class="card" v-loading="loading">
-    <div class="row" style="justify-content: space-between">
+    <div class="row row-between">
       <div class="row">
         <h2 class="module-title">总览</h2>
         <el-tag type="info" effect="plain">{{ scopeText }}</el-tag>
@@ -90,24 +90,13 @@ const attendanceNote = computed(() => {
 </template>
 
 <style scoped>
-.module-title {
-  font-size: var(--fs-18);
-  font-weight: 700;
-  color: var(--c-ink);
-}
 .ov-tile {
   height: 100%;
-}
-.ov-label {
-  margin: 0 0 var(--sp-2);
-  color: var(--c-text-3);
-  font-size: var(--fs-12);
-  letter-spacing: 0.04em;
 }
 .ov-no {
   margin: 0 0 var(--sp-2);
   font-family: var(--f-num);
-  font-size: var(--fs-2xl);
+  font-size: var(--fs-32);
   font-weight: 700;
   line-height: 1;
   color: var(--c-ink);

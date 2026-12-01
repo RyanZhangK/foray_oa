@@ -71,7 +71,7 @@ function backToThisWeek(): void {
 
 <template>
   <section class="card">
-    <div class="row" style="justify-content: space-between">
+    <div class="row row-between">
       <div class="row">
         <h2 class="module-title">打卡</h2>
         <el-tag type="info" effect="plain">{{ week ? `${dateArrayText(week.weekStart)} ~ ${dateArrayText(week.weekEnd)}` : "本周" }}</el-tag>
@@ -198,11 +198,6 @@ function backToThisWeek(): void {
 </template>
 
 <style scoped>
-.module-title {
-  font-size: var(--fs-18);
-  font-weight: 700;
-  color: var(--c-ink);
-}
 .att-clock {
   color: var(--c-text-2);
 }

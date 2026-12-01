@@ -10,19 +10,10 @@ import {
   type WorkbenchResp,
 } from "../../shared/api/foray";
 import { useProcessDetail } from "../../shared/api/useProcessDetail";
+import { priorityOf, priorityTagType, statusTagType } from "../../shared/ui/tag";
 
 const { data, error, loading, reload } = useForayQuery<WorkbenchResp>(() => "/workbench/summary");
 const { detail, detailError, openDetail, closeDetail } = useProcessDetail<TaskRow>("task", (id) => `/task/get?id=${encodeURIComponent(id)}`);
-
-function statusTagType(row: TaskRow): "success" | "warning" | "danger" | "info" | "primary" {
-  if (row.acceptResult === 1) return "success";
-  if (row.acceptResult === 2) return "warning";
-  if (row.acceptResult === 3) return "info";
-  if (row.execStatus === 2) return "danger";
-  if (row.execStatus === 3) return "success";
-  if (row.execStatus === 1) return "primary";
-  return "info";
-}
 
 function dueBoundaryText(item: WorkbenchItem): string {
   if (!item.dueBoundary) return "未排期";
@@ -37,7 +28,7 @@ function rowClass({ row }: { row: WorkbenchItem }): string {
 
 <template>
   <section class="card" v-loading="loading">
-    <div class="row" style="justify-content: space-between">
+    <div class="row row-between">
       <div class="row">
         <h2 class="module-title">我的待办</h2>
         <span class="t-sm" style="color: var(--c-text-3)">按截止时间升序</span>
@@ -60,7 +51,7 @@ function rowClass({ row }: { row: WorkbenchItem }): string {
       <el-table :data="data.items" :row-class-name="rowClass" class="wb-table">
         <el-table-column label="优先级" width="96">
           <template #default="{ row }">
-            <el-tag size="small" effect="plain" disable-transitions>{{ row.priority ?? "P2" }}</el-tag>
+            <el-tag :type="priorityTagType(priorityOf(row))" size="small" effect="plain" disable-transitions>{{ priorityOf(row) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="事项" min-width="220">
@@ -150,17 +141,6 @@ function rowClass({ row }: { row: WorkbenchItem }): string {
 </template>
 
 <style scoped>
-.module-title {
-  font-size: var(--fs-18);
-  font-weight: 700;
-  color: var(--c-ink);
-}
-.ov-label {
-  margin: 0 0 var(--sp-2);
-  color: var(--c-text-3);
-  font-size: var(--fs-12);
-  letter-spacing: 0.04em;
-}
 .wb-summary {
   display: flex;
   flex-wrap: wrap;
@@ -179,7 +159,7 @@ function rowClass({ row }: { row: WorkbenchItem }): string {
 .wb-hours {
   margin: var(--sp-2) 0;
   font-family: var(--f-num);
-  font-size: var(--fs-2xl);
+  font-size: var(--fs-32);
   font-weight: 700;
   line-height: 1;
   color: var(--c-ink);

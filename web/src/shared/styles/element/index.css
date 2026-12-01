@@ -171,7 +171,7 @@
 .el-table {
   --el-table-header-bg-color: var(--c-surface);
   --el-table-header-text-color: var(--c-text-2);
-  --el-table-border-color: var(--c-divider);
+  --el-table-border-color: var(--c-hidden);
   --el-table-row-hover-bg-color: var(--c-hover);
   --el-table-bg-color: var(--c-white);
 }
@@ -205,7 +205,7 @@
 /* ---- Card --------------------------------------------------------------------------- */
 .el-card {
   border-radius: var(--radius-lg);
-  border-color: var(--c-divider);
+  border-color: var(--c-hidden);
   box-shadow: var(--shadow-sm);
 }
 

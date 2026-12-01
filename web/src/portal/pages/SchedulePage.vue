@@ -127,7 +127,7 @@ async function submitForm(): Promise<void> {
 
 <template>
   <section class="card">
-    <div class="row" style="justify-content: space-between">
+    <div class="row row-between">
       <div class="row">
         <h2 class="module-title">日程</h2>
         <el-tag type="info" effect="plain">{{ total }} 条</el-tag>
@@ -252,11 +252,3 @@ async function submitForm(): Promise<void> {
     </el-form>
   </FormDialog>
 </template>
-
-<style scoped>
-.module-title {
-  font-size: var(--fs-18);
-  font-weight: 700;
-  color: var(--c-ink);
-}
-</style>

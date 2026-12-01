@@ -73,7 +73,7 @@ onMounted(() => {
   <div class="login-shell">
     <el-card v-loading="busy || feishuBusy" element-loading-text="请稍候…" class="login-card" shadow="always">
       <template #header>
-        <div class="row" style="justify-content: space-between">
+        <div class="row row-between">
           <h2 class="login-title">Foray OA</h2>
           <el-tag type="primary" effect="plain">战队内部</el-tag>
         </div>

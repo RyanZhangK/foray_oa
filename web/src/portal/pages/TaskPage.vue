@@ -17,6 +17,7 @@ import {
   type TaskRow,
 } from "../../shared/api/foray";
 import { useProcessDetail } from "../../shared/api/useProcessDetail";
+import { priorityOf, priorityTagType, statusTagType } from "../../shared/ui/tag";
 import DeleteButton from "../../shared/ui/DeleteButton.vue";
 import FormDialog from "../../shared/ui/FormDialog.vue";
 
@@ -137,27 +138,6 @@ async function submitForm(): Promise<void> {
   }
 }
 
-function priorityOf(row: TaskRow): string {
-  return ["P0", "P1", "P2", "P3"].includes(row.priority) ? row.priority : "P2";
-}
-
-function priorityTagType(priority: string): "danger" | "warning" | "primary" | "info" {
-  if (priority === "P0") return "danger";
-  if (priority === "P1") return "warning";
-  if (priority === "P2") return "primary";
-  return "info";
-}
-
-function statusTagType(row: TaskRow): "success" | "warning" | "danger" | "info" | "primary" {
-  if (row.acceptResult === 1) return "success";
-  if (row.acceptResult === 2) return "warning";
-  if (row.acceptResult === 3) return "info";
-  if (row.execStatus === 2) return "danger";
-  if (row.execStatus === 3) return "success";
-  if (row.execStatus === 1) return "primary";
-  return "info";
-}
-
 function setDueDate(value: unknown): void {
   draft.value.dueDate = typeof value === "string" ? value : "";
 }
@@ -165,7 +145,7 @@ function setDueDate(value: unknown): void {
 
 <template>
   <section class="card">
-    <div class="row" style="justify-content: space-between">
+    <div class="row row-between">
       <div class="row">
         <h2 class="module-title">事项</h2>
         <el-tag type="info" effect="plain">{{ total }} 条</el-tag>
@@ -311,12 +291,6 @@ function setDueDate(value: unknown): void {
 </template>
 
 <style scoped>
-.module-title {
-  font-size: var(--fs-18);
-  font-weight: 700;
-  color: var(--c-ink);
-}
-
 .blocker {
   color: var(--c-danger);
   font-size: var(--fs-12);
