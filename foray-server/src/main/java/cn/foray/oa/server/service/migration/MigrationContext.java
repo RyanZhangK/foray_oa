@@ -173,6 +173,15 @@ public class MigrationContext {
     }
 
     /**
+     * 规则主动丢弃的旧记录条数（缺姓名 / 缺日期 / 人员匹配不上等），
+     * 与「异常失败」区分开：丢弃是迁移器的正常输出，差异进清单靠签认关，
+     * 失败才是要重跑的问题。
+     */
+    public int droppedCount() {
+        return droppedCount;
+    }
+
+    /**
      * 处理掉的旧记录 = 新插入 + 复用 + 丢弃，用于行数守恒校验的第一半。
      */
     public int accountedCount() {

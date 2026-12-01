@@ -19,6 +19,7 @@ GATE_IMPL = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "
 GATE_VO = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "controller" / "admin" / "migration" / "vo" / "ForayReleaseGateRespVO.java"
 CONTROLLER = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "controller" / "admin" / "migration" / "ForayMigrationController.java"
 REPORT_IMPL = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "service" / "overview" / "ForayMigrationReportServiceImpl.java"
+MIGRATOR = ROOT / "foray-server" / "src" / "main" / "java" / "cn" / "foray" / "oa" / "server" / "service" / "migration" / "ForayLegacyMigrator.java"
 
 
 def strip_comments(source: str) -> str:
@@ -93,13 +94,12 @@ def test_gate_vo_declares_blocking_and_hint() -> None:
         assert field in vo, f"缺少字段 {field}"
 
 
-def test_failed_rows_counts_dropped_rows_via_the_row_identity() -> None:
-    """失败行必须用「源条数 - 成功条数」数，不能去数某个计数器字段。
+def test_failed_rows_excludes_dropped_rows() -> None:
+    """失败行 = 源 - 成功 - 丢弃，只数「真失败（异常）」。
 
-    实测踩到的坑：落库时 droppedCount 与 failedCount 被赋成同一个数
-    （ForayLegacyMigrator#recordBatch），于是 4 条被丢弃的花名册/值日记录
-    在 failedCount 上是 0、在 droppedCount 上是 4，闸门只累加 failedCount 就判绿了。
-    计划里阶段 4 的出口条件是「差异清单为空」，被丢弃的记录也是差异。
+    丢弃（dropped）是迁移器主动筛出的脏数据（缺姓名 / 缺日期 / 人员匹配不上），
+    本应进清单靠签认关闭，不是「失败行」。原来用「源 - 成功」数，把丢弃也算成失败：
+    十几个未签认条目明明清空了，闸门 batch_rows 却还报 4 条（就是那 4 条被丢弃的花名册/值日）。
     """
     source = REPORT_IMPL.read_text(encoding="utf-8")
     # 定位 failedRows 的计算段
@@ -108,8 +108,21 @@ def test_failed_rows_counts_dropped_rows_via_the_row_identity() -> None:
     seg = source[start:end]
     assert "getSuccessCount()" in seg, "必须用成功条数参与计算"
     assert "getSourceCount()" in seg, "必须用源条数做被减数"
-    assert "source - success" in seg or "source-success" in seg, "失败行要按恒等式算"
+    assert "getDroppedCount()" in seg, "必须用丢弃条数扣掉规则丢弃"
+    assert "source - success - dropped" in seg, "失败行必须为「源 - 成功 - 丢弃」"
     assert "getFailedCount()" not in seg, "不能再靠 failedCount 数失败行（它可能恒为 0）"
+
+
+def test_batch_dropped_count_stores_rule_drop_not_failed_count() -> None:
+    """dropped_count 必须存「规则主动丢弃」数，不能存「没成功落库」总数。
+
+    ForayLegacyMigrator#recordBatch 原来把 stats.failedCount()（= 丢弃 + 异常）写进
+    dropped_count，报告层就分不清「丢弃」和「真失败」，闸门把丢弃当失败行拦截。
+    """
+    source = MIGRATOR.read_text(encoding="utf-8")
+    seg = source[source.index("setDroppedCount"): source.index("setDroppedCount") + 260]
+    assert "ctx.droppedCount()" in seg, "dropped_count 要存规则丢弃数"
+    assert "stats.failedCount()" not in seg, "不能把 failedCount（丢弃+异常）混进 dropped_count"
 
 
 def test_settled_is_computed_from_the_same_failed_rows() -> None:

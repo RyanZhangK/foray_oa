@@ -172,7 +172,10 @@ public class ForayLegacyMigrator {
         row.setTargetTable(table.getTargetTable());
         row.setSourceCount(stats.sourceCount());
         row.setSuccessCount(stats.successCount());
-        row.setDroppedCount(stats.failedCount());
+        // dropped_count 存「规则主动丢弃」数，不是 stats.failedCount()：
+        // failedCount 是「没成功落库」的总数（丢弃 + 异常），混在一起会让报告层
+        // 把本应靠签认关闭的丢弃也当成「失败行」，闸门 batch_rows 因此误报。
+        row.setDroppedCount(ctx.droppedCount());
         row.setInsertedCount(ctx.getInsertedCount());
         row.setUpdatedCount(ctx.getReusedCount());
         row.setIssueCount((int) issueService.countUnresolvedByTable(table.getLegacyTable()));
@@ -180,7 +183,7 @@ public class ForayLegacyMigrator {
         // 二次跑时 insertedCount 恒为 0，证明「没重复插入」全靠这一对数字
         row.setBeforeRows(stats.beforeRows());
         row.setAfterRows(stats.afterRows());
-        row.setStatus(stats.failedCount() == 0 ? 2 : 3);
+        row.setStatus(stats.failedCount() - ctx.droppedCount() == 0 ? 2 : 3);
         row.setDetail("迁移前 " + stats.beforeRows() + " 行，迁移后 " + stats.afterRows() + " 行");
         if (row.getStartedAt() == null) {
             row.setStartedAt(LocalDateTime.now());
