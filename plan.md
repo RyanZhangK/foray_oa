@@ -100,3 +100,35 @@ risk level:    L4（新建数据库结构与 API 契约）
 | 2026-12-02 | 独立复验：schedule 102 / attendance 76 / procurement 95 单测通过，foray-server 编译与 207M 打包成功 |
 | 2026-12-02 | 补齐交付缺口：schedule 菜单权限种子脚本；采购维护员 data_scope 由 1(全部) 收敛为 3(本部门)；新增 .gitignore |
 | 2026-12-02 | 提交 9cb5656；启动冒烟未通过：Redis NOAUTH（本机 Redis 密码未知），48080 为宿主既有 yudao 实例占用 |
+| 2026-12-02 | 部署到 RyanNAS（`ssh RyanZ@RyanNAS`）：备份旧工程到 `backup-20261202-102942/`，DROP 重建 `foray_oa`（48 基座表 + 6 张 bpm 表 + 14 张 foray 表），JRE21 容器启动成功 |
+| 2026-12-02 | 运行时排障 8 类缺陷（取号跳号、IdType.AUTO 缺失、precision 保留字、deletedAt 幽灵列、提醒唯一键冲突、周汇总分页 NPE、BPMN 候选策略、双重重映射），提交 3077b07 |
+| 2026-12-02 | 端到端验收：采购取号 0001→0004 连续；104 提交→部门负责人审批→通过写 3 / 驳回写 4 且原因回写；9 个端点 code=0；health=UP |
+
+## 部署说明（RyanNAS）
+
+编译在 NAS 上用 maven 容器完成（本机无 JDK17/Maven）：
+
+```bash
+rsync -az --delete --exclude target --exclude .git --exclude .dsh-tmp --exclude docs --exclude sql \
+  ./ RyanZ@RyanNAS:/tmp/foray-build/
+ssh RyanZ@RyanNAS 'docker run --rm -v /tmp/foray-build:/src -w /src \
+  -v /vol1/1000/foray-oa/.build-m2:/root/.m2 maven:3.9-eclipse-temurin-21 \
+  sh -c "mvn -B -o -DskipTests -Dmaven.repo.local=/root/.m2/repository package"'
+# 替换 jar 并重启（compose 服务名是 server，不是 foray-server）
+ssh RyanZ@RyanNAS 'cp /tmp/foray-build/foray-server/target/foray-server.jar \
+  /vol1/1000/foray-oa/app/foray-server-v2.jar && \
+  cd /vol1/1000/foray-oa/compose && \
+  docker compose --env-file ../env/foray.env up -d --force-recreate server'
+```
+
+关键点：
+
+- 外挂配置挂在容器 `/config`（`/app` 是只读的），启动参数带 `--spring.profiles.active=nas`
+  与 `--spring.config.additional-location=optional:file:/config/`。
+- `wx.mp` / `wx.miniapp` 必须给占位值，否则 wx-java 自动配置会抛 `appid不能设置为null` 阻断启动。
+- BPM 流程定义由 `ForayBpmnAutoDeployer` 启动时自动导入（`yudao.bpm.auto-deploy.enabled`），
+  新库无需手工在后台建模型。
+- 单租户部署必须先跑 `sql/mysql/foray_single_tenant_cleanup.sql`，
+  否则演示租户的重名 `test` 账号会让登录抛 `TooManyResultsException`。
+- 首次启动约 10 分钟（Flowable 建 40+ 张 ACT_* 表），之后约 40 秒。
+- 容器重建后容器内 `/tmp` 清空，验证脚本需要的 JSON 文件要重新 `docker cp`。
