@@ -87,17 +87,26 @@ public interface ProcurementApplicationService {
     // ========== BPM 回调 ==========
 
     /**
-     * 处理 BPM 流程状态变更（由 {@link cn.iocoder.yudao.module.foray.procurement.framework.bpm.core.ProcurementProcessStatusListener} 调用）
+     * 按 BPM 流程实例编号回写采购业务状态（由 {@link ProcurementProcessStatusListener} 调用）
+     *
+     * <p><b>入参 {@code businessStatus} 必须是采购业务状态</b>（见 {@link ProcurementBusinessStatusEnum}），
+     * 不是 BPM 流程实例状态。两者的枚举值在 2/3/4 上有重叠但语义不同：
+     * 曾经把业务状态 APPROVED(3) 当成 BPM 状态再映射一次，结果按
+     * {@code BpmProcessInstanceStatusEnum.REJECT(3)} 命中，审批通过被写成 REJECTED(4)。
+     * 唯一允许做 BPM 状态 → 业务状态映射的位置是
+     * {@link cn.iocoder.yudao.module.foray.procurement.service.application.ProcurementBpmGateway#mapStatus(Integer)}，
+     * 调用方映射好之后再进来。
      *
      * 幂等：同一事件重复投递、或实例号与库中不一致时，直接忽略并返回 false。
      *
      * @param processInstanceId 流程实例编号
-     * @param bpmStatus         BPM 流程实例状态，见 BpmProcessInstanceStatusEnum
+     * @param businessKey       业务编号（采购申请编号），用于二次核对归属
+     * @param businessStatus    目标采购业务状态，见 {@link ProcurementBusinessStatusEnum}
      * @param reason            审批意见
      * @return 是否真正更新了业务状态
      */
-    boolean updateApplicationStatusByProcessInstance(String processInstanceId, String businessKey, Integer bpmStatus,
-                                                     String reason);
+    boolean updateApplicationStatusByProcessInstance(String processInstanceId, String businessKey,
+                                                     Integer businessStatus, String reason);
 
     /**
      * 更新合计金额（明细变更后回写）

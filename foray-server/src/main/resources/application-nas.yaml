@@ -1,0 +1,81 @@
+# NAS 测试环境部署 profile（spring.profiles.active=nas）
+#
+# 与 local 的差异只有「连接目标」和「生产开关」，其余（数据源池、锁、监控端点）沿用 local 的取值，
+# 因此这里只覆盖必须不同的键，避免两份配置各自漂移。
+#
+# 所有值都从环境变量读，默认值为容器编排里的服务名；容器外直跑时会退化为 127.0.0.1。
+# 部署根目录的 env/foray.env 负责提供口令，compose 负责把变量注入容器。
+
+--- #################### 数据库相关配置 ####################
+
+spring:
+  datasource:
+    dynamic:
+      datasource:
+        master:
+          name: ${FORAY_DB_NAME:foray_oa}
+          url: jdbc:mysql://${FORAY_DB_HOST:mysql}:${FORAY_DB_PORT:3306}/${FORAY_DB_NAME:foray_oa}?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true
+          username: ${FORAY_DB_USERNAME:foray}
+          password: ${FORAY_DB_PASSWORD:}
+
+  # Redis：容器内服务名 redis，密码由 compose 注入（redisson 会读取 spring.data.redis.password）
+  data:
+    redis:
+      host: ${FORAY_REDIS_HOST:redis}
+      port: ${FORAY_REDIS_PORT:6379}
+      database: ${FORAY_REDIS_DATABASE:0}
+      password: ${FORAY_REDIS_PASSWORD:}
+
+--- #################### 日志 ####################
+
+logging:
+  file:
+    name: /logs/${spring.application.name}.log # compose 把部署根目录的 logs/ 挂到容器 /logs
+  level:
+    # 生产环境不打印 Mapper 的 debug 日志：量太大，且会把 SQL 参数（含手机号等）写进日志文件
+    cn.iocoder.yudao.module.system.dal.mysql: info
+    cn.iocoder.yudao.module.infra.dal.mysql: info
+    cn.iocoder.yudao.module.bpm.dal.mysql: info
+    cn.iocoder.yudao.module.foray.schedule.dal.mysql: info
+    cn.iocoder.yudao.module.foray.attendance.dal.mysql: info
+    cn.iocoder.yudao.module.foray.procurement.dal.mysql: info
+
+--- #################### 芋道相关配置 ####################
+
+yudao:
+  captcha:
+    enable: false # 局域网内部系统，暂不启用验证码；对外开放时改回 true
+  security:
+    mock-enable: ${FORAY_SECURITY_MOCK_ENABLE:false} # 测试环境默认关闭 mock 登录，避免任意伪造身份
+  access-log:
+    enable: false
+  demo: false
+  tenant:
+    enable: false # Foray 为单组织，tenant_id 固定 1
+
+--- #################### 定时任务 ####################
+
+xxl:
+  job:
+    enabled: ${FORAY_XXL_JOB_ENABLED:false} # 测试环境默认不起调度中心；提醒 Job 由其触发
+--- #################### 微信开放平台（基座 starter 的硬性依赖） ####################
+
+# wx-java-mp / wx-java-miniapp 的 autoconfiguration 是 @Configuration，不是 @ConditionalOnProperty，
+# 只要这两个 starter 在 classpath 上，就会无条件实例化 WxMpService / WxMaService；
+# 缺 app-id 时直接抛 "appid不能设置为null"，整个 Spring 容器起不来。
+# 本工程的三个自建域都不使用微信，这里填的是占位值，只为让容器能启动；
+# 真要接微信登录时，改成真实公众号/小程序的 app-id 与 secret，并把 state 存到 Redis。
+wx:
+  mp:
+    app-id: foray-placeholder-mp
+    secret: foray-placeholder-mp-secret
+    config-storage:
+      type: RedisTemplate # 自动从 Spring 取 RedisTemplate，避免 AccessToken 在多节点间不一致
+      key-prefix: wx
+      http-client-type: HttpComponents
+  miniapp:
+    appid: foray-placeholder-ma
+    secret: foray-placeholder-ma-secret
+    config-storage:
+      type: RedisTemplate
+      key-prefix: wa

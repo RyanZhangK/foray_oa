@@ -3,9 +3,19 @@
   采购申请审批流程（Foray）
   - 流程定义 Key：foray_procurement（必须与 ProcurementProcessConstants.PROCESS_KEY 完全一致）
   - 发起人：采购申请人（DRAFT → SUBMITTED 时调用 BpmProcessInstanceApi#createProcessInstance）
-  - 审批人：申请人所属部门的负责人；部门没有负责人时，BPM 候选人策略 START_USER_DEPT_LEADER_MULTI(38)
-    会自动向上找上级部门负责人，仍找不到则走流程的「审批人为空」策略（见 bpm 配置），不会静默通过。
-  - candidateParam=1 表示「一级部门负责人」，与 yudao BPM 的候选人参数约定一致。
+  - 审批人：申请人所属部门的负责人。
+
+  关于候选人策略（务必读完再改）：
+  yudao 的 BpmUserTaskActivityBehavior#handleAssignments 会**忽略** XML 里的 flowable:assignee，
+  只按 <flowable:candidateStrategy> 算出候选用户后随机指派一人。所以审批人由策略决定，不靠 assignee。
+
+  策略 37 = START_USER_DEPT_LEADER「发起人部门负责人」，candidateParam 是**部门层级**（正整数）。
+  candidateParam=1 表示取发起人所在部门本身的负责人，这正是「组长审批」的语义。
+  （策略 38 START_USER_DEPT_LEADER_MULTI 要求 candidateParam 形如 "部门ID|层级"，只写 1 会在部署时
+   抛「参数格式不匹配」，不要误用。）
+
+  审批人为空时：BpmProcessInstanceServiceImpl 在发起前已用 ProcurementBpmGateway#resolveDeptLeader
+  兜底校验过部门负责人存在，为空会直接报 APPLICATION_NO_DEPT_LEADER，不会建出无人可审的流程。
 -->
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
              xmlns:flowable="http://flowable.org/bpmn"
@@ -21,10 +31,10 @@
         </startEvent>
         <sequenceFlow id="flow-start-to-approve" sourceRef="start" targetRef="deptLeaderApprove"/>
 
-        <!-- 组长（部门负责人）审批 -->
-        <userTask id="deptLeaderApprove" name="部门负责人审批" flowable:assignee="${deptLeaderUserId}">
+        <!-- 组长（发起人部门负责人）审批 -->
+        <userTask id="deptLeaderApprove" name="部门负责人审批">
             <extensionElements>
-                <flowable:candidateStrategy>38</flowable:candidateStrategy>
+                <flowable:candidateStrategy>37</flowable:candidateStrategy>
                 <flowable:candidateParam>1</flowable:candidateParam>
             </extensionElements>
         </userTask>

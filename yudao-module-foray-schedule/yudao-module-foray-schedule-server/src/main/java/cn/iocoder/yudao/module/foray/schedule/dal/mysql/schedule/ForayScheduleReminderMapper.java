@@ -109,9 +109,21 @@ public interface ForayScheduleReminderMapper extends BaseMapperX<ForayScheduleRe
      *
      * <p>不碰「发送中」：那一刻可能已经被别的线程领走并在发，强行改状态会让审计失真；
      * 发送成功时还会再校验一次日程有效性。
+     *
+     * <p><b>必须同时改写 {@code sequence_key}</b>：唯一键是 {@code uk_schedule_advance
+     * (sequence_key, deleted)}，而逻辑删除走的是 {@code deleted} 列——本方法只把 {@code status}
+     * 置成「已取消」，{@code deleted} 仍是 0。若不改写 sequence_key，被作废的行会继续占着
+     * {@code scheduleId_advanceMinutes} 这个键，{@code rebuildReminder} 紧接着插入同键新行时
+     * 就撞唯一键（{@code Duplicate entry '3_0-0'}），表现为「改一次日程时间就 500」。
+     * 拼接作废时间让键唯一，同时保留原值可读，审计上仍能看出它原本属于哪个提前量。
+     *
+     * <p>拼出来的键长度约 42（原键 ≤ 20 + '#' + 20 位时间戳 + '#' + id），列宽 64 足够，
+     * 且实例默认开着 {@code STRICT_TRANS_TABLES}，超长会直接报错而不是静默截断。
      */
-    @Update("UPDATE foray_schedule_reminder SET status = 4, update_time = #{now} " +
-            "WHERE schedule_id = #{scheduleId} AND deleted = 0 AND status IN (0, 3)")
+    @Update("UPDATE foray_schedule_reminder "
+            + "SET status = 4, update_time = #{now}, "
+            + "    sequence_key = CONCAT(sequence_key, '#', DATE_FORMAT(#{now}, '%Y%m%d%H%i%s%f'), '#', id) "
+            + "WHERE schedule_id = #{scheduleId} AND deleted = 0 AND status IN (0, 3)")
     int cancelByScheduleId(@Param("scheduleId") Long scheduleId, @Param("now") LocalDateTime now);
 
     /**

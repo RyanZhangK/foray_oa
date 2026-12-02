@@ -361,7 +361,6 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
 
     private void insertParticipants(Long scheduleId, Long ownerUserId,
                                     List<ForayScheduleCreateReqVO.Participant> participants) {
-        LocalDateTime now = LocalDateTime.now();
         for (ForayScheduleCreateReqVO.Participant item : participants) {
             ForayScheduleParticipantDO participant = new ForayScheduleParticipantDO();
             participant.setScheduleId(scheduleId);
@@ -371,7 +370,6 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
             participant.setPrimaryOwner(ForayParticipantRoleEnum.OWNER.getRole().equals(item.getRole())
                     ? scheduleId : 0L);
             participant.setUserKey(scheduleId + "_" + item.getUserId());
-            participant.setDeletedAt(now);
             participantMapper.insert(participant);
         }
     }

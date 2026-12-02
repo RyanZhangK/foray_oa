@@ -104,11 +104,4 @@ public interface ForayScheduleParticipantMapper extends BaseMapperX<ForaySchedul
                                               @Param("userId") Long userId,
                                               @Param("role") Integer role);
 
-    default int updateDeletedAt(Long id, LocalDateTime deletedAt) {
-        ForayScheduleParticipantDO update = new ForayScheduleParticipantDO();
-        update.setId(id);
-        update.setDeletedAt(deletedAt);
-        return updateById(update);
-    }
-
 }

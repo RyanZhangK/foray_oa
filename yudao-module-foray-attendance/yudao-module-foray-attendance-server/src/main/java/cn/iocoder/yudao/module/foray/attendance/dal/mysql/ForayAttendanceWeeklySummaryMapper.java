@@ -3,8 +3,10 @@ package cn.iocoder.yudao.module.foray.attendance.dal.mysql;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.mybatis.core.util.MyBatisUtils;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekPageReqVO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceWeeklySummaryDO;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -92,6 +94,12 @@ public interface ForayAttendanceWeeklySummaryMapper extends BaseMapperX<ForayAtt
     /**
      * 本查询覆盖上面 default {@code selectPage(reqVO)} 的同名绑定（MyBatis 优先用注解 SQL）。
      *
+     * <p><b>第一个参数必须是 IPage</b>：MyBatis-Plus 的 {@code PaginationInnerInterceptor}
+     * 只拦截首个参数为 {@code IPage} 的方法。少了它，注解 SQL 会照常执行但<b>不做分页</b>，
+     * 且 MyBatis 不会把结果映射回返回类型（{@code PageResult} 不是 MyBatis 认识的结果容器），
+     * 于是方法返回 {@code null}，调用方在 {@code page.getList()} 处抛 NPE。
+     *
+     * @param page  由 {@link MyBatisUtils#buildPage} 构造的分页对象
      * @param reqVO 分页条件
      * @return 仅最新版本的分页结果
      */
@@ -107,7 +115,8 @@ public interface ForayAttendanceWeeklySummaryMapper extends BaseMapperX<ForayAtt
             + "<if test='reqVO.metRequired != null'>AND s.met_required = #{reqVO.metRequired} </if>"
             + "ORDER BY s.week_start_date DESC, s.user_id ASC, s.calculation_version DESC"
             + "</script>")
-    PageResult<ForayAttendanceWeeklySummaryDO> selectLatestVersionPage(@Param("reqVO") ForayAttendanceWeekPageReqVO reqVO);
+    IPage<ForayAttendanceWeeklySummaryDO> selectLatestVersionPage(IPage<ForayAttendanceWeeklySummaryDO> page,
+                                                                 @Param("reqVO") ForayAttendanceWeekPageReqVO reqVO);
 
     /**
      * 统计某周已结算的人数（Job 运行摘要用）。

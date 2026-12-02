@@ -339,7 +339,7 @@ class ProcurementApplicationServiceImplTest {
         when(applicationDbAccess.markApproving(APPLICATION_ID, PROCESS_INSTANCE_ID)).thenReturn(true);
 
         boolean updated = applicationService.updateApplicationStatusByProcessInstance(PROCESS_INSTANCE_ID,
-                APPLICATION_NO, BpmProcessInstanceStatusEnum.RUNNING.getStatus(), null);
+                APPLICATION_NO, ProcurementBusinessStatusEnum.APPROVING.getStatus(), null);
 
         assertTrue(updated);
         verify(applicationDbAccess).markApproving(APPLICATION_ID, PROCESS_INSTANCE_ID);
@@ -353,7 +353,7 @@ class ProcurementApplicationServiceImplTest {
                 ProcurementBusinessStatusEnum.APPROVED.getStatus(), "同意")).thenReturn(true);
 
         boolean updated = applicationService.updateApplicationStatusByProcessInstance(PROCESS_INSTANCE_ID,
-                APPLICATION_NO, BpmProcessInstanceStatusEnum.APPROVE.getStatus(), "同意");
+                APPLICATION_NO, ProcurementBusinessStatusEnum.APPROVED.getStatus(), "同意");
 
         assertTrue(updated);
         verify(applicationDbAccess).updateStatusByProcessInstance(APPLICATION_ID, PROCESS_INSTANCE_ID,
@@ -369,7 +369,7 @@ class ProcurementApplicationServiceImplTest {
                 .thenReturn(false);
 
         boolean updated = applicationService.updateApplicationStatusByProcessInstance(PROCESS_INSTANCE_ID,
-                APPLICATION_NO, BpmProcessInstanceStatusEnum.APPROVE.getStatus(), "同意");
+                APPLICATION_NO, ProcurementBusinessStatusEnum.APPROVED.getStatus(), "同意");
 
         assertFalse(updated);
         // 不会绕过 DbAccess 直接 updateById 改状态
@@ -381,7 +381,7 @@ class ProcurementApplicationServiceImplTest {
         when(applicationMapper.selectByProcessInstanceId("404")).thenReturn(null);
 
         assertFalse(applicationService.updateApplicationStatusByProcessInstance("404", APPLICATION_NO,
-                BpmProcessInstanceStatusEnum.APPROVE.getStatus(), null));
+                ProcurementBusinessStatusEnum.APPROVED.getStatus(), null));
         verify(applicationDbAccess, never()).updateStatusByProcessInstance(anyLong(), anyString(), anyInt(), any());
     }
 
@@ -391,17 +391,44 @@ class ProcurementApplicationServiceImplTest {
                 application(LOGIN_USER_ID, ProcurementBusinessStatusEnum.APPROVING.getStatus(), PROCESS_INSTANCE_ID, 2));
 
         assertFalse(applicationService.updateApplicationStatusByProcessInstance(PROCESS_INSTANCE_ID,
-                "2027-DJ-9999", BpmProcessInstanceStatusEnum.APPROVE.getStatus(), null));
+                "2027-DJ-9999", ProcurementBusinessStatusEnum.APPROVED.getStatus(), null));
         verify(applicationDbAccess, never()).updateStatusByProcessInstance(anyLong(), anyString(), anyInt(), any());
     }
 
     @Test
-    void callback_ignores_unmapped_bpm_status() {
+    void callback_ignores_unmapped_business_status() {
         when(applicationMapper.selectByProcessInstanceId(PROCESS_INSTANCE_ID)).thenReturn(
                 application(LOGIN_USER_ID, ProcurementBusinessStatusEnum.APPROVING.getStatus(), PROCESS_INSTANCE_ID, 2));
 
         assertFalse(applicationService.updateApplicationStatusByProcessInstance(PROCESS_INSTANCE_ID,
-                APPLICATION_NO, BpmProcessInstanceStatusEnum.NOT_START.getStatus(), null));
+                APPLICATION_NO, 999, null));
+        verify(applicationDbAccess, never()).updateStatusByProcessInstance(anyLong(), anyString(), anyInt(), any());
+    }
+
+    /**
+     * 回归：审批通过必须写成 APPROVED(3)，不能因为二次枚举映射撞上
+     * BpmProcessInstanceStatusEnum.REJECT(3) 而被写成 REJECTED(4)。
+     *
+     * <p>历史缺陷：监听器已把 BPM 状态 APPROVE(2) 映射成业务状态 APPROVED(3)，
+     * Service 内部又调了一次 ProcurementBpmGateway.mapStatus(3)，
+     * 于是 3 被当成 REJECT → 写库 REJECTED(4)，审批通过的单据显示「已驳回」。
+     */
+    @Test
+    void callback_approved_status_is_not_double_mapped() {
+        when(applicationMapper.selectByProcessInstanceId(PROCESS_INSTANCE_ID)).thenReturn(
+                application(LOGIN_USER_ID, ProcurementBusinessStatusEnum.APPROVING.getStatus(), PROCESS_INSTANCE_ID, 2));
+        when(applicationDbAccess.updateStatusByProcessInstance(anyLong(), anyString(), anyInt(), any()))
+                .thenReturn(true);
+
+        boolean updated = applicationService.updateApplicationStatusByProcessInstance(PROCESS_INSTANCE_ID,
+                APPLICATION_NO, ProcurementBusinessStatusEnum.APPROVED.getStatus(), "同意");
+
+        assertTrue(updated);
+        // 必须是 APPROVED(3)，绝不能是 REJECTED(4)
+        verify(applicationDbAccess).updateStatusByProcessInstance(APPLICATION_ID, PROCESS_INSTANCE_ID,
+                ProcurementBusinessStatusEnum.APPROVED.getStatus(), "同意");
+        verify(applicationDbAccess, never()).updateStatusByProcessInstance(anyLong(), anyString(),
+                eq(ProcurementBusinessStatusEnum.REJECTED.getStatus()), any());
     }
 
     // ========== 后置状态 ==========

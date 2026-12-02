@@ -1,3 +1,8 @@
+-- 字符集：必须显式 SET NAMES utf8mb4。
+-- 少了这一行，`mysql < 本文件` 会按服务器/客户端默认字符集解读 UTF-8 字节，
+-- 中文会被二次编码成「æ—¥ç¨‹」这类乱码写进库，且事后无论怎么读都是坏的。
+SET NAMES utf8mb4;
+
 -- ============================================================================
 -- foray_oa 采购模块（Procurement）
 -- 需求：docs/dev/demand/backend.md —— 采购申请发起 / 审批（接 BPM 组长批复）+ 发票上传管理
@@ -38,7 +43,7 @@ CREATE TABLE IF NOT EXISTS `foray_procurement_application`
     `create_time`         datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`             varchar(64)             DEFAULT '' COMMENT '更新者',
     `update_time`         datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`             bit(1)         NOT NULL DEFAULT b'0' COMMENT '是否删除（逻辑删除）',
+    `deleted`             tinyint        NOT NULL DEFAULT 0    COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`           bigint         NOT NULL DEFAULT 1 COMMENT '租户编号（单组织固定 1）',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_application_no` (`application_no`, `deleted`),
@@ -68,7 +73,7 @@ CREATE TABLE IF NOT EXISTS `foray_procurement_item`
     `create_time`    datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`        varchar(64)             DEFAULT '' COMMENT '更新者',
     `update_time`    datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`        bit(1)         NOT NULL DEFAULT b'0' COMMENT '是否删除（逻辑删除）',
+    `deleted`             tinyint        NOT NULL DEFAULT 0    COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`      bigint         NOT NULL DEFAULT 1 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     KEY `idx_item_application` (`application_id`, `deleted`)
@@ -95,7 +100,7 @@ CREATE TABLE IF NOT EXISTS `foray_procurement_invoice`
     `create_time`    datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`        varchar(64)             DEFAULT '' COMMENT '更新者',
     `update_time`    datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`        bit(1)         NOT NULL DEFAULT b'0' COMMENT '是否删除（逻辑删除）',
+    `deleted`             tinyint        NOT NULL DEFAULT 0    COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`      bigint         NOT NULL DEFAULT 1 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     KEY `idx_invoice_application` (`application_id`, `deleted`),
@@ -116,7 +121,7 @@ CREATE TABLE IF NOT EXISTS `foray_procurement_code_seq`
     `create_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`     varchar(64)          DEFAULT '' COMMENT '更新者',
     `update_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`     bit(1)      NOT NULL DEFAULT b'0' COMMENT '是否删除（逻辑删除）',
+    `deleted`             tinyint        NOT NULL DEFAULT 0    COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`   bigint      NOT NULL DEFAULT 1 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_code_seq_season_abbr` (`season`, `cat_abbr`, `tenant_id`)

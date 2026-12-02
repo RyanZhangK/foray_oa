@@ -82,7 +82,4 @@ public class ForayScheduleReminderDO extends BaseDO {
      * 逻辑删除感知的唯一键辅助列：{@code scheduleId_advanceMinutes}
      */
     private String sequenceKey;
-
-    private LocalDateTime deletedAt;
-
 }

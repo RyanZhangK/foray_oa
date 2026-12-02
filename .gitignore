@@ -21,6 +21,7 @@ logs/
 
 # 本地工具链、离线 Maven 仓库、agent 临时产物（不入版本库）
 .dsh-tmp/
+.dsh-tmp-*/
 
 # Agent Teams 运行时状态
 .agent-teams/

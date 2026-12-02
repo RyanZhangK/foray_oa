@@ -54,7 +54,4 @@ public class ForayScheduleParticipantDO extends BaseDO {
      * 逻辑删除感知的唯一键辅助列：{@code scheduleId_deletedAtMillis}，删除时改写
      */
     private String userKey;
-
-    private LocalDateTime deletedAt;
-
 }

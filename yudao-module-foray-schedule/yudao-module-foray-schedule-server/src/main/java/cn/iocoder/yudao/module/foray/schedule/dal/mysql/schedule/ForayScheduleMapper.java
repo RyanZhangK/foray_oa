@@ -42,7 +42,7 @@ public interface ForayScheduleMapper extends BaseMapperX<ForayScheduleDO> {
             "<if test='req.status != null'> AND s.status = #{req.status} </if>" +
             "<if test='req.projectId != null'> AND s.project_id = #{req.projectId} </if>" +
             "<if test='req.ownerUserId != null'> AND s.owner_user_id = #{req.ownerUserId} </if>" +
-            "<if test='req.precision != null'> AND s.precision = #{req.precision} </if>" +
+            "<if test='req.precision != null'> AND s.`precision` = #{req.precision} </if>" +
             "<if test='req.rangeStart != null'> AND s.end_time &gt;= #{req.rangeStart} </if>" +
             "<if test='req.rangeEnd != null'> AND s.start_time &lt;= #{req.rangeEnd} </if>" +
             "<if test='visibleUserId != null'> AND (s.owner_user_id = #{visibleUserId} " +
@@ -67,7 +67,7 @@ public interface ForayScheduleMapper extends BaseMapperX<ForayScheduleDO> {
             "<if test='req.status != null'> AND s.status = #{req.status} </if>" +
             "<if test='req.projectId != null'> AND s.project_id = #{req.projectId} </if>" +
             "<if test='req.ownerUserId != null'> AND s.owner_user_id = #{req.ownerUserId} </if>" +
-            "<if test='req.precision != null'> AND s.precision = #{req.precision} </if>" +
+            "<if test='req.precision != null'> AND s.`precision` = #{req.precision} </if>" +
             "<if test='req.rangeStart != null'> AND s.end_time &gt;= #{req.rangeStart} </if>" +
             "<if test='req.rangeEnd != null'> AND s.start_time &lt;= #{req.rangeEnd} </if>" +
             "<if test='visibleUserId != null'> AND (s.owner_user_id = #{visibleUserId} " +

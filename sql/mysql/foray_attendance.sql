@@ -1,3 +1,8 @@
+-- 字符集：必须显式 SET NAMES utf8mb4。
+-- 少了这一行，`mysql < 本文件` 会按服务器/客户端默认字符集解读 UTF-8 字节，
+-- 中文会被二次编码成「æ—¥ç¨‹」这类乱码写进库，且事后无论怎么读都是坏的。
+SET NAMES utf8mb4;
+
 -- =====================================================================================
 -- Foray OA · attendance 模块（打卡 → 工时核算 → 出勤要求）
 --
@@ -33,7 +38,7 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_punch`
     `create_time`       datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`           varchar(64)           DEFAULT '' COMMENT '更新者',
     `update_time`       datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`           bit(1)       NOT NULL DEFAULT b'0' COMMENT '是否删除',
+    `deleted`           tinyint       NOT NULL DEFAULT 0  COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`         bigint       NOT NULL DEFAULT 0 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_punch_tenant_user_request` (`tenant_id`, `user_id`, `client_request_id`),
@@ -58,7 +63,7 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_rule`
     `create_time`                datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`                    varchar(64)          DEFAULT '' COMMENT '更新者',
     `update_time`                datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`                    bit(1)      NOT NULL DEFAULT b'0' COMMENT '是否删除',
+    `deleted`                    tinyint      NOT NULL DEFAULT 0  COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`                  bigint      NOT NULL DEFAULT 0 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     KEY `idx_rule_tenant` (`tenant_id`, `status`)
@@ -90,7 +95,7 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_weekly_summary`
     `create_time`                datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`                    varchar(64)            DEFAULT '' COMMENT '更新者',
     `update_time`                datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`                    bit(1)        NOT NULL DEFAULT b'0' COMMENT '是否删除',
+    `deleted`                    tinyint        NOT NULL DEFAULT 0  COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`                  bigint        NOT NULL DEFAULT 0 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_summary_tenant_user_week_version` (`tenant_id`, `user_id`, `week_start_date`, `calculation_version`),
@@ -117,7 +122,7 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_day_row`
     `create_time`      datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`          varchar(64)             DEFAULT '' COMMENT '更新者',
     `update_time`      datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`          bit(1)         NOT NULL DEFAULT b'0' COMMENT '是否删除',
+    `deleted`          tinyint         NOT NULL DEFAULT 0  COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`        bigint         NOT NULL DEFAULT 0 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_day_row_tenant_summary_date` (`tenant_id`, `summary_id`, `work_date`),
@@ -139,7 +144,7 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_leave`
     `create_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`    varchar(64)           DEFAULT '' COMMENT '更新者',
     `update_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`    bit(1)       NOT NULL DEFAULT b'0' COMMENT '是否删除',
+    `deleted`    tinyint       NOT NULL DEFAULT 0  COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`  bigint       NOT NULL DEFAULT 0 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_leave_tenant_user_date` (`tenant_id`, `user_id`, `leave_date`),
@@ -166,7 +171,7 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_duty`
     `create_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`    varchar(64)           DEFAULT '' COMMENT '更新者',
     `update_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`    bit(1)       NOT NULL DEFAULT b'0' COMMENT '是否删除',
+    `deleted`    tinyint       NOT NULL DEFAULT 0  COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`  bigint       NOT NULL DEFAULT 0 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_duty_tenant_key_user` (`tenant_id`, `duty_key`, `user_id`, `deleted`),
@@ -194,7 +199,7 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_settlement_log`
     `create_time`      datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updater`          varchar(64)       DEFAULT '' COMMENT '更新者',
     `update_time`      datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    `deleted`          bit(1)   NOT NULL DEFAULT b'0' COMMENT '是否删除',
+    `deleted`          tinyint   NOT NULL DEFAULT 0  COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`        bigint   NOT NULL DEFAULT 0 COMMENT '租户编号',
     PRIMARY KEY (`id`),
     KEY `idx_settlement_log_tenant_week` (`tenant_id`, `week_start_date`)

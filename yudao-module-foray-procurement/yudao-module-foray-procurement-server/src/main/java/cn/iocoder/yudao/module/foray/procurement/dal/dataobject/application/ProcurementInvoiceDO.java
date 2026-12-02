@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.foray.procurement.dal.dataobject.application;
 
 import cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO;
 import com.baomidou.mybatisplus.annotation.KeySequence;
+import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.AllArgsConstructor;
@@ -35,7 +36,7 @@ public class ProcurementInvoiceDO extends BaseDO {
     /**
      * 编号
      */
-    @TableId
+    @TableId(type = IdType.AUTO)
     private Long id;
 
     /**

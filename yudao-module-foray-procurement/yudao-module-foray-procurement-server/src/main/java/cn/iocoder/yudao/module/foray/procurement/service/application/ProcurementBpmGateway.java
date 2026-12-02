@@ -13,13 +13,13 @@ import cn.iocoder.yudao.module.foray.procurement.enums.ProcurementBusinessStatus
 import cn.iocoder.yudao.module.foray.procurement.enums.ProcurementProcessConstants;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
-import com.google.common.collect.ImmutableMap;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.HashMap;
 import java.util.Map;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
@@ -97,12 +97,14 @@ public class ProcurementBpmGateway {
             log.error("[startProcess][申请({}) 找不到部门负责人，拒绝发起]", application.getApplicationNo());
             throw exception(APPLICATION_NO_DEPT_LEADER);
         }
-        Map<String, Object> variables = ImmutableMap.<String, Object>builder()
-                .put(ProcurementProcessConstants.VARIABLE_APPLICATION_NO, application.getApplicationNo())
-                .put(ProcurementProcessConstants.VARIABLE_START_USER_ID, application.getStartUserId())
-                .put(ProcurementProcessConstants.VARIABLE_TOTAL_AMOUNT, formatAmount(application.getTotalAmount()))
-                .put(ProcurementProcessConstants.VARIABLE_DEPT_LEADER_USER_ID, effectiveLeader)
-                .build();
+        // 必须是可变 Map：BpmProcessInstanceServiceImpl#createProcessInstance0 会往里
+        // put START_USER_ID / 流程实例状态等系统变量，并调用 filterProcessInstanceFormVariable 做 remove；
+        // 曾经用 ImmutableMap，导致发起审批时抛 UnsupportedOperationException（表现为「提交审批 500」）。
+        Map<String, Object> variables = new HashMap<>(8);
+        variables.put(ProcurementProcessConstants.VARIABLE_APPLICATION_NO, application.getApplicationNo());
+        variables.put(ProcurementProcessConstants.VARIABLE_START_USER_ID, application.getStartUserId());
+        variables.put(ProcurementProcessConstants.VARIABLE_TOTAL_AMOUNT, formatAmount(application.getTotalAmount()));
+        variables.put(ProcurementProcessConstants.VARIABLE_DEPT_LEADER_USER_ID, effectiveLeader);
         BpmProcessInstanceCreateReqDTO reqDTO = new BpmProcessInstanceCreateReqDTO()
                 .setProcessDefinitionKey(ProcurementProcessConstants.PROCESS_KEY)
                 .setBusinessKey(application.getApplicationNo())

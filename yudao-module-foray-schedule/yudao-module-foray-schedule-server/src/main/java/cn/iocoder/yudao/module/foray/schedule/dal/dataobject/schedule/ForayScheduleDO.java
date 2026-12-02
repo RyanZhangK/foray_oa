@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.foray.schedule.dal.dataobject.schedule;
 
 import cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -75,7 +76,12 @@ public class ForayScheduleDO extends BaseDO {
     /**
      * 时间精度：1 纯日期 / 2 精确时刻，见
      * {@link cn.iocoder.yudao.module.foray.schedule.service.time.ForayTimePrecisionEnum}
+     *
+     * <p>列名必须带反引号：{@code PRECISION} 是 MySQL 8.0 的保留字，裸写会让 MyBatis-Plus 生成的
+     * INSERT/UPDATE/条件片段直接报 {@code 1064 syntax error}。H2 不把 precision 当保留字，
+     * 所以单测全绿也发现不了——这里显式转义，避免依赖具体数据库实现。
      */
+    @TableField("`precision`")
     private Integer precision;
 
     /**

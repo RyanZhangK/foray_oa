@@ -277,7 +277,7 @@ public class ProcurementApplicationServiceImpl implements ProcurementApplication
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean updateApplicationStatusByProcessInstance(String processInstanceId, String businessKey,
-                                                             Integer bpmStatus, String reason) {
+                                                             Integer businessStatus, String reason) {
         if (processInstanceId == null || processInstanceId.isEmpty()) {
             log.warn("[updateApplicationStatusByProcessInstance][流程实例编号为空，忽略]");
             return false;
@@ -294,7 +294,13 @@ public class ProcurementApplicationServiceImpl implements ProcurementApplication
                     processInstanceId, businessKey, application.getApplicationNo());
             return false;
         }
-        ProcurementBusinessStatusEnum target = ProcurementBpmGateway.mapStatus(bpmStatus);
+        // target 已经是采购业务状态（listener 已用 BpmProcessInstanceStatusEnum → ProcurementBusinessStatusEnum 映射过一次），
+        // 这里**绝不能**再走 ProcurementBpmGateway.mapStatus，它按 BPM 状态取值映射：
+        // 业务状态 APPROVED(3) 会被误判为 BpmProcessInstanceStatusEnum.REJECT(3)，从而写成 REJECTED(4)。
+        if (businessStatus == null) {
+            return false;
+        }
+        ProcurementBusinessStatusEnum target = ProcurementBusinessStatusEnum.valueOf(businessStatus);
         if (target == null) {
             return false;
         }

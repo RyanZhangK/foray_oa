@@ -4,6 +4,7 @@ import cn.hutool.core.collection.CollUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
+import cn.iocoder.yudao.framework.mybatis.core.util.MyBatisUtils;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceDayRow;
@@ -28,6 +29,7 @@ import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceWeeklyS
 import cn.iocoder.yudao.module.foray.attendance.service.duty.ForayAttendanceDutyService;
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleService;
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleServiceImpl;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -340,7 +342,12 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
     public PageResult<ForayAttendanceWeeklySummaryDO> getWeekPage(ForayAttendanceWeekPageReqVO reqVO) {
         // 只返回每人每周的最新版本：条件已经下推成 SQL 子查询（见 Mapper.selectLatestVersionPage），
         // 因此 total 与实际返回的 list 语义一致，也不会每行再查一次（原实现是 N+1 且会出空页）
-        return summaryMapper.selectLatestVersionPage(reqVO);
+        //
+        // 必须显式把 IPage 作为第一个参数传进去：MyBatis-Plus 的分页插件只认这个方法签名，
+        // 少了它查询照跑但不分页、也不映射结果（返回 null），管理端页面会直接抛 NPE。
+        IPage<ForayAttendanceWeeklySummaryDO> page = MyBatisUtils.buildPage(reqVO);
+        summaryMapper.selectLatestVersionPage(page, reqVO);
+        return new PageResult<>(page.getRecords(), page.getTotal());
     }
 
     @Override
