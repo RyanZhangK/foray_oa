@@ -26,8 +26,16 @@
 
 ## 4. 鉴权（复用 system，零新模块）
 
-- **进**：飞书登录，走 OAuth2 授权码模式（方案 A，零改核心）。
-- **出**：周边应用（NAS / 文档 / MCP）经 `system_oauth2_client` 注册 client，走 `/oauth2/check-token` 验票。
+> **2026-12-02 需求变更**：不使用飞书。账号管理完全在 OA 内部完成。
+> 原「飞书登录 / 通讯录同步 / 离职事件联动」全部移出范围，相关设计文档见
+> `docs/archive/feishu-deprecated/`。
+
+- **进**：OA 自持账号体系。管理员建号（手工或 Excel 导入）→ 账号密码登录，
+  复用 system 模块的 `/system/auth/login`。
+- **账号状态**：除 yudao 自带的「正常 / 禁用」外，需增加「退休」态——
+  退休账号仍可登录、仅可读取与本人相关的数据，且可恢复。
+- **出**：周边应用（NAS / 文档 / MCP）经 `system_oauth2_client` 注册 client，
+  走 `/admin-api/system/oauth2/check-token` 验票。
 
 ## 5. 共性约定
 

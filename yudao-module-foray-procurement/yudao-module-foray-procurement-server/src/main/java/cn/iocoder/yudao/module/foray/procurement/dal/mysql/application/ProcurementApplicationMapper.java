@@ -102,12 +102,24 @@ public interface ProcurementApplicationMapper extends BaseMapperX<ProcurementApp
     }
 
     /**
-     * 审批中 → 审批中（收到 RUNNING 事件时，把 SUBMITTED 推进为 APPROVING）
+     * SUBMITTED → APPROVING（收到 RUNNING 事件时把申请推进为审批中）
+     *
+     * <p><b>必须同时匹配流程实例号</b>：撤销后重新提交会换一个新的实例号，
+     * 若只按 {@code id + business_status} 更新，旧实例迟到的 RUNNING 事件会把新单据推成 APPROVING。
+     * 与 {@link #updateBusinessStatusByProcessInstance} 的条件保持同一口径。
+     *
+     * @param id                申请编号
+     * @param processInstanceId BPM 事件里的流程实例编号
+     * @param expectedStatus    期望的当前状态
+     * @param businessStatus    目标状态
+     * @return 影响行数，0 表示状态不符或实例号不匹配
      */
-    default int updateBusinessStatusIfCurrent(Long id, Integer expectedStatus, Integer businessStatus) {
+    default int updateBusinessStatusIfCurrent(Long id, String processInstanceId,
+                                              Integer expectedStatus, Integer businessStatus) {
         return update(null, new LambdaUpdateWrapper<ProcurementApplicationDO>()
                 .set(ProcurementApplicationDO::getBusinessStatus, businessStatus)
                 .eq(ProcurementApplicationDO::getId, id)
+                .eq(ProcurementApplicationDO::getProcessInstanceId, processInstanceId)
                 .eq(ProcurementApplicationDO::getBusinessStatus, expectedStatus));
     }
 

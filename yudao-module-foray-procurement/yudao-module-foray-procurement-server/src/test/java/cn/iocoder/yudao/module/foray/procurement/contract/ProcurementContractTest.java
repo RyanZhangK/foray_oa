@@ -90,9 +90,16 @@ class ProcurementContractTest {
         NodeList tasks = document.getElementsByTagNameNS("http://www.omg.org/spec/BPMN/20100524/MODEL", "userTask");
         assertEquals(1, tasks.getLength(), "采购审批只有一级：部门负责人");
         Element task = (Element) tasks.item(0);
-        assertEquals("${deptLeaderUserId}", task.getAttributeNS("http://flowable.org/bpmn", "assignee"));
-        assertEquals("38", firstChildText(task, "http://flowable.org/bpmn", "candidateStrategy"),
-                "必须使用 START_USER_DEPT_LEADER_MULTI(38) 作为兜底候选人策略");
+        // 不能写 flowable:assignee：yudao 的 BpmUserTaskActivityBehavior.handleAssignments
+        // 完全忽略 XML 上的 assignee，只按 candidateStrategy 计算候选人后再指派。
+        // 写一个看似生效的表达式反而会误导后来的人以为这里有用。
+        assertEquals("", task.getAttributeNS("http://flowable.org/bpmn", "assignee"),
+                "不允许使用 flowable:assignee，候选人必须由 candidateStrategy 决定");
+        // 37=START_USER_DEPT_LEADER（单个部门负责人），candidateParam 是部门层级。
+        // 不能写 38=START_USER_DEPT_LEADER_MULTI：它的 validateParam 要求「部门ID|层级」两段，
+        // 只写 "1" 会在部署阶段直接抛参数格式不匹配。
+        assertEquals("37", firstChildText(task, "http://flowable.org/bpmn", "candidateStrategy"),
+                "必须使用 START_USER_DEPT_LEADER(37)，其 candidateParam 才是单值部门层级");
         assertEquals("1", firstChildText(task, "http://flowable.org/bpmn", "candidateParam"));
         // 发起与结束节点齐全，且没有任何「自动通过」网关
         assertEquals(1, document.getElementsByTagNameNS("http://www.omg.org/spec/BPMN/20100524/MODEL", "startEvent")

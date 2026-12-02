@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
@@ -41,6 +42,15 @@ public class ForayScheduleReminderServiceImpl implements ForayScheduleReminderSe
      * 由用户在详情里自行加「提前 1 天 / 1 小时」的额外提醒。
      */
     static final int DEFAULT_ADVANCE_MINUTES = 0;
+
+    /**
+     * 删除提醒时给 {@code sequence_key} 加的后缀格式。
+     *
+     * <p>精确到毫秒：同一秒内删除两次也不会撞唯一键（{@code uk_schedule_advance} 是
+     * {@code (sequence_key, deleted)}）。
+     */
+    private static final DateTimeFormatter DELETE_SUFFIX_FORMATTER =
+            DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS");
 
     @Resource
     private ForayScheduleReminderMapper reminderMapper;
@@ -112,6 +122,11 @@ public class ForayScheduleReminderServiceImpl implements ForayScheduleReminderSe
         ForayScheduleReminderDO update = new ForayScheduleReminderDO();
         update.setId(id);
         update.setStatus(ForayReminderStatusEnum.CANCELLED.getStatus());
+        // 唯一键是 (sequence_key, deleted)：只置取消状态而不释放 sequence_key，
+        // 会让「同日程同提前量」被删掉再建时撞键。这里把键让出去，旧行从此与键无关。
+        // 后缀用「时间戳+主键」：同一个键被删多次时主键不同才能保证每次都不撞。
+        update.setSequenceKey(reminder.getSequenceKey() + "#"
+                + LocalDateTime.now().format(DELETE_SUFFIX_FORMATTER) + "#" + reminder.getId());
         reminderMapper.updateById(update);
     }
 

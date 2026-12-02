@@ -147,7 +147,9 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_leave`
     `deleted`    tinyint       NOT NULL DEFAULT 0  COMMENT '是否删除（逻辑删除，0 否 1 是；与 DO 的 Boolean 映射一致）',
     `tenant_id`  bigint       NOT NULL DEFAULT 0 COMMENT '租户编号',
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_leave_tenant_user_date` (`tenant_id`, `user_id`, `leave_date`),
+    -- 必须带上 deleted：请假是逻辑删除，若唯一键不含 deleted，
+    -- 「删掉再请同一天」会撞上残留的 (tenant_id,user_id,leave_date) 旧行而 500。
+    UNIQUE KEY `uk_leave_tenant_user_date` (`tenant_id`, `user_id`, `leave_date`, `deleted`),
     KEY `idx_leave_tenant_date` (`tenant_id`, `leave_date`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='考勤请假记录';

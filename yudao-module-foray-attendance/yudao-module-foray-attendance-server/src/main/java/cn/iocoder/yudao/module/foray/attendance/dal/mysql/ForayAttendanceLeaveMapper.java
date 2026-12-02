@@ -35,12 +35,14 @@ public interface ForayAttendanceLeaveMapper extends BaseMapperX<ForayAttendanceL
      *
      * <p>只有请假、没有任何打卡的人也必须被结算：整周请假是一种合法的「达标」，
      * 漏掉他们就会让「全周请假」的人永远拿不到结论。
+     *
+     * <p><b>不带 tenant_id 过滤</b>：单组织部署下取不到租户上下文，
+     * 写进条件会让名单恒空，原因详见 {@code ForayAttendancePunchMapper#selectDistinctUserIdsByTimeRange}。
      */
     @Select("SELECT DISTINCT user_id FROM foray_attendance_leave "
             + "WHERE deleted = 0 AND leave_date >= #{fromInclusive} AND leave_date <= #{toInclusive} "
-            + "AND tenant_id = #{tenantId} ORDER BY user_id")
-    List<Long> selectDistinctUserIdsByDateRange(@Param("tenantId") Long tenantId,
-                                               @Param("fromInclusive") LocalDate fromInclusive,
+            + "ORDER BY user_id")
+    List<Long> selectDistinctUserIdsByDateRange(@Param("fromInclusive") LocalDate fromInclusive,
                                                @Param("toInclusive") LocalDate toInclusive);
 
     /**

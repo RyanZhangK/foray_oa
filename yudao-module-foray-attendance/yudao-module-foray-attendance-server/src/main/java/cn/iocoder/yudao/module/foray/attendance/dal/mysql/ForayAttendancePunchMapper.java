@@ -91,12 +91,17 @@ public interface ForayAttendancePunchMapper extends BaseMapperX<ForayAttendanceP
 
     /**
      * 取一段时间内<b>有打卡</b>的用户编号（去重）。批次结算的「候选名单」之一。
+     *
+     * <p><b>不带 tenant_id 过滤</b>：本系统是单组织部署（{@code yudao.tenant.enable=false}，
+     * 见 {@code backend.md} §5），此时 {@code TenantContextHolder.getTenantId()} 返回 {@code null}，
+     * 若把租户写进条件，{@code tenant_id = NULL} 恒不成立，候选名单会永远为空，
+     * 导致「所有用户都没有周汇总」却不报任何错。历史数据里 tenant_id 存在 0 与 1 两种取值，
+     * 加入该条件还会把其中一半的数据漏掉，故这里显式不加。
      */
     @Select("SELECT DISTINCT user_id FROM foray_attendance_punch "
             + "WHERE deleted = 0 AND status = 0 AND punch_time >= #{fromInclusive} AND punch_time < #{toExclusive} "
-            + "AND tenant_id = #{tenantId} ORDER BY user_id")
-    List<Long> selectDistinctUserIdsByTimeRange(@Param("tenantId") Long tenantId,
-                                               @Param("fromInclusive") LocalDateTime fromInclusive,
+            + "ORDER BY user_id")
+    List<Long> selectDistinctUserIdsByTimeRange(@Param("fromInclusive") LocalDateTime fromInclusive,
                                                @Param("toExclusive") LocalDateTime toExclusive);
 
     /**

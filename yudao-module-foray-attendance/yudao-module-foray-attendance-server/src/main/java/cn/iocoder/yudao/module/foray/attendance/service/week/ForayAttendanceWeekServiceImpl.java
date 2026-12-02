@@ -270,17 +270,21 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
 
     /**
      * 解析本周需要结算的人：有打卡的人 ∪ 有请假的人（去重、稳定排序）。
+     *
+     * <p><b>不按 tenant_id 过滤</b>：本系统单组织部署，取不到租户上下文，
+     * 带租户条件会让名单恒空（详见 Mapper 注释）。参数 {@code tenantId} 保留仅为日志可读性，
+     * 不参与查询。
      */
     private List<Long> resolveSettleUserIds(LocalDate weekStart, Long tenantId) {
         LocalDateTime from = ForayAttendanceCalculator.weekBegin(weekStart);
         LocalDateTime to = ForayAttendanceCalculator.weekEndExclusive(weekStart);
         Set<Long> userIds = new LinkedHashSet<>();
-        for (Long userId : punchMapper.selectDistinctUserIdsByTimeRange(tenantId, from, to)) {
+        for (Long userId : punchMapper.selectDistinctUserIdsByTimeRange(from, to)) {
             if (userId != null) {
                 userIds.add(userId);
             }
         }
-        for (Long userId : leaveMapper.selectDistinctUserIdsByDateRange(tenantId, weekStart,
+        for (Long userId : leaveMapper.selectDistinctUserIdsByDateRange(weekStart,
                 weekStart.plusDays(ForayAttendanceCalculator.WEEK_DAYS - 1L))) {
             if (userId != null) {
                 userIds.add(userId);

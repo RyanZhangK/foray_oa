@@ -292,8 +292,8 @@ class ForayAttendanceWeekServiceTest {
         LocalDate start = MONDAY;
         LocalDateTime from = ForayAttendanceCalculator.weekBegin(start);
         LocalDateTime to = ForayAttendanceCalculator.weekEndExclusive(start);
-        when(punchMapper.selectDistinctUserIdsByTimeRange(any(), eq(from), eq(to))).thenReturn(List.of(1L, 2L));
-        when(leaveMapper.selectDistinctUserIdsByDateRange(any(), eq(start), eq(start.plusDays(6))))
+        when(punchMapper.selectDistinctUserIdsByTimeRange(eq(from), eq(to))).thenReturn(List.of(1L, 2L));
+        when(leaveMapper.selectDistinctUserIdsByDateRange(eq(start), eq(start.plusDays(6))))
                 .thenReturn(List.of(3L));
         // 用户 1、3 正常；用户 2 的数据有问题（规则缺失 + 打卡查询抛异常）
         when(punchMapper.selectListByUserIdAndTimeRange(eq(1L), any(), any()))
@@ -324,8 +324,8 @@ class ForayAttendanceWeekServiceTest {
     void repeatedBatchSettlementCreatesNoNewVersions() {
         LocalDateTime from = ForayAttendanceCalculator.weekBegin(MONDAY);
         LocalDateTime to = ForayAttendanceCalculator.weekEndExclusive(MONDAY);
-        when(punchMapper.selectDistinctUserIdsByTimeRange(any(), eq(from), eq(to))).thenReturn(List.of(USER_ID));
-        when(leaveMapper.selectDistinctUserIdsByDateRange(any(), any(), any())).thenReturn(List.of());
+        when(punchMapper.selectDistinctUserIdsByTimeRange(eq(from), eq(to))).thenReturn(List.of(USER_ID));
+        when(leaveMapper.selectDistinctUserIdsByDateRange(any(), any())).thenReturn(List.of());
         when(punchMapper.selectListByUserIdAndTimeRange(eq(USER_ID), any(), any())).thenReturn(thirtyHours(MONDAY));
         when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
         ForayAttendanceWeeklySummaryDO existing = ForayAttendanceWeeklySummaryDO.builder()
@@ -345,8 +345,8 @@ class ForayAttendanceWeekServiceTest {
     @Test
     @DisplayName("没人打卡也没人请假：仍然写入一条批次日志（0 人也要留痕）")
     void emptyBatchStillWritesLog() {
-        when(punchMapper.selectDistinctUserIdsByTimeRange(any(), any(), any())).thenReturn(List.of());
-        when(leaveMapper.selectDistinctUserIdsByDateRange(any(), any(), any())).thenReturn(List.of());
+        when(punchMapper.selectDistinctUserIdsByTimeRange(any(), any())).thenReturn(List.of());
+        when(leaveMapper.selectDistinctUserIdsByDateRange(any(), any())).thenReturn(List.of());
 
         ForayAttendanceSettleResultRespVO result = weekService.settleWeekForTenant(MONDAY,
                 ForayAttendanceSettlementSourceEnum.JOB.getSource(), 1L);

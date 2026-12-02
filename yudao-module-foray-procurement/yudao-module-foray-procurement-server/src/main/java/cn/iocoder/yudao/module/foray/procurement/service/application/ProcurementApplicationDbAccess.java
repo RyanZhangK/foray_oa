@@ -54,14 +54,14 @@ public class ProcurementApplicationDbAccess {
     }
 
     /**
-     * 仅允许从 SUBMITTED 推进到 APPROVING 的回写
+     * 仅允许从 SUBMITTED 推进到 APPROVING 的回写。
+     *
+     * <p>不做「先 selectById 再 update」：那样存在 TOCTOU 窗口，
+     * 撤销与重新提交之间旧实例的迟到事件可能命中新单据。
+     * 实例号与状态的匹配统一交给 UPDATE 的 WHERE 条件原子完成。
      */
     public boolean markApproving(Long id, String processInstanceId) {
-        ProcurementApplicationDO application = applicationMapper.selectById(id);
-        if (application == null || !processInstanceId.equals(application.getProcessInstanceId())) {
-            return false;
-        }
-        return applicationMapper.updateBusinessStatusIfCurrent(id,
+        return applicationMapper.updateBusinessStatusIfCurrent(id, processInstanceId,
                 cn.iocoder.yudao.module.foray.procurement.enums.ProcurementBusinessStatusEnum.SUBMITTED.getStatus(),
                 cn.iocoder.yudao.module.foray.procurement.enums.ProcurementBusinessStatusEnum.APPROVING.getStatus()) > 0;
     }

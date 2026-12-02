@@ -1,7 +1,6 @@
 package cn.iocoder.yudao.module.foray.procurement.service.code;
 
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
-import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.foray.procurement.dal.mysql.code.ProcurementCodeSeqMapper;
 import cn.iocoder.yudao.module.foray.procurement.util.ForayProcurementCode;
 import jakarta.annotation.Resource;
@@ -31,15 +30,24 @@ public class ProcurementCodeServiceImpl implements ProcurementCodeService {
      */
     private static final int MAX_RETRY = 3;
 
+    /**
+     * 单组织部署下取号固定使用的租户占位值。
+     *
+     * <p>本系统 {@code yudao.tenant.enable=false}，{@code TenantContextHolder} 恒为 null，
+     * 历史上取号曾回落到 0 而业务表却是 1，造成同一套数据里两套租户编号。
+     * 这里固定为 0 并保持不再读取上下文，保证取号行永远只有一行。
+     */
+    private static final Long SINGLE_TENANT_ID = 0L;
+
     @Override
     public String generateApplicationNo(String season, String category1) {
         String seasonPart = ForayProcurementCode.seasonPart(season);
         String abbr = ForayProcurementCode.abbrOf(category1);
-        Long tenantId = TenantContextHolder.getTenantId();
         Long loginUserId = SecurityFrameworkUtils.getLoginUserId();
         String creator = loginUserId != null ? String.valueOf(loginUserId) : "system";
         for (int attempt = 1; attempt <= MAX_RETRY; attempt++) {
-            Long seq = codeSeqMapper.incrementAndGet(seasonPart, abbr, tenantId != null ? tenantId : 0L,
+            // 单组织部署，不参与租户语义：固定 0，避免 tenant_id 在历史数据里 0/1 分裂导致取号错行
+            Long seq = codeSeqMapper.incrementAndGet(seasonPart, abbr, SINGLE_TENANT_ID,
                     creator, LocalDateTime.now());
             if (seq != null && seq > 0) {
                 return ForayProcurementCode.format(seasonPart, category1, seq.intValue());

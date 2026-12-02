@@ -348,7 +348,7 @@ class ForayScheduleServiceImplTest {
         scheduleService.updateParticipants(reqVO);
 
         verify(permissionService).validateWrite(existing, OWNER_ID);
-        verify(participantMapper).deleteByScheduleId(SCHEDULE_ID);
+        verify(participantMapper).deleteByScheduleId(eq(SCHEDULE_ID), any(LocalDateTime.class));
         List<ForayScheduleParticipantDO> inserted = captureInsertedParticipants(2);
         assertEquals(2, inserted.size());
         assertEquals(TARGET_OWNER_ID, inserted.get(0).getUserId());
@@ -388,7 +388,7 @@ class ForayScheduleServiceImplTest {
 
         var inOrder = org.mockito.Mockito.inOrder(scheduleMapper, participantMapper, reminderService);
         inOrder.verify(reminderService).cancelReminderByScheduleId(SCHEDULE_ID);
-        inOrder.verify(participantMapper).deleteByScheduleId(SCHEDULE_ID);
+        inOrder.verify(participantMapper).deleteByScheduleId(eq(SCHEDULE_ID), any(LocalDateTime.class));
         inOrder.verify(scheduleMapper).deleteById(SCHEDULE_ID);
     }
 
@@ -405,7 +405,7 @@ class ForayScheduleServiceImplTest {
                 () -> scheduleService.deleteSchedule(SCHEDULE_ID));
 
         verify(scheduleMapper, never()).deleteById(anyLong());
-        verify(participantMapper, never()).deleteByScheduleId(anyLong());
+        verify(participantMapper, never()).deleteByScheduleId(anyLong(), any(LocalDateTime.class));
         verifyNoInteractions(reminderService);
     }
 

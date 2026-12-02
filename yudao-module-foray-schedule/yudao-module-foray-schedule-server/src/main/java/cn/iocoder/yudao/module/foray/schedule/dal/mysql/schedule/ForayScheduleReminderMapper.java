@@ -138,9 +138,16 @@ public interface ForayScheduleReminderMapper extends BaseMapperX<ForayScheduleRe
 
     /**
      * 逻辑删除某日程下的提醒（重建前先作废并删除，唯一键不会互相挡）。
+     *
+     * <p><b>必须同时改写 {@code sequence_key}</b>：唯一键是 {@code (sequence_key, deleted)}，
+     * 若逻辑删除只置 {@code deleted = 1} 而不动 {@code sequence_key}，
+     * 同一日程的同一提前量第二次被删除时，旧行已经是 {@code (key, 1)}，再删就会撞键。
+     * 拼接时间戳与主键的两段后缀保证每次删除都得到唯一键值。
      */
-    @Update("UPDATE foray_schedule_reminder SET deleted = 1, update_time = #{now} " +
-            "WHERE schedule_id = #{scheduleId} AND deleted = 0")
+    @Update("UPDATE foray_schedule_reminder "
+            + "SET deleted = 1, update_time = #{now}, "
+            + "    sequence_key = CONCAT(sequence_key, '#', DATE_FORMAT(#{now}, '%Y%m%d%H%i%s%f'), '#', id) "
+            + "WHERE schedule_id = #{scheduleId} AND deleted = 0")
     int logicalDeleteByScheduleId(@Param("scheduleId") Long scheduleId, @Param("now") LocalDateTime now);
 
 }

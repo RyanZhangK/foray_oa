@@ -8,6 +8,7 @@ import cn.iocoder.yudao.module.foray.schedule.enums.ForayParticipantRoleEnum;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -74,14 +75,25 @@ public interface ForayScheduleParticipantMapper extends BaseMapperX<ForaySchedul
     /**
      * 逻辑删除某日程下的全部参与人记录（重建参与人列表时用）。
      *
-     * <p>必须走逻辑删除（{@code delete} 方法）而不是物理删除：参与人表带着
-     * {@code uk_participant_schedule_user / uk_participant_primary_owner} 两条唯一键，
-     * 逻辑删除会把 userKey 改成「编号_删除时间」，于是「删掉再加同一个人」不会撞键。
+     * <p><b>必须走逻辑删除，且必须同时改写 {@code user_key}</b>：参与人表带着
+     * {@code uk_participant_schedule_user (user_key, deleted)} 唯一键。
+     * MyBatis-Plus 的 {@code delete(wrapper)} 只会把 {@code deleted} 置 1，
+     * {@code user_key} 原样保留——于是「改期 → 删掉参与人 → 再加回同一个人」第一次能过
+     * （旧行是 {@code (key, 1)}，新行 {@code (key, 0)}），第二次就撞
+     * {@code (key, 1)} 与更早那条已删行，直接 500。
+     *
+     * <p>因此这里不用 {@code delete(wrapper)}，改为显式 UPDATE：把 {@code deleted} 置 1 的同时
+     * 把 {@code user_key} 改写成 {@code 原值#时间戳#主键}，让每一代已删行都拥有独立键值。
+     *
+     * @param scheduleId 日程编号
+     * @param now        本次删除时刻，用于生成唯一后缀
+     * @return 影响行数
      */
-    default int deleteByScheduleId(Long scheduleId) {
-        return delete(new LambdaQueryWrapper<ForayScheduleParticipantDO>()
-                .eq(ForayScheduleParticipantDO::getScheduleId, scheduleId));
-    }
+    @Update("UPDATE foray_schedule_participant "
+            + "SET deleted = 1, update_time = #{now}, "
+            + "    user_key = CONCAT(user_key, '#', DATE_FORMAT(#{now}, '%Y%m%d%H%i%s%f'), '#', id) "
+            + "WHERE schedule_id = #{scheduleId} AND deleted = 0")
+    int deleteByScheduleId(@Param("scheduleId") Long scheduleId, @Param("now") LocalDateTime now);
 
     /**
      * 一次拿到「用户可读的全部日程编号」，用于列表接口的可见性下推兜底（例如 RPC 与提醒收件人计算）。

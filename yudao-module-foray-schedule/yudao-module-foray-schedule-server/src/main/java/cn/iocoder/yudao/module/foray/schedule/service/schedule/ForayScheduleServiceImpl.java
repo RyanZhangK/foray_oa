@@ -169,7 +169,7 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
         if (updateReqVO.getParticipants() != null || !Objects.equals(ownerUserId, existing.getOwnerUserId())) {
             List<ForayScheduleCreateReqVO.Participant> participants = normalizeParticipants(
                     ownerUserId, updateReqVO.getParticipants());
-            participantMapper.deleteByScheduleId(existing.getId());
+            participantMapper.deleteByScheduleId(existing.getId(), LocalDateTime.now());
             insertParticipants(existing.getId(), ownerUserId, participants);
         }
 
@@ -228,7 +228,7 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
         ForayScheduleDO updateObj = new ForayScheduleDO();
         updateObj.setId(existing.getId());
         updateObj.setOwnerUserId(ownerUserId);
-        participantMapper.deleteByScheduleId(existing.getId());
+        participantMapper.deleteByScheduleId(existing.getId(), LocalDateTime.now());
         insertParticipants(existing.getId(), ownerUserId, participants);
         scheduleMapper.updateById(updateObj);
         // 参与人变更不动提醒：触发时刻没变，收件人在 Job 发送时按最新的参与人行现算（见 ForayScheduleReminderJob）
@@ -258,7 +258,7 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
         permissionService.validateWrite(existing, loginUserId);
 
         reminderService.cancelReminderByScheduleId(id);
-        participantMapper.deleteByScheduleId(id);
+        participantMapper.deleteByScheduleId(id, LocalDateTime.now());
         // 逻辑删除：主表行保留，参与人与提醒先清干净，避免「日程没了但提醒还能发」
         scheduleMapper.deleteById(id);
     }

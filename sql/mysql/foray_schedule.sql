@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS `foray_schedule_participant`
     `deleted`       tinyint     NOT NULL DEFAULT 0 COMMENT '是否删除（逻辑删除，0 否 1 是）',
     `tenant_id`     bigint      NOT NULL DEFAULT 1 COMMENT '租户编号',
     PRIMARY KEY (`id`),
+    -- user_key 参与唯一键：逻辑删除时 Mapper 会把 user_key 改写成「原值#时间戳#主键」，
+    -- 「删掉再加同一个人」才不会撞键（MyBatis-Plus 逻辑删除只动 deleted 列，不足以让键唯一）。
     UNIQUE KEY `uk_participant_schedule_user` (`user_key`, `deleted`),
     KEY `idx_participant_schedule` (`schedule_id`, `deleted`),
     KEY `idx_participant_user` (`user_id`, `deleted`),

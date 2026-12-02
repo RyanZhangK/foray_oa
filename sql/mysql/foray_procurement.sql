@@ -47,7 +47,10 @@ CREATE TABLE IF NOT EXISTS `foray_procurement_application`
     `tenant_id`           bigint         NOT NULL DEFAULT 1 COMMENT '租户编号（单组织固定 1）',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_application_no` (`application_no`, `deleted`),
-    UNIQUE KEY `uk_process_instance_id` (`process_instance_id`),
+    -- 流程实例编号只做普通索引、不做唯一键：提交期先用哨兵 'SUBMITTING' 占位，
+    -- 全局唯一键会让「两张单同时提交」直接撞键（Duplicate entry 'SUBMITTING'）。
+    -- 防重复提交由 updateProcessInstanceIdIfAbsent 的 `process_instance_id IS NULL` 条件更新保证。
+    KEY `idx_application_process_instance` (`process_instance_id`),
     KEY `idx_application_start_user` (`start_user_id`, `business_status`, `deleted`),
     KEY `idx_application_status` (`business_status`, `deleted`),
     KEY `idx_application_create_time` (`create_time`)
