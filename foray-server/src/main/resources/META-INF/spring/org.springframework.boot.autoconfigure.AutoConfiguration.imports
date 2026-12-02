@@ -1,1 +1,2 @@
 cn.iocoder.yudao.server.ForayApiImportConfiguration
+cn.iocoder.yudao.server.security.config.ForayLoginUserStripAutoConfiguration

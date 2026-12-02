@@ -47,6 +47,10 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         // 情况一，基于 header[login-user] 获得用户，例如说来自 Gateway 或者其它服务透传
+        // 安全注意：该头【没有任何签名校验】，只能出现在「可信边界」内（例如 Gateway 已校验后透传）。
+        // 单体部署（没有 Gateway）时，必须由最外层过滤器剥离一切外部请求携带的该头，
+        // 否则任意请求都能伪造任意用户；Foray 的实现见
+        // foray-server 的 cn.iocoder.yudao.server.security.filter.ExternalLoginUserHeaderStripFilter
         LoginUser loginUser = buildLoginUserByHeader(request);
 
         // 情况二，基于 Token 获得用户
@@ -128,6 +132,15 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
                 .setTenantId(WebFrameworkUtils.getTenantId(request));
     }
 
+    /**
+     * 基于 header[login-user] 获得用户
+     *
+     * <p>【安全约束】本方法信任该头，不做任何签名/来源校验，只允许在「可信边界」内使用：
+     * 1. 请求来自已校验身份的 Gateway（cloud 版）；
+     * 2. 请求来自本进程内部 Feign 的 RPC 调用（/rpc-api/**，头部由 LoginUserRequestInterceptor 生成）。
+     * 单体部署时，外部请求的该头必须先被最外层过滤器剥离（Foray 见 ExternalLoginUserHeaderStripFilter），
+     * 否则构成「冒充任意用户」的越权漏洞。
+     */
     private LoginUser buildLoginUserByHeader(HttpServletRequest request) {
         String loginUserStr = request.getHeader(SecurityFrameworkUtils.LOGIN_USER_HEADER);
         if (StrUtil.isEmpty(loginUserStr)) {

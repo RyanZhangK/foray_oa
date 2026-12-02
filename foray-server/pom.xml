@@ -81,6 +81,14 @@
                 </exclusion>
             </exclusions>
         </dependency>
+
+        <!-- Test 测试相关（JUnit5 / Mockito / H2 / BaseDbUnitTest） -->
+        <dependency>
+            <groupId>cn.iocoder.cloud</groupId>
+            <artifactId>yudao-spring-boot-starter-test</artifactId>
+            <version>${revision}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
