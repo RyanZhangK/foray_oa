@@ -24,6 +24,7 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -39,6 +40,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
+import static cn.iocoder.yudao.framework.common.util.date.DateUtils.FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertSet;
 import static cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId;
 
@@ -147,8 +149,8 @@ public class ForayScheduleController {
     @Parameter(name = "rangeEnd", description = "范围终点（含）", required = true)
     @PreAuthorize("@ss.hasPermission('foray:schedule:query')")
     public CommonResult<List<ForayScheduleRespVO>> getScheduleListByTimeRange(
-            @RequestParam("rangeStart") LocalDateTime rangeStart,
-            @RequestParam("rangeEnd") LocalDateTime rangeEnd) {
+            @RequestParam("rangeStart") @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"}) LocalDateTime rangeStart,
+            @RequestParam("rangeEnd") @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"}) LocalDateTime rangeEnd) {
         List<ForayScheduleDO> list = scheduleService.getScheduleListByTimeRange(rangeStart, rangeEnd);
         // 时间范围接口可能返回多条，逐条做可读过滤（不能因为「有条查询权限」就看到别人的日程标题）
         Long loginUserId = getLoginUserId();
@@ -167,8 +169,8 @@ public class ForayScheduleController {
     @PreAuthorize("@ss.hasPermission('foray:schedule:query')")
     public CommonResult<List<ForayScheduleRespVO>> getScheduleListByUserAndPeriod(
             @RequestParam(value = "userId", required = false) Long userId,
-            @RequestParam("rangeStart") LocalDateTime rangeStart,
-            @RequestParam("rangeEnd") LocalDateTime rangeEnd) {
+            @RequestParam("rangeStart") @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"}) LocalDateTime rangeStart,
+            @RequestParam("rangeEnd") @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"}) LocalDateTime rangeEnd) {
         // 可读过滤统一在 Service 内完成，避免适配层与 Controller 各写一套口径
         List<ForayScheduleDO> list = scheduleService.getScheduleListByUserAndTimeRange(userId, rangeStart, rangeEnd);
         return success(buildRespVOList(list));
@@ -180,8 +182,8 @@ public class ForayScheduleController {
     @Parameter(name = "rangeEnd", description = "范围终点（含）", required = true)
     @PreAuthorize("@ss.hasPermission('foray:schedule:query')")
     public CommonResult<ForayScheduleSummaryRespVO> getScheduleSummary(
-            @RequestParam("rangeStart") LocalDateTime rangeStart,
-            @RequestParam("rangeEnd") LocalDateTime rangeEnd) {
+            @RequestParam("rangeStart") @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"}) LocalDateTime rangeStart,
+            @RequestParam("rangeEnd") @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"}) LocalDateTime rangeEnd) {
         List<ForayScheduleDO> list = scheduleService.getScheduleListByTimeRange(rangeStart, rangeEnd);
         Long loginUserId = getLoginUserId();
         long nowMillis = System.currentTimeMillis();
