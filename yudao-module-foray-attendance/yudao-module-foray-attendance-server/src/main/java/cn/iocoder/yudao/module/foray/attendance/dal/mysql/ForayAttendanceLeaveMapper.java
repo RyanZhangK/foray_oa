@@ -10,6 +10,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -27,6 +28,23 @@ public interface ForayAttendanceLeaveMapper extends BaseMapperX<ForayAttendanceL
         return selectList(new LambdaQueryWrapperX<ForayAttendanceLeaveDO>()
                 .eq(ForayAttendanceLeaveDO::getUserId, userId)
                 .between(ForayAttendanceLeaveDO::getLeaveDate, fromInclusive, toInclusive)
+                .orderByAsc(ForayAttendanceLeaveDO::getLeaveDate));
+    }
+
+    /**
+     * 批量取多个用户在一段时间内的请假（周视图分页一次性回填 leaveDates，避免逐行查询）。
+     *
+     * @param userIds     用户编号；调用方需保证非空（{@code IN ()} 是非法 SQL）
+     * @param fromInclusive 起（含）
+     * @param toInclusive   止（含）
+     */
+    default List<ForayAttendanceLeaveDO> selectListByUserIdsAndDateRange(Collection<Long> userIds,
+                                                                        LocalDate fromInclusive,
+                                                                        LocalDate toInclusive) {
+        return selectList(new LambdaQueryWrapperX<ForayAttendanceLeaveDO>()
+                .in(ForayAttendanceLeaveDO::getUserId, userIds)
+                .between(ForayAttendanceLeaveDO::getLeaveDate, fromInclusive, toInclusive)
+                .orderByAsc(ForayAttendanceLeaveDO::getUserId)
                 .orderByAsc(ForayAttendanceLeaveDO::getLeaveDate));
     }
 

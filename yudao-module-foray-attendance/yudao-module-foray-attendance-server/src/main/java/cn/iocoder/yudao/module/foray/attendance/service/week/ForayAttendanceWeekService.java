@@ -51,13 +51,16 @@ public interface ForayAttendanceWeekService {
 
     /**
      * 周结算分页（每人每周默认只看最新版本）。
+     *
+     * <p>返回的是与 {@link #getMyWeek} 同构的周视图（settled / requiredHours / days / leaveDates / dutyUserIds
+     * 全部有值），而不是只做了字段复制的 DO 快照——前端 {@code AttendanceWeekVO} 只有这一种形状。
      */
-    PageResult<ForayAttendanceWeeklySummaryDO> getWeekPage(ForayAttendanceWeekPageReqVO reqVO);
+    PageResult<ForayAttendanceWeekRespVO> getWeekPage(ForayAttendanceWeekPageReqVO reqVO);
 
     /**
      * 取某用户某周的全部历史版本（新的在前），用于追溯。
      */
-    List<ForayAttendanceWeeklySummaryDO> getWeekVersions(Long userId, LocalDate weekStart);
+    List<ForayAttendanceWeekRespVO> getWeekVersions(Long userId, LocalDate weekStart);
 
     /**
      * 结算批次日志分页。

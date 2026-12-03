@@ -16,17 +16,23 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Method;
 import java.math.BigDecimal;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
+import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceSettleResultRespVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekPageReqVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekRespVO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceDayRowDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceLeaveDO;
@@ -47,6 +53,11 @@ import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeek
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.mapping.SqlSource;
+import org.apache.ibatis.session.Configuration;
+import org.apache.ibatis.scripting.xmltags.XMLLanguageDriver;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -509,6 +520,63 @@ class ForayAttendanceWeekServiceTest {
         verify(summaryMapper, never()).insert(any(ForayAttendanceWeeklySummaryDO.class));
     }
 
+    // ==================== W1：week/my 不传 weekStart 默认本周（缺陷修复回归） ====================
+
+    @Test
+    @DisplayName("week/my 不传 weekStart：不抛异常，按业务时区取本周并返回与传本周一相同的数据")
+    void myWeekWithoutWeekStartDefaultsToCurrentWeek() {
+        // 用例与"当前时间"无关：日历周是稳定的，用业务时区的今天反推本周一作为期望值
+        LocalDate today = LocalDate.now(ForayAttendanceCalculator.ZONE);
+        LocalDate thisMonday = today.minusDays(today.getDayOfWeek().getValue() - 1L);
+        stubPunches(USER_ID, thirtyHours(thisMonday));
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(thisMonday), anyInt(), any())).thenReturn(null);
+        // settle 落地后 getMyWeek 会按快照拼视图，所以这条快照必须存在，否则拿到的是空壳预览
+        ForayAttendanceWeeklySummaryDO snapshot = summaryRow(800L, USER_ID, thisMonday, 1, 1800, 1800, "w1");
+        // 本用例会真的落一条快照（settleUserWeek 不被 mock），所以读取时给它一条快照，
+        // 否则 getMyWeek 拼出的是空壳预览。会话切分、留痕归 settle 的用例管，这里只验「周起点对不对」。
+        when(summaryMapper.selectListByUserIdAndWeekStart(eq(USER_ID), eq(thisMonday))).thenReturn(List.of(snapshot));
+
+        ForayAttendanceWeekRespVO respVO;
+        try (org.mockito.MockedStatic<SecurityFrameworkUtils> security =
+                     org.mockito.Mockito.mockStatic(SecurityFrameworkUtils.class)) {
+            security.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(USER_ID);
+            respVO = weekService.getMyWeek(null);
+        }
+
+        assertEquals(thisMonday, respVO.getWeekStartDate(), "不传 weekStart 应落在本周一");
+        assertEquals(thisMonday.plusDays(6), respVO.getWeekEndDate());
+        assertEquals(DayOfWeek.MONDAY, thisMonday.getDayOfWeek(), "夹具按周一起算");
+        assertNotNull(respVO.getDays());
+        assertEquals(7, respVO.getDays().size());
+        assertNotNull(respVO.getWorkedMinutes(), "周视图必须带上工时字段，而不是返回空壳");
+    }
+
+    @Test
+    @DisplayName("week/my 传本周任意一天：与不传结果一致（都归一到周一起算）")
+    void myWeekWithAnyDayOfCurrentWeekMatchesDefault() {
+        LocalDate today = LocalDate.now(ForayAttendanceCalculator.ZONE);
+        LocalDate thisMonday = today.minusDays(today.getDayOfWeek().getValue() - 1L);
+        stubPunches(USER_ID, List.of());
+        stubLeaves(USER_ID, List.of());
+        when(summaryMapper.selectByFingerprint(eq(USER_ID), eq(thisMonday), anyInt(), any())).thenReturn(null);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, thisMonday)).thenReturn(List.of());
+
+        ForayAttendanceWeekRespVO noParam;
+        ForayAttendanceWeekRespVO withParam;
+        try (org.mockito.MockedStatic<SecurityFrameworkUtils> security =
+                     org.mockito.Mockito.mockStatic(SecurityFrameworkUtils.class)) {
+            security.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(USER_ID);
+            noParam = weekService.getMyWeek(null);
+            withParam = weekService.getMyWeek(thisMonday.plusDays(3));
+        }
+
+        assertEquals(withParam.getWeekStartDate(), noParam.getWeekStartDate());
+        assertEquals(withParam.getWeekEndDate(), noParam.getWeekEndDate());
+        assertEquals(withParam.getRequiredMinutesPerWeek(), noParam.getRequiredMinutesPerWeek());
+        assertEquals(withParam.getWorkedMinutes(), noParam.getWorkedMinutes());
+    }
+
     // ==================== M4：跨周会话只计本周部分 ====================
 
     @Test
@@ -568,7 +636,148 @@ class ForayAttendanceWeekServiceTest {
         assertFalse(respVO.getDays().get(2).getOnLeave(), "周三未请假 → onLeave=false");
     }
 
+    // ==================== M5：week/page 与 week/versions 返回周视图 VO ====================
+
+    @Test
+    @DisplayName("M5 week/page 元素是周视图：settled / requiredHours / days / leaveDates / dutyUserIds 都有值")
+    void weekPageReturnsAssembledWeekViews() {
+        when(dutyService.getDutyUserIdsOfDay(any())).thenReturn(List.of(7L, 8L));
+        ForayAttendanceWeeklySummaryDO first = summaryRow(900L, USER_ID, MONDAY, 1, 1950, 1800, "f1");
+        ForayAttendanceWeeklySummaryDO second = summaryRow(901L, USER_ID + 1, MONDAY, 2, 2400, 2400, "f2");
+        when(summaryMapper.selectLatestVersionPage(any(), any())).thenAnswer(invocation -> {
+            IPage<ForayAttendanceWeeklySummaryDO> page = invocation.getArgument(0);
+            page.setRecords(List.of(first, second));
+            page.setTotal(2);
+            return page;
+        });
+        when(dayRowMapper.selectListBySummaryIds(any())).thenReturn(sevenDayRows(900L, MONDAY, 1));
+        // 只有用户 1 在周二请假：分桶必须按「用户|周」分开，不能串到用户 2 身上
+        when(leaveMapper.selectListByUserIdsAndDateRange(any(), any(), any()))
+                .thenReturn(List.of(leaveRow(MONDAY.plusDays(1))));
+
+        PageResult<ForayAttendanceWeekRespVO> page = weekService.getWeekPage(new ForayAttendanceWeekPageReqVO());
+
+        assertEquals(2, page.getTotal());
+        assertEquals(2, page.getList().size());
+        ForayAttendanceWeekRespVO row = page.getList().get(0);
+        assertTrue(row.getSettled(), "有快照的周必须是 settled=true，而不是 DO 复制出来的 null");
+        assertEquals(900L, row.getSummaryId());
+        assertEquals(0, new BigDecimal("30.0000").compareTo(row.getRequiredHours()));
+        assertEquals(7, row.getDays().size(), "逐日明细必须回填");
+        assertEquals(List.of(MONDAY.plusDays(1)), row.getLeaveDates());
+        assertTrue(row.getDays().get(1).getOnLeave(), "周二请假 → 该行 onLeave=true");
+        assertFalse(row.getDays().get(0).getOnLeave());
+        assertEquals(List.of(7L, 8L), row.getDutyUserIds());
+        // 批量：值日 / 请假 / 明细各只查一次，不随行数增长
+        verify(dutyService, times(1)).getDutyUserIdsOfDay(any());
+        verify(leaveMapper, times(1)).selectListByUserIdsAndDateRange(any(), any(), any());
+        verify(dayRowMapper, times(1)).selectListBySummaryIds(any());
+        verify(dayRowMapper, never()).selectListBySummaryId(anyLong());
+    }
+
+    @Test
+    @DisplayName("M5 week/page 里没有逐日明细的行（未结算）降级为只读预览：settled=false 且不落库")
+    void weekPageFallsBackToPreviewForUnsettledRow() {
+        when(dutyService.getDutyUserIdsOfDay(any())).thenReturn(List.of());
+        // 这个用例会真的走预览路径（预览要读规则与请假），而前一个用例把 ruleService 打过桩：
+        // 同一个 mock 在多个 @Test 间共享，这里必须重新打桩，否则 getMyWeek 的桩顺序会被污染
+        when(ruleService.getEffectiveRule()).thenReturn(ForayAttendanceRuleDO.builder().id(1L).name("default")
+                .requiredMinutesPerWeek(1800).status(0).build());
+        // 同一个 mock 在多个 @Test 间共享：上一个用例给 selectListByUserIdAndWeekStart 留过版本列表，
+        // 不清掉的话这里会读到那份残留、直接走快照分支，根本进不了预览
+        when(summaryMapper.selectListByUserIdAndWeekStart(anyLong(), any())).thenReturn(List.of());
+        when(leaveMapper.selectListByUserIdAndDateRange(any(), any(), any())).thenReturn(List.of());
+        ForayAttendanceWeeklySummaryDO summary = summaryRow(902L, USER_ID, MONDAY, 1, 1800, 1800, "f3");
+        when(summaryMapper.selectLatestVersionPage(any(), any())).thenAnswer(invocation -> {
+            IPage<ForayAttendanceWeeklySummaryDO> page = invocation.getArgument(0);
+            page.setRecords(List.of(summary));
+            page.setTotal(1);
+            return page;
+        });
+        when(dayRowMapper.selectListBySummaryIds(any())).thenReturn(List.of());
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+
+        PageResult<ForayAttendanceWeekRespVO> page = weekService.getWeekPage(new ForayAttendanceWeekPageReqVO());
+
+        assertFalse(page.getList().get(0).getSettled());
+        verify(summaryMapper, never()).insert(any(ForayAttendanceWeeklySummaryDO.class));
+    }
+
+    @Test
+    @DisplayName("M5 week/versions 每个版本各自带自己的逐日明细，且绝不现算预览")
+    void weekVersionsKeepEachVersionOwnDetail() {
+        when(dutyService.getDutyUserIdsOfDay(any())).thenReturn(List.of());
+        ForayAttendanceWeeklySummaryDO newest = summaryRow(910L, USER_ID, MONDAY, 2, 1800, 1800, "new");
+        ForayAttendanceWeeklySummaryDO older = summaryRow(909L, USER_ID, MONDAY, 1, 1800, 1800, "old");
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of(newest, older));
+        List<ForayAttendanceDayRowDO> olderRows = sevenDayRows(909L, MONDAY, 3);
+        when(dayRowMapper.selectListBySummaryIds(any())).thenReturn(olderRows);
+
+        List<ForayAttendanceWeekRespVO> versions = weekService.getWeekVersions(USER_ID, MONDAY);
+
+        assertEquals(2, versions.size());
+        assertEquals(910L, versions.get(0).getSummaryId());
+        assertTrue(versions.get(0).getSettled());
+        assertEquals(909L, versions.get(1).getSummaryId());
+        assertEquals(7, versions.get(1).getDays().size(), "历史版本要带自己的逐日明细");
+        assertEquals(0, new BigDecimal("0.0000").compareTo(versions.get(1).getDays().get(0).getWorkedHours()));
+        // 没有明细的版本不能被预览数据冒充（预览会读打卡）
+        assertNull(versions.get(0).getDays());
+        verify(punchMapper, never()).selectListByUserIdAndTimeRange(anyLong(), any(), any());
+    }
+
+    @Test
+    @DisplayName("M5 weekStartDate 只传一天：分页 SQL 生成 >= 上界不带 <= ，不再出现 BETWEEN 空上界")
+    void weekStartDateSingleElementSqlHasNoNullUpperBound() throws Exception {
+        ForayAttendanceWeekPageReqVO reqVO = new ForayAttendanceWeekPageReqVO();
+        reqVO.setWeekStartDate(new LocalDate[]{MONDAY});
+        String single = renderLatestVersionPageSql(reqVO);
+        assertFalse(single.contains("BETWEEN"), "单值不应再走 BETWEEN");
+        assertTrue(single.contains(">= ?"), "单值下界必须保留：" + single);
+        assertFalse(single.contains("<= ?"), "单值不应生成上界：" + single);
+
+        reqVO.setWeekStartDate(new LocalDate[]{MONDAY, MONDAY.plusDays(6)});
+        String range = renderLatestVersionPageSql(reqVO);
+        assertTrue(range.contains(">= ?") && range.contains("<= ?"), "区间时上下界都要有：" + range);
+    }
+
     // ==================== 辅助 ====================
+
+    private static ForayAttendanceWeeklySummaryDO summaryRow(Long id, Long userId, LocalDate weekStart,
+                                                             Integer version, Integer workedMinutes,
+                                                             Integer requiredMinutes, String fingerprint) {
+        return ForayAttendanceWeeklySummaryDO.builder()
+                .id(id).userId(userId).weekStartDate(weekStart).weekEndDate(weekStart.plusDays(6))
+                .calculationVersion(version).ruleId(1L).requiredMinutesPerWeek(requiredMinutes)
+                .workedMinutes(workedMinutes).workedHours(BigDecimal.ZERO).anomalyMinutes(0).anomalyDays(0)
+                .leaveDays(1).onLeave(false).metRequired(false).punchFingerprint(fingerprint)
+                .settlementSource(1).build();
+    }
+
+    private static List<ForayAttendanceDayRowDO> sevenDayRows(Long summaryId, LocalDate monday, int minutesPerDay) {
+        List<ForayAttendanceDayRowDO> rows = new ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            rows.add(ForayAttendanceDayRowDO.builder().id(summaryId * 10 + i).summaryId(summaryId)
+                    .userId(USER_ID).workDate(monday.plusDays(i))
+                    .workedHours(BigDecimal.ZERO).workedSeconds(minutesPerDay * 60).anomalySessions(0).build());
+        }
+        return rows;
+    }
+
+    /**
+     * 用 MyBatis 的 XML（注解里的 {@code <script>}）+ 反射把 {@code reqVO} 的取值喂进去，
+     * 渲染出真正会下发的 SQL —— 这样断言的是「SQL 里有没有空上界」，而不是对 mock 的假设。
+     */
+    private static String renderLatestVersionPageSql(ForayAttendanceWeekPageReqVO reqVO) throws Exception {
+        Method method = ForayAttendanceWeeklySummaryMapper.class.getMethod("selectLatestVersionPage",
+                IPage.class, ForayAttendanceWeekPageReqVO.class);
+        String script = method.getAnnotation(Select.class).value()[0];
+        SqlSource sqlSource = new XMLLanguageDriver().createSqlSource(new Configuration(), script,
+                ForayAttendanceWeeklySummaryMapper.class);
+        Map<String, Object> params = new HashMap<>();
+        params.put("reqVO", reqVO);
+        return sqlSource.getBoundSql(params).getSql();
+    }
 
     private void stubPunches(Long userId, List<ForayAttendancePunchDO> punches) {
         when(punchMapper.selectListByUserIdAndTimeRange(eq(userId), any(), any())).thenReturn(punches);

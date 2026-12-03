@@ -2,7 +2,6 @@ package cn.iocoder.yudao.module.foray.attendance.controller.admin.week;
 
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
-import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceSettleResultRespVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceSettlementLogPageReqVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceSettlementLogRespVO;
@@ -11,7 +10,6 @@ import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAt
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekSettleReqVO;
 import cn.iocoder.yudao.module.foray.attendance.convert.ForayAttendanceConvert;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceSettlementLogDO;
-import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceWeeklySummaryDO;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceSettlementSourceEnum;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -29,7 +27,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
 
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
@@ -63,30 +60,22 @@ public class ForayAttendanceWeekController {
     }
 
     @GetMapping("/page")
-    @Operation(summary = "获得周结算分页", description = "每人每周只返回最新版本")
+    @Operation(summary = "获得周结算分页", description = "每人每周只返回最新版本；元素为周视图（与 week/my 同构），"
+            + "含 settled / requiredHours / days / leaveDates / dutyUserIds")
     @PreAuthorize("@ss.hasPermission('foray:attendance:week:manage')")
     public CommonResult<PageResult<ForayAttendanceWeekRespVO>> getWeekPage(
             @Valid ForayAttendanceWeekPageReqVO reqVO) {
-        PageResult<ForayAttendanceWeeklySummaryDO> page = weekService.getWeekPage(reqVO);
-        List<ForayAttendanceWeekRespVO> list = new ArrayList<>(page.getList().size());
-        for (ForayAttendanceWeeklySummaryDO summary : page.getList()) {
-            list.add(ForayAttendanceConvert.convert(summary));
-        }
-        return success(new PageResult<>(list, page.getTotal()));
+        return success(weekService.getWeekPage(reqVO));
     }
 
     @GetMapping("/versions")
-    @Operation(summary = "获得某人某周的全部结算版本", description = "追溯用：只读、按版本号升序")
+    @Operation(summary = "获得某人某周的全部结算版本", description = "追溯用：只读、按版本号倒序（新的在前）；"
+            + "元素为周视图，每个版本带自己的逐日明细与请假；历史版本不现算预览")
     @PreAuthorize("@ss.hasPermission('foray:attendance:week:manage')")
     public CommonResult<List<ForayAttendanceWeekRespVO>> getWeekVersions(
             @RequestParam("userId") Long userId,
             @RequestParam("weekStart") LocalDate weekStart) {
-        List<ForayAttendanceWeeklySummaryDO> versions = weekService.getWeekVersions(userId, weekStart);
-        List<ForayAttendanceWeekRespVO> list = new ArrayList<>(versions.size());
-        for (ForayAttendanceWeeklySummaryDO version : versions) {
-            list.add(ForayAttendanceConvert.convert(version));
-        }
-        return success(list);
+        return success(weekService.getWeekVersions(userId, weekStart));
     }
 
     @PostMapping("/settle")

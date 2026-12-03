@@ -1,11 +1,11 @@
 package cn.iocoder.yudao.module.foray.attendance.controller.admin.punch.vo;
 
 import cn.iocoder.yudao.framework.common.pojo.PageParam;
-import com.fasterxml.jackson.annotation.JsonFormat;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.ToString;
+import org.springframework.format.annotation.DateTimeFormat;
 
 import java.time.LocalDateTime;
 
@@ -25,8 +25,9 @@ public class ForayAttendancePunchPageReqVO extends PageParam {
     @Schema(description = "用户编号（仅管理端生效）", example = "1")
     private Long userId;
 
-    @Schema(description = "打卡时刻范围", example = "[]")
-    @JsonFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND)
+    @Schema(description = "打卡时刻范围（yyyy-MM-dd HH:mm:ss，也接受 ISO yyyy-MM-ddTHH:mm:ss）", example = "[]")
+    @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND,
+            fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"})
     private LocalDateTime[] punchTime;
 
     @Schema(description = "打卡类型：1 签到 / 2 签退", example = "1")

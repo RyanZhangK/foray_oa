@@ -41,9 +41,14 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.WEEK_START_INVALID;
@@ -329,7 +334,8 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
     @Override
     public ForayAttendanceWeekRespVO getMyWeek(LocalDate weekStart) {
         Long userId = SecurityFrameworkUtils.getLoginUserId();
-        LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart);
+        // 契约（Controller @Parameter）：weekStart 不传默认本周，这里按业务时区补齐，不能让 weekStartOf(null) 抛到 500
+        LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart != null ? weekStart : LocalDate.now(ForayAttendanceCalculator.ZONE));
         try {
             // 契约（spec §4）：本人某周「实时结算」——先 settle 生成/复用快照再返回。
             // settle 是幂等的：指纹未变直接复用已有版本，所以刷新页面不会涨版本号。
@@ -343,25 +349,158 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
     }
 
     @Override
-    public PageResult<ForayAttendanceWeeklySummaryDO> getWeekPage(ForayAttendanceWeekPageReqVO reqVO) {
+    public PageResult<ForayAttendanceWeekRespVO> getWeekPage(ForayAttendanceWeekPageReqVO reqVO) {
         // 只返回每人每周的最新版本：条件已经下推成 SQL 子查询（见 Mapper.selectLatestVersionPage），
         // 因此 total 与实际返回的 list 语义一致，也不会每行再查一次（原实现是 N+1 且会出空页）
         //
         // 必须显式把 IPage 作为第一个参数传进去：MyBatis-Plus 的分页插件只认这个方法签名，
         // 少了它查询照跑但不分页、也不映射结果（返回 null），管理端页面会直接抛 NPE。
+        //
+        // M5：返回 VO 而不是 DO。SQL 已经保证「每人每周只有一行」（即最新版本），
+        // 所以每一行都按最新版本处理（previewLatest=true）：没有逐日明细的行照旧给只读预览（settled=false），
+        // 与 week/my 的降级口径一致
         IPage<ForayAttendanceWeeklySummaryDO> page = MyBatisUtils.buildPage(reqVO);
         summaryMapper.selectLatestVersionPage(page, reqVO);
-        return new PageResult<>(page.getRecords(), page.getTotal());
+        return new PageResult<>(buildWeekViews(page.getRecords().iterator(), true), page.getTotal());
     }
 
     @Override
-    public List<ForayAttendanceWeeklySummaryDO> getWeekVersions(Long userId, LocalDate weekStart) {
-        return summaryMapper.selectListByUserIdAndWeekStart(userId, ForayAttendanceCalculator.weekStartOf(weekStart));
+    public List<ForayAttendanceWeekRespVO> getWeekVersions(Long userId, LocalDate weekStart) {
+        LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart);
+        // M5：追溯接口返回的每个版本都是历史结论，必须各自带自己的逐日明细与请假。
+        // 这里 previewLatest=false —— 历史版本不能被「现算预览」覆盖，否则追溯就失真；
+        // 只取一次请假 + 一次明细（batch），不按版本逐条查
+        List<ForayAttendanceWeeklySummaryDO> versions = summaryMapper.selectListByUserIdAndWeekStart(userId, start);
+        return buildWeekViews(versions.iterator(), false);
     }
 
     @Override
     public PageResult<ForayAttendanceSettlementLogDO> getSettlementLogPage(ForayAttendanceSettlementLogPageReqVO reqVO) {
         return settlementLogMapper.selectPage(reqVO);
+    }
+
+    /**
+     * 批量拼装周视图：{@code week/page}、{@code week/versions} 共用，把 {@link #buildWeekView} 里
+     * 「逐行查库」的几处合并成固定条数：整批一次值日、一次请假、一次逐日明细，
+     * 不再随行数增长（一页 10 行 × 3 条查询 = 30 条 SQL → 3 条）。
+     *
+     * <p>与 {@link #buildWeekView} 共用一个字段口径（见 {@link #fillSnapshotView}），区别只在取值方式。
+     * {@code previewLatest} 决定「缺快照时是否现算预览」：
+     * <ul>
+     *   <li>{@code week/page}：SQL 只返回最新版本，所以每行都可以预览（与 week/my 的降级一致）；</li>
+     *   <li>{@code week/versions}：历史版本绝不能现算，否则「为什么变了」的答案会被今天的打卡覆盖。</li>
+     * </ul>
+     *
+     * @param summaryIterator 待拼装的行，迭代顺序即返回顺序
+     * @param previewLatest   没有逐日明细（= 没有快照）时是否现算预览
+     */
+    private List<ForayAttendanceWeekRespVO> buildWeekViews(Iterator<ForayAttendanceWeeklySummaryDO> summaryIterator,
+                                                           boolean previewLatest) {
+        List<ForayAttendanceWeeklySummaryDO> summaries = new ArrayList<>();
+        summaryIterator.forEachRemaining(summaries::add);
+        if (summaries.isEmpty()) {
+            return new ArrayList<>();
+        }
+        // 值日与周无关（取「今天」的名单），整批只查一次
+        List<Long> dutyUserIds = dutyService.getDutyUserIdsOfDay(LocalDate.now(ForayAttendanceCalculator.ZONE));
+        List<Long> userIds = summaries.stream().map(ForayAttendanceWeeklySummaryDO::getUserId).distinct().toList();
+        List<Long> summaryIds = summaries.stream().map(ForayAttendanceWeeklySummaryDO::getId)
+                .filter(Objects::nonNull).distinct().toList();
+
+        // 1. 逐日明细：一次 IN 查回本页全部版本，按版本编号分桶。查不到行 = 该周一版（未结算）
+        Map<Long, List<ForayAttendanceDayRowDO>> dayRowsBySummaryId = new HashMap<>();
+        if (!summaryIds.isEmpty()) {
+            for (ForayAttendanceDayRowDO dayRow : dayRowMapper.selectListBySummaryIds(summaryIds)) {
+                dayRowsBySummaryId.computeIfAbsent(dayRow.getSummaryId(), key -> new ArrayList<>()).add(dayRow);
+            }
+        }
+
+        // 2. 请假：一次 IN 查回本页「所有周合成的区间」，再按「用户|周」在内存分桶
+        Map<String, List<LocalDate>> leaveDatesByUserWeek = new HashMap<>();
+        LocalDate rangeStart = LocalDate.MAX;
+        LocalDate rangeEnd = LocalDate.MIN;
+        for (ForayAttendanceWeeklySummaryDO summary : summaries) {
+            LocalDate start = ForayAttendanceCalculator.weekStartOf(summary.getWeekStartDate());
+            rangeStart = start.isBefore(rangeStart) ? start : rangeStart;
+            LocalDate end = start.plusDays(ForayAttendanceCalculator.WEEK_DAYS - 1L);
+            rangeEnd = end.isAfter(rangeEnd) ? end : rangeEnd;
+        }
+        for (ForayAttendanceLeaveDO leave : leaveMapper.selectListByUserIdsAndDateRange(userIds, rangeStart, rangeEnd)) {
+            if (leave.getLeaveDate() == null) {
+                continue;
+            }
+            LocalDate leaveWeekStart = ForayAttendanceCalculator.weekStartOf(leave.getLeaveDate());
+            leaveDatesByUserWeek.computeIfAbsent(userWeekKey(leave.getUserId(), leaveWeekStart), key -> new ArrayList<>())
+                    .add(leave.getLeaveDate());
+        }
+
+        List<ForayAttendanceWeekRespVO> result = new ArrayList<>(summaries.size());
+        for (ForayAttendanceWeeklySummaryDO summary : summaries) {
+            LocalDate start = ForayAttendanceCalculator.weekStartOf(summary.getWeekStartDate());
+            List<ForayAttendanceDayRowDO> dayRows = dayRowsBySummaryId.getOrDefault(summary.getId(), List.of());
+            if (previewLatest && dayRows.isEmpty()) {
+                // 与 buildWeekView 的「未结算 → 只读预览」分支一致：settled=false，数字现算且不落库
+                ForayAttendanceWeekRespVO preview = ForayAttendanceConvertSupport.preview(summary.getUserId(), start,
+                        punchMapper, leaveMapper, ruleService);
+                preview.setDutyUserIds(dutyUserIds);
+                result.add(preview);
+                continue;
+            }
+            result.add(fillSnapshotView(summary, leaveDatesOf(leaveDatesByUserWeek, summary.getUserId(), start),
+                    dayRows, dutyUserIds, resp -> resp.setSummaryId(summary.getId())));
+        }
+        return result;
+    }
+
+    /**
+     * 取某用户某周（周一…周日）在内存分桶里的请假日期并排序——与
+     * {@code leaveMapper.selectListByUserIdAndDateRange(userId, start, start + 6)} 同口径同顺序。
+     */
+    private static List<LocalDate> leaveDatesOf(Map<String, List<LocalDate>> leaveDatesByUserWeek,
+                                                Long userId, LocalDate weekStart) {
+        List<LocalDate> dates = leaveDatesByUserWeek.getOrDefault(userWeekKey(userId, weekStart), new ArrayList<>());
+        dates.sort(LocalDate::compareTo);
+        return dates;
+    }
+
+    /**
+     * 快照 → 周视图的统一口径：{@link #buildWeekView}…/{@link #buildWeekViews} 都走这里，
+     * 防止两条路径的 settled / requiredHours / settledAt 语义漂移。
+     *
+     * @param summaryIdSetter 回填版本号的写法，由调用方决定（批量路径里它是循环变量）
+     */
+    private static ForayAttendanceWeekRespVO fillSnapshotView(ForayAttendanceWeeklySummaryDO summary,
+                                                              List<LocalDate> leaveDates,
+                                                              List<ForayAttendanceDayRowDO> dayRows,
+                                                              List<Long> dutyUserIds,
+                                                              Consumer<ForayAttendanceWeekRespVO> summaryIdSetter) {
+        ForayAttendanceWeekRespVO respVO = BeanUtils.toBean(summary, ForayAttendanceWeekRespVO.class);
+        summaryIdSetter.accept(respVO);
+        respVO.setSettled(true);
+        // 结算时间 = 快照自身的创建时间（结算即落库，一行一个版本）；版本视图里每行各用各的
+        respVO.setSettledAt(summary.getCreateTime());
+        respVO.setRequiredHours(ForayAttendanceCalculator.minutesToHours(
+                summary.getRequiredMinutesPerWeek() == null
+                        ? ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES
+                        : summary.getRequiredMinutesPerWeek()));
+        respVO.setLeaveDates(leaveDates);
+        if (!dayRows.isEmpty()) {
+            List<ForayAttendanceWeekRespVO.DayRow> days = new ArrayList<>(dayRows.size());
+            for (ForayAttendanceDayRowDO dayRow : dayRows) {
+                ForayAttendanceWeekRespVO.DayRow day = BeanUtils.toBean(dayRow, ForayAttendanceWeekRespVO.DayRow.class);
+                day.setWeekday(ForayAttendanceCalculator.weekdayOf(dayRow.getWorkDate()));
+                // M6：day_row 表里没有请假列，用本周请假日期回填，让两个分支的 onLeave 语义一致
+                day.setOnLeave(leaveDates.contains(dayRow.getWorkDate()));
+                days.add(day);
+            }
+            respVO.setDays(days);
+        }
+        respVO.setDutyUserIds(dutyUserIds);
+        return respVO;
+    }
+
+    private static String userWeekKey(Long userId, LocalDate weekStart) {
+        return userId + "|" + weekStart;
     }
 
     /**

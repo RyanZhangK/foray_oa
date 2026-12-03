@@ -99,6 +99,13 @@ public interface ForayAttendanceWeeklySummaryMapper extends BaseMapperX<ForayAtt
      * 且 MyBatis 不会把结果映射回返回类型（{@code PageResult} 不是 MyBatis 认识的结果容器），
      * 于是方法返回 {@code null}，调用方在 {@code page.getList()} 处抛 NPE。
      *
+     * <p><b>weekStartDate 只传一天（M5）</b>：旧 SQL 写成 {@code BETWEEN [0] AND [1]}，
+     * 数组只有 1 个元素时上界求值为 {@code null}，{@code BETWEEN} 恒为假（MySQL 里甚至先报错），
+     * 前端「按某一周筛选」只传周一就会把接口打成 500。这里改成
+     * 「{@code >= [0]}，只有传了第二天才追加 {@code <= [1]}」：
+     * 单值语义 = 「该周（那天所在考勤周）及之后」，与分页 {@code betweenIfPresent} 传单值时的口径一致。
+     * {@code <} 必须写成 {@code &lt;}，否则 XML 的 {@code <script>} 解析直接失败。
+     *
      * @param page  由 {@link MyBatisUtils#buildPage} 构造的分页对象
      * @param reqVO 分页条件
      * @return 仅最新版本的分页结果
@@ -111,7 +118,11 @@ public interface ForayAttendanceWeeklySummaryMapper extends BaseMapperX<ForayAtt
             + "   AND s2.tenant_id = s.tenant_id) "
             + "<if test='reqVO.userId != null'>AND s.user_id = #{reqVO.userId} </if>"
             + "<if test='reqVO.weekStartDate != null and reqVO.weekStartDate.length > 0'>"
-            + "AND s.week_start_date BETWEEN #{reqVO.weekStartDate.length > 0 ? reqVO.weekStartDate[0] : null} AND #{reqVO.weekStartDate.length > 1 ? reqVO.weekStartDate[1] : null} </if>"
+            + "AND s.week_start_date &gt;= #{reqVO.weekStartDate[0]} "
+            + "<if test='reqVO.weekStartDate.length > 1'>"
+            + "AND s.week_start_date &lt;= #{reqVO.weekStartDate[1]} "
+            + "</if>"
+            + "</if>"
             + "<if test='reqVO.metRequired != null'>AND s.met_required = #{reqVO.metRequired} </if>"
             + "ORDER BY s.week_start_date DESC, s.user_id ASC, s.calculation_version DESC"
             + "</script>")

@@ -5,6 +5,7 @@ import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceDayRowDO;
 import org.apache.ibatis.annotations.Mapper;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -19,6 +20,18 @@ public interface ForayAttendanceDayRowMapper extends BaseMapperX<ForayAttendance
     default List<ForayAttendanceDayRowDO> selectListBySummaryId(Long summaryId) {
         return selectList(new LambdaQueryWrapperX<ForayAttendanceDayRowDO>()
                 .eq(ForayAttendanceDayRowDO::getSummaryId, summaryId)
+                .orderByAsc(ForayAttendanceDayRowDO::getWorkDate));
+    }
+
+    /**
+     * 批量取多个版本下的全部逐日明细（周一 → 周日），供周视图分页一次性回填 days，避免逐行查询。
+     *
+     * @param summaryIds 结算版本编号；调用方需保证非空（{@code IN ()} 是非法 SQL）
+     */
+    default List<ForayAttendanceDayRowDO> selectListBySummaryIds(Collection<Long> summaryIds) {
+        return selectList(new LambdaQueryWrapperX<ForayAttendanceDayRowDO>()
+                .in(ForayAttendanceDayRowDO::getSummaryId, summaryIds)
+                .orderByAsc(ForayAttendanceDayRowDO::getSummaryId)
                 .orderByAsc(ForayAttendanceDayRowDO::getWorkDate));
     }
 
