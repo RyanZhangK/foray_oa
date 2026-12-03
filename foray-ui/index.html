@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN" class="dark" style="background: #1c1c1e; color-scheme: dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#1c1c1e" />
+    <title>Foray OA</title>
+    <!--
+      首屏即暗色（design-brief.md §6 / §9.6）：
+      1) <html class="dark"> + 内联 background 兜底 CSS 加载前的白屏（只此一行，不新增 token）。
+      2) 下面的脚本在解析 head 时最先执行，保证即使 HTML 被缓存成浅色快照、或 .dark 类被移除，
+         下一帧之前也已经是暗色。不访问 localStorage、不读后端，纯本地判断，不会拖慢首屏。
+    -->
+    <script>
+      ;(function () {
+        var root = document.documentElement
+        root.classList.add('dark')
+        root.style.colorScheme = 'dark'
+        root.style.backgroundColor = '#1c1c1e'
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,99 @@
+/**
+ * Foray OA — 字体加载（Noto Serif SC / 思源宋体，标题与首页工时数字用）
+ *
+ * 契约：docs/dev/demand/frontend.md §2 字体族 + design-brief.md §5
+ * 来源：@fontsource/noto-serif-sc（SIL OFL 1.1）子集，已 vendored 到 public/fonts/，
+ *       构建产物可直接部署到任意静态目录，运行时不请求外网域名 → 离线可用。
+ *
+ * 子集策略（compact 页面里衬线只出现在标题 / 一个数字 → 只加载标题会用的分片）：
+ *   - 字重 500（标题）与 600（首页工时数字）：每字重 6 个分片 113–118，是简体常用字主体。
+ *   - 拉丁字母与标点走 Georgia（系统字体，0 字节），故不引 latin 分片。
+ *   - ⚠ 未引入分片上的生僻字会回落到 Georgia 的衬线体 → 衬线只用于短标题，不放大段中文。
+ *   - 路径固定为 /fonts/*.woff2（与 index.html 同源于静态根，部署在子路径时同步改这里与前缀）。
+ */
+
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url('/fonts/noto-serif-sc-113-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url('/fonts/noto-serif-sc-114-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url('/fonts/noto-serif-sc-115-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url('/fonts/noto-serif-sc-116-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url('/fonts/noto-serif-sc-117-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url('/fonts/noto-serif-sc-118-500-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url('/fonts/noto-serif-sc-113-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url('/fonts/noto-serif-sc-114-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url('/fonts/noto-serif-sc-115-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url('/fonts/noto-serif-sc-116-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url('/fonts/noto-serif-sc-117-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url('/fonts/noto-serif-sc-118-600-normal.woff2') format('woff2');
+}

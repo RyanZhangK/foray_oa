@@ -1,0 +1,111 @@
+// Foray OA · sass 桥（只做"从 CSS 变量 → scss 变量"，不产出任何 CSS）
+//
+// 为什么要有它：vite.config.ts 对每个 <style lang="scss"> 注入 `@use "@/styles/tokens.scss" as *;`，
+// 组件里写 $space-4 / $density-row-height / $ease-out 时得到的是 var(--space-4) 这样的 CSS 变量引用，
+// 而不是编译期常量 —— 唯一真源仍然是 design-tokens.css，主题切换 / reduced-motion 压时长的
+// 机制不会被 sass 预处理"固化"进构建产物。
+//
+// 纪律（design-brief.md §9）：
+//   1. 这里只允许出现 var(--…) 赋值，不写任何裸 hex、裸 px（除非 token 里还没有对应项，此时先回 token 文件加）。
+//   2. @use 不会重复输出内容，组件之间共享同一份变量名，不需要再各自 @use。
+//   3. 颜色 / 字体族 token 一律直接写 var(--…)，不在 sass 里再起名，避免出现第二套命名。
+
+// ── 颜色（语义别名 → CSS 变量） ────────────────────────────────────────────
+$color-bg: var(--color-bg);
+$color-surface: var(--color-surface);
+$color-surface-raised: var(--color-surface-raised);
+$color-surface-sunken: var(--color-surface-sunken);
+$color-hover: var(--color-hover);
+$color-active: var(--color-active);
+$color-selected: var(--color-selected);
+
+$color-fg: var(--color-fg);
+$color-fg-secondary: var(--color-fg-secondary);
+$color-fg-disabled: var(--color-fg-disabled);
+
+$color-line: var(--color-line);
+$color-line-strong: var(--color-line-strong);
+
+$color-state-progress: var(--color-state-progress);
+$color-state-ok: var(--color-state-ok);
+$color-state-attention: var(--color-state-attention);
+$color-state-fault: var(--color-state-fault);
+$color-on-signal: var(--color-on-signal);
+$color-focus-ring: var(--color-focus-ring);
+
+// ── 字体 ────────────────────────────────────────────────────────────────────
+$font-serif: var(--font-serif);
+$font-sans: var(--font-sans);
+$font-mono: var(--font-mono);
+$font-numeric: var(--font-numeric);
+$measure: var(--measure);
+
+$font-size-11: var(--font-size-11);
+$font-size-12: var(--font-size-12);
+$font-size-13: var(--font-size-13);
+$font-size-15: var(--font-size-15);
+$font-size-17: var(--font-size-17);
+
+$font-weight-regular: var(--font-weight-regular);
+$font-weight-medium: var(--font-weight-medium);
+$font-weight-semi: var(--font-weight-semi);
+
+$line-height-tight: var(--line-height-tight);
+$line-height-body: var(--line-height-body);
+$line-height-ui: var(--line-height-ui);
+
+$letter-spacing-tight: var(--letter-spacing-tight);
+$letter-spacing-normal: var(--letter-spacing-normal);
+$letter-spacing-mono: var(--letter-spacing-mono);
+
+// ── 间距 / 密度 ─────────────────────────────────────────────────────────────
+$space-1: var(--space-1);
+$space-2: var(--space-2);
+$space-3: var(--space-3);
+$space-4: var(--space-4);
+$space-5: var(--space-5);
+$space-6: var(--space-6);
+$space-8: var(--space-8);
+$space-10: var(--space-10);
+
+$row-height: var(--density-row-height);
+$control-height: var(--density-control-height);
+$grid-gap: var(--density-gap);
+$grid-unit: var(--density-grid);
+
+// ── 圆角 ────────────────────────────────────────────────────────────────────
+$radius-sm: var(--radius-sm);
+$radius-md: var(--radius-md);
+$radius-lg: var(--radius-lg);
+$radius-pill: var(--radius-pill);
+
+// ── 布局 ────────────────────────────────────────────────────────────────────
+$sidebar-width: var(--layout-sidebar-width);
+$header-height: var(--layout-header-height);
+$content-max: var(--layout-content-max);
+$content-padding: var(--layout-content-padding);
+$bento-columns: var(--layout-bento-columns);
+$bento-min-cell: var(--layout-bento-min-cell);
+
+// ── 动效（只配颜色；时长走 CSS 变量，reduced-motion 时自动降到 1ms） ─────────
+$duration-fast: var(--duration-fast);
+$duration-base: var(--duration-base);
+$ease-out: var(--ease-out);
+$transition-color: var(--transition-color);
+
+// ── 其它 ────────────────────────────────────────────────────────────────────
+$blur-glass: var(--blur-glass);
+$backdrop-glass: var(--backdrop-glass);
+$elevation-float: var(--elevation-float);
+$elevation-sheet: var(--elevation-sheet);
+$size-status-dot: var(--size-status-dot);
+$size-nav-indicator: var(--size-nav-indicator);
+$z-sidebar: var(--z-sidebar);
+$z-overlay: var(--z-overlay);
+
+// 断点：唯一一处不是 var() 的量 —— sass 的 @media 不能读 CSS 变量。
+// 三档取自 design-tokens.css（改那边记得同步这里，grep 变量名就能找到）：
+//   --layout-bento-compact-breakpoint 1024px · --layout-bento-breakpoint-wide 1280px · -mid 768px
+$bp-compact: 1024px; // 日程页周视图（-layout-bento-compact-breakpoint）
+$bp-wide: 1280px; // Bento 四列下限（-layout-bento-breakpoint-wide）
+$bp-mobile: 768px; // Bento 两列下限 / 手机单列（-layout-bento-breakpoint-mid）

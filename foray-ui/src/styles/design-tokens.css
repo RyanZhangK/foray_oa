@@ -1,0 +1,234 @@
+/**
+ * Foray OA — design tokens（唯一真源）
+ * 契约：docs/dev/demand/frontend.md §2；推理过程：docs/design/designers-note.md
+ *
+ * 规则（不要在这里加"好看"的东西）：
+ *   1. 色相只来自状态：蓝=进行中 / 绿=满足 / 橙=将到期 / 红=失败。装饰只用 ink/slab/riser/白。
+ *   2. 层级靠明度差：ink(底) → slab(卡片) → riser(浮层/分组)。线只在必须分隔时出现。
+ *   3. 动效只改颜色，200ms ease-out；禁止位移/缩放（组件库动画在 element-theme.css 里做了"仅颜色"降级）。
+ *   4. 4px 栅格；compact 行高 44px；字级只取 11/12/13/15/17 五档（契约不设展示级字号）。
+ *   5. 衬线数字 + 系统色状态词 + 门槛条的组合只在首页"工时"格出现一次，数字 17px；其它地方回到正文级。
+ */
+
+:root {
+  /* ── color  基底（合同值 #1c1c1e / #2c2c2e / #3a3a3c） ───────────────── */
+  --color-bg: #1c1c1e;              /* 页面底 */
+  --color-surface: #2c2c2e;         /* 卡片：不透明，毛玻璃不用于卡片 */
+  --color-surface-raised: #3a3a3c;  /* 分组/悬浮块/日期格、选中态底色 */
+  --color-surface-sunken: #171719;  /* 表格斑马行、代码块；比 bg 低一档而不是高一档 */
+  --color-hover: rgba(255, 255, 255, 0.06);   /* 行/格 hover 叠加层 */
+  --color-active: rgba(255, 255, 255, 0.10);  /* 按下态叠加层 */
+  --color-selected: #3a3a3c;                  /* 选中项底色（不用蓝条） */
+  /* 导航指示条色量：色相永远是状态色（蓝=进行中），只用"面积"表达"这是我"，不是彩条底板（R3） */
+  --size-nav-indicator: 2px;
+
+  /* ── color  文字（白的不同浓度；实值见对比度表） ─────────────────────── */
+  --color-fg: rgba(255, 255, 255, 0.92);          /* 正文 ≈ #ededed，底色上 14.5:1 */
+  --color-fg-secondary: rgba(255, 255, 255, 0.66); /* 次要说明 ≈ #b7b7b8，卡片上 6.96:1 */
+  /* 弱说明（时间戳、单位、表头、页脚这类 11–12px 的辅助信息）：0.42 时在卡片上只有 3.76:1，
+     不满足正文 4.5:1，提到 0.52（≈4.9:1）。真正的禁用态另用 --color-fg-muted（WCAG 明确豁免）。 */
+  --color-fg-disabled: rgba(255, 255, 255, 0.52);
+  --color-fg-muted: rgba(255, 255, 255, 0.36);     /* 仅用于不可删除的占位说明 */
+  --color-fg-disabled-strong: rgba(255, 255, 255, 0.6); /* 禁用按钮上的字：raised 上 5.24:1，过 AA */
+
+  /* ── color  线（合同值：1px 白色 8%–12%） ─────────────────────────────── */
+  --color-line: rgba(255, 255, 255, 0.08);        /* 卡片轮廓 / 表格行线 */
+  --color-line-strong: rgba(255, 255, 255, 0.12); /* 输入框、分区标题下划线、焦点容器 */
+
+  /* ── color  系统色（合同值，只做状态，不做装饰） ──────────────────────── */
+  --color-blue: #0a84ff;
+  --color-green: #30d158;
+  --color-orange: #ff9f0a;
+  --color-red: #ff453a;
+
+  /* 状态别名：组件只准用这组，不直接写色相名 */
+  --color-state-progress: var(--color-blue);   /* 进行中 / 已批准 */
+  --color-state-ok: var(--color-green);        /* 满足 / 已通过 / 已完成 */
+  --color-state-attention: var(--color-orange);/* 将到期 / 待处理 / 欠工时 */
+  --color-state-fault: var(--color-red);       /* 失败 / 驳回 / 超期 */
+
+  /* 系统色作小号文字时的可读版本（合同色在 #2c2c2e 上 <4.5:1 时的替身） */
+  --color-on-surface-progress: #4da3ff;        /* ≈ 5.31:1 */
+  --color-on-surface-ok: var(--color-green);   /* 6.89:1，无需替身 */
+  --color-on-surface-attention: var(--color-orange); /* 6.78:1 */
+  --color-on-surface-fault: #ff6b62;           /* ≈ 5.00:1 */
+
+  /* 系统色作 底 上的文字（徽章）时统一用深墨，不用白 */
+  --color-on-signal: #1c1c1e;
+
+  /* 状态点尺寸、焦点、选区 */
+  --size-status-dot: 6px;
+  --color-focus-ring: #0a84ff;                 /* 仅作 2px 外轮廓，不进布局 */
+  --color-selection-bg: rgba(10, 132, 255, 0.30);
+
+  /* ── 毛玻璃（只允许：侧边栏、浮层） ─────────────────────────────────────── */
+  --color-glass: rgba(28, 28, 30, 0.8);
+  --color-glass-raise: rgba(44, 44, 46, 0.82);
+  --blur-glass: blur(40px);     /* 合同值：只配 --color-glass 用在侧栏/浮层 */
+  --blur-glass-raise: blur(40px);
+  --backdrop-glass: saturate(180%) var(--blur-glass); /* 可选饱和补偿，默认不叠暗色遮罩 */
+  /* 移动端抽屉：侧栏底在 8% 白分隔线上"横向"分层（顶缘一线 + 下滑柔影指向它覆盖的内容），
+     与浮层同一种"窗口光"语言（--elevation-float），不是黑阴影装饰。只在 <768px 的抽屉上使用。 */
+  --elevation-sheet: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+
+  /* ── font  族（标题衬线：Noto Serif SC / Georgia；正文：SF Pro Text） ─── */
+  --font-serif: Georgia, 'Noto Serif SC', 'Songti SC', 'STSong', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue',
+    'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas,
+    'Liberation Mono', monospace;
+
+  /* ── font  字级（compact 契约 11–17px，只有这五档，不设展示级字号） ─────── */
+  --font-size-11: 11px;  /* 表格辅助、单位、角标 */
+  --font-size-12: 12px;  /* 次要标签、caption、状态词 */
+  --font-size-13: 13px;  /* 正文：表格单元格、说明、日历/报表数值 */
+  --font-size-15: 15px;  /* 卡片标题、表单输入 */
+  --font-size-17: 17px;  /* 页面标题 / 分区衬线标题 / 首页工时数字（字级上限） */
+
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;  /* 表格数值、选中项 */
+  --font-weight-semi: 600;    /* 衬线标题/数字；500+600 两档均有真实字体文件，避免合成加粗把中文衬线糊掉 */
+
+  --line-height-tight: 1.2;   /* 标题、数字 */
+  --line-height-body: 1.6;    /* 正文（衬线文本行距更宽） */
+  --line-height-ui: 1.4;      /* 表格/表单紧凑块 */
+
+  --letter-spacing-tight: -0.01em;  /* 17px 衬线标题/数字 */
+  --letter-spacing-normal: 0;
+  --letter-spacing-mono: 0.01em;    /* SF Mono 小号数值 */
+
+  --font-numeric: tabular-nums lining-nums; /* 数字一律等宽对齐，不用旧式数字 */
+  --measure: 68ch;                          /* 正文最大行长 */
+
+  /* ── space  4px 栅格 ───────────────────────────────────────────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  --density-row-height: 44px;   /* compact 行高（合同值） */
+  --density-control-height: 32px; /* 按钮/输入框（44px 行内放得下） */
+  --density-gap: 12px;          /* Bento 格间距 = space-3 */
+  --density-grid: 4px;          /* 所有间距必须是它的整数倍 */
+
+  /* ── radius ─────────────────────────────────────────────────────────────── */
+  --radius-sm: 6px;    /* 标签/小控件 */
+  --radius-md: 8px;    /* 输入框、按钮 */
+  --radius-lg: 12px;   /* 卡片：唯一一档大圆角 */
+  --radius-pill: 999px;/* 状态点、分段控件 */
+
+  /* ── layout  Bento 骨架 ────────────────────────────────────────────────── */
+  --layout-sidebar-width: 240px;          /* 合同值 */
+  --layout-header-height: 44px;
+  --layout-content-max: 1440px;
+  --layout-content-padding: 24px;
+  --layout-bento-columns: 12;
+  --layout-bento-min-cell: 240px;
+  --layout-bento-compact-breakpoint: 1024px; /* 日程页周视图用：< 1024 两天一列（§12 未覆盖此页） */
+  /* 首页 Bento 三档（design-brief §12.1）：≥1280 四列 / 768–1279 两列 / <768 单列 */
+  --layout-bento-columns-wide: 4;
+  --layout-bento-columns-mid: 2;
+  --layout-bento-breakpoint-wide: 1280px;
+  --layout-bento-breakpoint-mid: 768px;
+
+  /* ── duration  200ms ease-out，仅颜色 ─────────────────────────────────── */
+  --duration-fast: 120ms;  /* hover/按下这类高频反馈 */
+  --duration-base: 200ms;  /* 合同值：默认 */
+  --duration-ui: 200ms;    /* 组件状态切换（同 base，供覆写层语义化引用） */
+  --ease-out: cubic-bezier(0.25, 0.1, 0.25, 1); /* CSS ease-out */
+  --ease-out-exit: cubic-bezier(0, 0, 0.58, 1); /* 退出曲线，同样只配颜色 */
+  --transition-color: color var(--duration-base) var(--ease-out),
+    background-color var(--duration-base) var(--ease-out),
+    border-color var(--duration-base) var(--ease-out),
+    fill var(--duration-base) var(--ease-out);
+
+  /* ── z ─────────────────────────────────────────────────────────────────── */
+  --z-sidebar: 100;
+  --z-overlay: 200;
+  --z-dialog: 300;
+  --z-toast: 400;
+
+  /* ── elevation：暗色下用"更亮一层"表达浮起，不用黑阴影 ─────────────────── */
+  --elevation-flat: none;
+  --elevation-float: 0 1px 0 rgba(255, 255, 255, 0.06) inset; /* 浮层上缘一线白，模拟窗口光 */
+}
+
+/* ── 基础层（只做 token 落地，不含业务组件样式） ───────────────────────────── */
+:root {
+  color-scheme: dark;
+}
+
+html {
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-13);
+  line-height: var(--line-height-ui);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  min-height: 100vh;
+}
+
+::selection {
+  background: var(--color-selection-bg);
+  color: var(--color-fg);
+}
+
+/* 焦点可见：2px 蓝色外轮廓（只用颜色与轮廓宽度，不改尺寸 → 不触发重排位移）。
+ * 只写一条普通规则（不用 !important）：元素一旦匹配 :focus-visible，作者的这条样式
+ * 就会压过浏览器给 a/button 的 UA 焦点环；!important 反而会盖掉组件自己按状态改的环色。 */
+:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-base: 1ms;
+    --duration-fast: 1ms;
+    --duration-ui: 1ms;
+  }
+
+  /*
+   * 兜底层：把 token 时长写成字面量的过渡（或第三方 CSS 里的过渡）统一归零。
+   * 位移与缩放一律去掉 —— 降级后不留"滑一下"。
+   * 组件里显式写的 transition 仍保留各自意图，这条只是全局保险。
+   */
+  *,
+  *::before,
+  *::after {
+    transition-duration: 1ms !important;
+    transition-delay: 0s !important;
+    animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 文字工具类：三处会被反复用到，放进 token 层避免业务页各写一份 */
+.text-serif {
+  font-family: var(--font-serif);
+  letter-spacing: var(--letter-spacing-tight);
+}
+
+.text-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+  letter-spacing: var(--letter-spacing-mono);
+}
+
+.text-prose {
+  font-size: var(--font-size-13);
+  line-height: var(--line-height-body);
+  max-width: var(--measure);
+}

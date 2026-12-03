@@ -1,0 +1,38 @@
+{
+  "name": "foray-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Foray OA 前端（Vue 3 + TypeScript + Vite + Element Plus，暗色 macOS 毛玻璃）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "build:only": "vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write \"src/**/*.{ts,vue,css,scss}\""
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.1",
+    "axios": "^1.7.9",
+    "element-plus": "^2.14.9",
+    "pinia": "^2.3.1",
+    "vue": "^3.5.46",
+    "vue-router": "^4.6.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.4",
+    "@types/node": "^22.20.7",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "eslint": "^9.39.4",
+    "eslint-plugin-vue": "^9.33.0",
+    "prettier": "^3.10.1",
+    "sass": "^1.108.2",
+    "typescript": "~5.6.3",
+    "typescript-eslint": "^8.74.0",
+    "vite": "^5.4.21",
+    "vue-tsc": "^2.2.12"
+  }
+}
