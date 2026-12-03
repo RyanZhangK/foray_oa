@@ -1,11 +1,15 @@
 package cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+
+import static cn.iocoder.yudao.framework.common.util.date.DateUtils.FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND;
+import static cn.iocoder.yudao.framework.common.util.date.DateUtils.TIME_ZONE_DEFAULT;
 
 /**
  * 采购申请 Response VO
@@ -52,7 +56,8 @@ public class ProcurementApplicationRespVO {
     @Schema(description = "终结原因")
     private String reason;
 
-    @Schema(description = "创建时间")
+    @Schema(description = "创建时间", example = "2027-01-01 10:00:00")
+    @JsonFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, timezone = TIME_ZONE_DEFAULT)
     private LocalDateTime createTime;
 
     @Schema(description = "明细列表")

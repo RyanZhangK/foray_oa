@@ -1,10 +1,13 @@
 package cn.iocoder.yudao.module.foray.procurement.controller.admin.invoice.vo;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+
+import static cn.iocoder.yudao.framework.common.util.date.DateUtils.FORMAT_YEAR_MONTH_DAY;
 
 /**
  * 采购发票保存 Request VO
@@ -33,7 +36,8 @@ public class ProcurementInvoiceSaveVO {
     @Schema(description = "发票号码", example = "12345678")
     private String invoiceNo;
 
-    @Schema(description = "开票日期")
+    @Schema(description = "开票日期", example = "2027-01-01")
+    @JsonFormat(pattern = FORMAT_YEAR_MONTH_DAY)
     private LocalDate invoiceDate;
 
     @Schema(description = "发票金额", example = "3750.00")

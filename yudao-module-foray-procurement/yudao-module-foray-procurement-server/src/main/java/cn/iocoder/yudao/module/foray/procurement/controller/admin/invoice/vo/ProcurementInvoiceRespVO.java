@@ -1,11 +1,16 @@
 package cn.iocoder.yudao.module.foray.procurement.controller.admin.invoice.vo;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+
+import static cn.iocoder.yudao.framework.common.util.date.DateUtils.FORMAT_YEAR_MONTH_DAY;
+import static cn.iocoder.yudao.framework.common.util.date.DateUtils.FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND;
+import static cn.iocoder.yudao.framework.common.util.date.DateUtils.TIME_ZONE_DEFAULT;
 
 /**
  * 采购发票 Response VO
@@ -31,7 +36,8 @@ public class ProcurementInvoiceRespVO {
     @Schema(description = "发票号码", example = "12345678")
     private String invoiceNo;
 
-    @Schema(description = "开票日期")
+    @Schema(description = "开票日期", example = "2027-01-01")
+    @JsonFormat(pattern = FORMAT_YEAR_MONTH_DAY)
     private LocalDate invoiceDate;
 
     @Schema(description = "发票金额", example = "3750.00")
@@ -49,7 +55,8 @@ public class ProcurementInvoiceRespVO {
     @Schema(description = "备注")
     private String remark;
 
-    @Schema(description = "创建时间")
+    @Schema(description = "创建时间", example = "2027-01-01 10:00:00")
+    @JsonFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, timezone = TIME_ZONE_DEFAULT)
     private LocalDateTime createTime;
 
 }
