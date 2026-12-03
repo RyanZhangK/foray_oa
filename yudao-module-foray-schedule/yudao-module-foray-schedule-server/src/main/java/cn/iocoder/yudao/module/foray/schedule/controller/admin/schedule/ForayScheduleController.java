@@ -159,7 +159,8 @@ public class ForayScheduleController {
     }
 
     @GetMapping("/list-by-user-and-period")
-    @Operation(summary = "获得指定用户在时间范围内的日程", description = "userId 缺省为当前登录用户")
+    @Operation(summary = "获得指定用户在时间范围内的日程",
+            description = "userId 缺省为当前登录用户；结果按可读范围过滤，非管理员只能看到自己可读的日程")
     @Parameter(name = "userId", description = "用户编号，缺省当前登录用户")
     @Parameter(name = "rangeStart", description = "范围起点（含）", required = true)
     @Parameter(name = "rangeEnd", description = "范围终点（含）", required = true)
@@ -168,6 +169,7 @@ public class ForayScheduleController {
             @RequestParam(value = "userId", required = false) Long userId,
             @RequestParam("rangeStart") LocalDateTime rangeStart,
             @RequestParam("rangeEnd") LocalDateTime rangeEnd) {
+        // 可读过滤统一在 Service 内完成，避免适配层与 Controller 各写一套口径
         List<ForayScheduleDO> list = scheduleService.getScheduleListByUserAndTimeRange(userId, rangeStart, rangeEnd);
         return success(buildRespVOList(list));
     }

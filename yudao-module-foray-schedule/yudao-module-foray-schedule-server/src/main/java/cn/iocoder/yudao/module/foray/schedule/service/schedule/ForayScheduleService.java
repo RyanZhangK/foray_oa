@@ -52,6 +52,10 @@ public interface ForayScheduleService {
 
     /**
      * 按用户 + 时间窗取有效日程（重叠语义）。
+     *
+     * <p>{@code userId} 允许指定他人，但返回结果会按当前登录用户的可读范围过滤：
+     * 管理员全量可见，其他人只保留自己可读（负责人 / 参与人）的日程。
+     * 调用方无需（也不应）再做一次过滤。
      */
     List<ForayScheduleDO> getScheduleListByUserAndTimeRange(Long userId, LocalDateTime rangeStart,
                                                             LocalDateTime rangeEnd);

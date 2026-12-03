@@ -125,10 +125,15 @@ class ProcurementContractTest {
         Path sql = Path.of("..", "..", "sql/mysql/foray_procurement.sql").normalize();
         assertTrue(Files.exists(sql), "缺少 SQL：" + sql.toAbsolutePath());
         String content = Files.readString(sql, StandardCharsets.UTF_8).toLowerCase();
-        // 唯一键：申请编号、流程实例号、编号流水
+        // 唯一键：申请编号、编号流水
         assertTrue(content.contains("uk_application_no"), "缺少 application_no 唯一键");
-        assertTrue(content.contains("uk_process_instance_id"), "缺少 process_instance_id 唯一键");
         assertTrue(content.contains("uk_code_seq_season_abbr"), "缺少编号流水唯一键");
+        // process_instance_id 刻意不做唯一键：提交中会用同一个哨兵值占位，
+        // 加唯一键会让两张单并发提交时第二张直接撞键报错；防重复提交靠的是
+        // updateBusinessStatusIfCurrent 的 process_instance_id IS NULL 条件更新。
+        assertFalse(content.contains("uk_process_instance_id"),
+                "process_instance_id 不能建唯一键：提交中哨兵值会让并发提交撞键");
+        assertTrue(content.contains("idx_application_process_instance"), "缺少 process_instance_id 普通索引");
         // 审计字段与租户字段
         for (String column : List.of("tenant_id", "creator", "create_time", "updater", "update_time", "deleted",
                 "total_amount", "business_status", "process_instance_id", "quantity", "unit_price", "file_url")) {

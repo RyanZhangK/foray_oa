@@ -303,8 +303,17 @@ public class ForayScheduleServiceImpl implements ForayScheduleService {
     public List<ForayScheduleDO> getScheduleListByUserAndTimeRange(Long userId, LocalDateTime rangeStart,
                                                                    LocalDateTime rangeEnd) {
         validateRange(rangeStart, rangeEnd);
-        Long targetUserId = userId != null ? userId : requireLoginUserId();
-        return scheduleMapper.selectListByUserAndTimeRange(targetUserId, rangeStart, rangeEnd);
+        Long loginUserId = requireLoginUserId();
+        Long targetUserId = userId != null ? userId : loginUserId;
+        List<ForayScheduleDO> list = scheduleMapper.selectListByUserAndTimeRange(targetUserId, rangeStart, rangeEnd);
+        // 数据隔离：userId 允许指定他人，但「有 query 权限」不等于「能看别人日程的标题」。
+        // 与 /list-by-time-range、/summary 保持同一套口径，逐条走 canRead 过滤。
+        if (permissionService.isAdmin()) {
+            return list;
+        }
+        return list.stream()
+                .filter(item -> permissionService.canRead(item, loginUserId))
+                .toList();
     }
 
     @Override

@@ -57,7 +57,18 @@ yudao:
 
 xxl:
   job:
-    enabled: ${FORAY_XXL_JOB_ENABLED:false} # 测试环境默认不起调度中心；提醒 Job 由其触发
+    enabled: ${FORAY_XXL_JOB_ENABLED:false} # 测试环境没有调度中心；@XxlJob 只注册不触发，真正干活的是下面的进程内调度器
+
+# 进程内调度器：XXL-Job 调度中心缺位时，用它触发日程提醒与考勤周结算。
+# 接入 xxl-job-admin 后必须把 enabled 改成 false，否则同一个 Job 会被触发两次。
+# 两个 Job 自身幂等（提醒按 claim 抢占、周结算按指纹判重），重叠不会重复投放，但不能当常态。
+foray:
+  scheduler:
+    in-process:
+      enabled: ${FORAY_IN_PROCESS_JOB_ENABLED:true}
+      reminder-cron: "0 * * * * ?" # 提醒精度是分钟级，跑稀了「提前 5 分钟」会迟到
+      settle-cron: "0 * * * * ?"   # 周结算按周幂等，跨周后下一次自愈，不必等满一周
+
 --- #################### 微信开放平台（基座 starter 的硬性依赖） ####################
 
 # wx-java-mp / wx-java-miniapp 的 autoconfiguration 是 @Configuration，不是 @ConditionalOnProperty，

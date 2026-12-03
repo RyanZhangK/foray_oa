@@ -481,6 +481,46 @@ class ForayScheduleServiceImplTest {
     }
 
     @Test
+    @DisplayName("getScheduleListByUserAndTimeRange：普通用户查他人时只保留自己可读的日程（防越权读取）")
+    void getScheduleListByUserAndTimeRange_normalUser_filtersUnreadable() {
+        LocalDateTime start = LocalDateTime.of(2026, 3, 1, 0, 0);
+        LocalDateTime end = LocalDateTime.of(2026, 3, 31, 23, 59);
+        ForayScheduleDO mine = existingSchedule();
+        ForayScheduleDO othersPrivate = existingSchedule();
+        othersPrivate.setId(88L);
+        othersPrivate.setName("别人的私密日程");
+        when(scheduleMapper.selectListByUserAndTimeRange(TARGET_OWNER_ID, start, end))
+                .thenReturn(List.of(mine, othersPrivate));
+        when(permissionService.isAdmin()).thenReturn(false);
+        when(permissionService.canRead(mine, OWNER_ID)).thenReturn(true);
+        when(permissionService.canRead(othersPrivate, OWNER_ID)).thenReturn(false);
+
+        List<ForayScheduleDO> result = scheduleService.getScheduleListByUserAndTimeRange(TARGET_OWNER_ID, start, end);
+
+        // 关键断言：别人的私密日程不能通过「指定 userId」这条路径漏出来
+        assertEquals(1, result.size());
+        assertSame(mine, result.get(0));
+        verify(permissionService, never()).validateRead(any(), any());
+    }
+
+    @Test
+    @DisplayName("getScheduleListByUserAndTimeRange：管理员查他人时不做过滤，全量返回")
+    void getScheduleListByUserAndTimeRange_admin_noFilter() {
+        LocalDateTime start = LocalDateTime.of(2026, 3, 1, 0, 0);
+        LocalDateTime end = LocalDateTime.of(2026, 3, 31, 23, 59);
+        ForayScheduleDO othersPrivate = existingSchedule();
+        othersPrivate.setId(88L);
+        when(scheduleMapper.selectListByUserAndTimeRange(TARGET_OWNER_ID, start, end))
+                .thenReturn(List.of(othersPrivate));
+        when(permissionService.isAdmin()).thenReturn(true);
+
+        List<ForayScheduleDO> result = scheduleService.getScheduleListByUserAndTimeRange(TARGET_OWNER_ID, start, end);
+
+        assertEquals(1, result.size());
+        verify(permissionService, never()).canRead(any(), any());
+    }
+
+    @Test
     @DisplayName("getScheduleListByTimeRange：未登录抛 SCHEDULE_NOT_LOGIN / 倒挂抛 RANGE_INVALID")
     void rangeQueries_validate() {
         assertServiceException(ErrorCodeConstants.SCHEDULE_TIME_RANGE_INVALID,
