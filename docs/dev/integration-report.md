@@ -7,7 +7,7 @@
 
 ## 0. 一句话结论
 
-**可以进下一阶段（继续开发），但暂不建议对外放量。** 六个契约问题（M2–M6 + 补卡）已全部修复并在 NAS 部署后的同版本 jar 上逐条 curl 复验；三大域闭环（日程 / 考勤 / 采购）在真实后端 + 无头 Chrome 上走通，采购「新建即提交」以 MySQL 里 `business_status=1` 为准，抓包证明真的发了 `submit`；`USE_MOCK` 只剩一处、默认 false，日志页失败不再回落假数据（拔掉 proxy 后 4 个页面全部报错无假数据）。卡点是三件已记录、不在本次范围的事：①BPM 只在流程结束时回调，`APPROVING(2)` 恒为 0，「审批在途」实际等于「已提交」（L-1）；②仓库里 `foray-ui/` 与 NAS 上跑的 jar 的源码此前均未入库，本次按域补了 commit，但 NAS jar 与仓库 HEAD 的对应关系只靠 sha256 记录（L-2）；③请假 / 值日 / 发票只有接口没有页面（L-3，原本就不在范围）。
+**可以进下一阶段（继续开发），但暂不建议对外放量。** 六个契约问题（M2–M6 + 补卡）已全部修复并在 NAS 部署后的同版本 jar 上逐条 curl 复验；三大域闭环（日程 / 考勤 / 采购）在真实后端 + 无头 Chrome 上走通，采购「新建即提交」以 MySQL 里 `business_status=1` 为准，抓包证明真的发了 `submit`；`USE_MOCK` 只剩一处、默认 false，四个页面失败都不再回落假数据（拔掉 proxy 后 4 个页面全部报错无假数据）。卡点是三件已记录、不在本次范围的事：①BPM 只在流程结束时回调，`APPROVING(2)` 恒为 0，「审批在途」实际等于「已提交」（L-1）；②仓库里 `foray-ui/` 与 NAS 上跑的 jar 的源码此前均未入库，本次按域补了 commit，但 NAS jar 与仓库 HEAD 的对应关系只靠 sha256 记录（L-2）；③请假 / 值日 / 发票只有接口没有页面（L-3，原本就不在范围）。
 
 ## 1. 联调路线：选 A（直连 NAS）
 
@@ -21,7 +21,7 @@
 
 `foray-ui/vite.config.ts` 改动说明：`changeOrigin: true` 下同源转发不触发预检，后端 CORS 对任意 Origin 回显且允许 credentials，直连可行。
 
-## 2. 六大契约修复（M2–M6）
+## 2. 契约修复（M2–M6 + 补卡接口）
 
 修复前后用同一台 NAS 实测。修前的输出在 §2.1 的「修前」列，修后的原始输出在 `§4 附录 A`。
 
@@ -30,7 +30,7 @@
 | # | 问题 | 后端位置 | 修法 | 修前 | 修后 |
 |---|---|---|---|---|---|
 | M2 | 日程三处时间区间参数只认 ISO | `ForayScheduleController.java`（`list-by-time-range` / `list-by-user-and-period` / `summary` 三处，审计说 2 处，实际 3 处） | 每处 `@RequestParam(...) @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"})`，空格与 ISO 同注解双格式，不改前端 | `code 400 请求参数类型错误:Method parameter 'rangeStart'` | 空格 / ISO 均 `code 0` |
-| M3 | 打卡分页按时间过滤永远 400 | `ForayAttendancePunchPageReqVO.java` 的 `punchTime` | `@JsonFormat` → `@DateTimeFormat(pattern + fallbackPatterns)`（GET query 走的是 Spring 的 ConversionService，Jackson 注解不生效） | `code 400 Failed to convert property value of type 'java.lang.String[]' to required type 'java.time.LocalDateTime[]' for property 'punchTime'` | `code 0`，total=11 |
+| M3 | 打卡分页按时间过滤永远 400 | `ForayAttendancePunchPageReqVO.java` 的 `punchTime` | `@JsonFormat` → `@DateTimeFormat(pattern + fallbackPatterns)`（GET query 走的是 Spring 的 ConversionService，Jackson 注解不生效） | `code 400 Failed to convert property value of type 'java.lang.String[]' to required type 'java.time.LocalDateTime[]' for property 'punchTime'` | `code 0`，total=13 |
 | M4 | `week/my` 不传 `weekStart` → 500 | `ForayAttendanceWeekServiceImpl.getMyWeek` | `weekStart != null ? weekStart : LocalDate.now(ForayAttendanceCalculator.ZONE)`，按业务时区补本周（与 Controller `@Parameter` 的「不传默认本周」一致） | `{"code":500,"msg":"系统异常"}` | `code 0`，`weekStartDate=2026-11-30` / `weekEndDate=2026-12-06` |
 | M5 | `week/page`、`week/versions` 返回 DO，`settled/requiredHours/days` 全 null | `ForayAttendanceWeekController` + `ForayAttendanceWeekServiceImpl` + `ForayAttendanceWeeklySummaryMapper` | Controller 不再用 `ForayAttendanceConvert` 循环转 DO（那正是字段全 null 的根因），Service 新增 `buildWeekViews`/`fillSnapshotView` 复用 `week/my` 的口径，一次 batch 回填 days / 请假 / 值日（固定 3 条 SQL，无 N+1）；`weekStartDate` 单值时的 `BETWEEN [0] AND [1]` 改为「`>= [0]`，传了第二个值才加 `<= [1]`」 | `settled:null, requiredHours:null, days:null`；单值 `weekStartDate` 500 | `settled:true, summaryId:10, settledAt:"2026-12-03 22:05:39", requiredHours:30.0, days:7条` |
 | M6 | 采购响应 `createTime` 是毫秒数字 | `ProcurementApplicationRespVO.createTime`、`ProcurementInvoiceRespVO.invoiceDate/createTime`、`ProcurementInvoiceSaveVO.invoiceDate` | 按 yudao 标准补 `@JsonFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, timezone = TIME_ZONE_DEFAULT)` 等；**不改** `application.yaml` 的 `write-dates-as-timestamps`（会波及其它模块） | `"createTime":1796184136000` | `"createTime":"2026-12-03 22:09:33"` |
