@@ -40,7 +40,8 @@ final class ForayAttendanceConvertSupport {
                                              ForayAttendanceRuleService ruleService) {
         LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart);
         LocalDate end = start.plusDays(ForayAttendanceCalculator.WEEK_DAYS - 1L);
-        int requiredMinutes = ruleService.getRequiredMinutesPerWeek();
+        // 档位按人解析（与结算路径同一个入口），否则预览与结算会给出两个人的阈值
+        int baseRequiredMinutes = ruleService.resolveForUser(userId).minutes();
         List<ForayAttendancePunchDO> punches = punchMapper.selectListByUserIdAndTimeRange(userId,
                 ForayAttendanceCalculator.pairWindowBegin(start),
                 ForayAttendanceCalculator.weekEndExclusive(start));
@@ -49,6 +50,8 @@ final class ForayAttendanceConvertSupport {
         for (ForayAttendanceLeaveDO leave : leaves) {
             leaveDates.add(leave.getLeaveDate());
         }
+        // 请假折算：预览与结算必须同口径，否则「未结算时显示达标、结算后变不达标」
+        int requiredMinutes = ForayAttendanceWeekServiceImpl.effectiveMinutesOf(baseRequiredMinutes, leaveDates, start);
         List<ForayAttendancePunchEvent> events = new ArrayList<>(punches.size());
         for (ForayAttendancePunchDO punch : punches) {
             events.add(ForayAttendancePunchEvent.of(punch.getId(), punch.getPunchTime(), punch.getPunchType()));
@@ -66,6 +69,8 @@ final class ForayAttendanceConvertSupport {
         respVO.setSettled(false);
         respVO.setWorkedHours(summary.totalHours());
         respVO.setWorkedMinutes(summary.totalMinutes());
+        // 预览不落库，但两个阈值都要给：前端「档位 30 小时 / 本周要求 24 小时」两个数字都要能显示
+        respVO.setBaseRequiredMinutes(baseRequiredMinutes);
         respVO.setRequiredMinutesPerWeek(requiredMinutes);
         respVO.setRequiredHours(summary.threshold());
         respVO.setMetRequired(summary.ok());

@@ -27,8 +27,8 @@ import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendancePunchMa
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceSettlementLogMapper;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceWeeklySummaryMapper;
 import cn.iocoder.yudao.module.foray.attendance.service.duty.ForayAttendanceDutyService;
+import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleResolution;
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleService;
-import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleServiceImpl;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -38,10 +38,13 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -100,11 +103,9 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
     @Transactional(rollbackFor = Exception.class)
     public ForayAttendanceWeeklySummaryDO settleUserWeek(Long userId, LocalDate weekStart, Integer source) {
         LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart);
-        // 1) 规则：阈值来自规则表，纯函数只接收参数（不在代码里写死 30 小时）
-        ForayAttendanceRuleDO rule = ruleService.getEffectiveRule();
-        int requiredMinutes = rule == null || rule.getRequiredMinutesPerWeek() == null
-                ? ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES
-                : rule.getRequiredMinutesPerWeek();
+        // 1) 档位：阈值来自「按人解析出的档位」，纯函数只接收参数（不在代码里写死 30 小时）
+        ForayAttendanceRuleResolution resolution = ruleService.resolveForUser(userId);
+        int baseRequiredMinutes = resolution.minutes();
         // 2) 打卡与请假：本周的全部事实
         List<ForayAttendancePunchDO> punches = punchMapper.selectListByUserIdAndTimeRange(userId,
                 ForayAttendanceCalculator.pairWindowBegin(start),
@@ -115,7 +116,10 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         for (ForayAttendanceLeaveDO leave : leaves) {
             leaveDates.add(leave.getLeaveDate());
         }
-        // 3) 纯函数：把事实换算成结论（可复现，无 IO）
+        // 3) 请假折算阈值。折算必须放在这一层：它同时看得到「档位」和「本周请假列表」，
+        //    而 Calculator 是纯函数，只认传进来的 requiredMinutes（规格 §5：不在纯函数里查规则）
+        int requiredMinutes = effectiveMinutesOf(baseRequiredMinutes, leaveDates, start);
+        // 4) 纯函数：把事实换算成结论（可复现，无 IO）
         List<ForayAttendancePunchEvent> events = new ArrayList<>(punches.size());
         for (ForayAttendancePunchDO punch : punches) {
             events.add(ForayAttendancePunchEvent.of(punch.getId(), punch.getPunchTime(), punch.getPunchType()));
@@ -126,15 +130,15 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         ForayAttendanceWeekSummary summary = ForayAttendanceCalculator.calcWeek(sessions, leaveDates, start,
                 requiredMinutes, BigDecimal.ZERO, BigDecimal.ZERO);
         String fingerprint = ForayAttendanceCalculator.fingerprint(sessions, leaveDates);
-        // 4) 幂等：指纹 + 规则都没变 → 复用已有版本，不新增
+        // 5) 幂等：与「最新版本」比对指纹 + 档位，完全一致才复用，否则追加版本（见 Mapper 的 P0-1 说明）
         ForayAttendanceWeeklySummaryDO existing = summaryMapper.selectByFingerprint(userId, start,
-                requiredMinutes, fingerprint);
+                resolution.ruleId(), baseRequiredMinutes, requiredMinutes, fingerprint);
         if (existing != null) {
             log.info("[settleUserWeek][用户({}) 周({}) 指纹({}) 未变，复用版本({})]",
                     userId, start, shortHex(fingerprint), existing.getCalculationVersion());
             return existing;
         }
-        // 5) 追加版本
+        // 6) 追加版本
         Integer maxVersion = 0;
         List<ForayAttendanceWeeklySummaryDO> versions = summaryMapper.selectListByUserIdAndWeekStart(userId, start);
         for (ForayAttendanceWeeklySummaryDO version : versions) {
@@ -149,9 +153,12 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                 .weekEndDate(summary.weekEnd())
                 .calculationVersion(maxVersion + 1)
                 // L1：规则表整行缺失时写 0 哨兵而不是 NULL——快照必须能回答「这条结论用了哪条规则」，
-                // NULL 既不可追溯，也让 rule_id NOT NULL 的约束落空
-                .ruleId(rule == null || rule.getId() == null
-                        ? ForayAttendanceRuleServiceImpl.FALLBACK_RULE_ID : rule.getId())
+                // NULL 既不可追溯，也让 rule_id NOT NULL 的约束落空（哨兵值由 resolveForUser 统一给出）
+                .ruleId(resolution.ruleId())
+                // 两列语义不同，都要写：
+                // base = 档位原值（未折算），required = 本周实际适用（已按请假折算）。
+                // 只存折算后的值，就没法回答「这周本来该干多少」，也没法区分「档位变了」和「请了假」
+                .baseRequiredMinutesPerWeek(baseRequiredMinutes)
                 .requiredMinutesPerWeek(requiredMinutes)
                 .workedMinutes(summary.totalMinutes())
                 .workedHours(summary.totalHours())
@@ -176,7 +183,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
             }
             return winner;
         }
-        // 6) 逐日明细：同一版本固定 7 行，与 summary 一一对应
+        // 7) 逐日明细：同一版本固定 7 行，与 summary 一一对应
         Set<LocalDate> leaveSet = new LinkedHashSet<>(leaveDates);
         for (ForayAttendanceDayRow dayRow : summary.dayRows()) {
             ForayAttendanceDayRowDO rowDO = ForayAttendanceDayRowDO.builder()
@@ -195,9 +202,11 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                 log.debug("[settleUserWeek][用户({}) 日期({}) 为请假]", userId, dayRow.day());
             }
         }
-        log.info("[settleUserWeek][用户({}) 周({}) 新增版本({})：{} 分钟 / 要求 {} 分钟，达标={}，异常 {} 天]",
+        log.info("[settleUserWeek][用户({}) 周({}) 新增版本({})：{} 分钟 / 要求 {} 分钟（档位 {}，规则 {} 命中 {}），"
+                        + "达标={}，异常 {} 天]",
                 userId, start, record.getCalculationVersion(), summary.totalMinutes(), requiredMinutes,
-                summary.ok(), summary.anomalyCount());
+                baseRequiredMinutes, resolution.ruleId(), resolution.matchedBy(), summary.ok(),
+                summary.anomalyCount());
         return record;
     }
 
@@ -483,6 +492,10 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                 summary.getRequiredMinutesPerWeek() == null
                         ? ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES
                         : summary.getRequiredMinutesPerWeek()));
+        // 阈值分级新增字段（契约 §3）：档位原值与折后天数并列给出，
+        // 前端才能解释「为什么本周要求是 24 小时而不是 30 小时」
+        respVO.setBaseRequiredMinutes(baseMinutesOf(summary));
+        respVO.setLeaveWorkdays(leaveWorkdaysOf(leaveDates, summary.getWeekStartDate()));
         respVO.setLeaveDates(leaveDates);
         if (!dayRows.isEmpty()) {
             List<ForayAttendanceWeekRespVO.DayRow> days = new ArrayList<>(dayRows.size());
@@ -524,6 +537,8 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                     summary.getRequiredMinutesPerWeek() == null
                             ? ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES
                             : summary.getRequiredMinutesPerWeek()));
+            // 旧版本没有 base 列 → 回落 requiredMinutesPerWeek（见 baseMinutesOf）
+            respVO.setBaseRequiredMinutes(baseMinutesOf(summary));
         }
         // 请假日期：快照视图与预览视图必须同口径，否则同一字段在「已结算/未结算」下语义不同
         List<LocalDate> leaveDates = new ArrayList<>();
@@ -534,6 +549,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
             }
         }
         respVO.setLeaveDates(leaveDates);
+        respVO.setLeaveWorkdays(leaveWorkdaysOf(leaveDates, start));
         List<ForayAttendanceDayRowDO> dayRows = summary == null ? List.of()
                 : dayRowMapper.selectListBySummaryId(summary.getId());
         if (!dayRows.isEmpty()) {
@@ -549,6 +565,96 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         }
         respVO.setDutyUserIds(dutyService.getDutyUserIdsOfDay(LocalDate.now(ForayAttendanceCalculator.ZONE)));
         return respVO;
+    }
+
+    // ==================== 阈值折算（结算与预览共用同一口径） ====================
+
+    /**
+     * 工作日数：每周按 {@code 5} 天工作制折算。
+     *
+     * <p>写成常量而不是从日历/节假日表推：本系统的考勤口径就是「周一到周五上班」，
+     * 节假日目前不参与阈值计算，引入一张假期表会让阈值随时间悄悄变化而无法复现。
+     */
+    static final int WORK_DAYS_PER_WEEK = 5;
+
+    /**
+     * 请假折算后的有效阈值：{@code round(base × (5 − leaveWorkdays) / 5)}。
+     *
+     * <p>折算的必要性：档位给的是「满勤一周要干 1800 分钟」。一个人周三请了假，
+     * 只来四天却要被判「没达标」，这是把请假又变成了缺勤。按工作日比例扣掉才是常识口径。
+     *
+     * <p>三条边界：
+     * <ul>
+     *   <li>只数<b>周一至周五</b>的请假；周末请假不影响阈值（本来就不上班，扣了等于白送一天）。</li>
+     *   <li>上限 5：同一工作日重复请假（半天两条、跨天调休重叠）只算一天，扣到 0 为止不为负。</li>
+     *   <li>整周工作日全请假 → 阈值 0。此时 Calculator 的 {@code onLeave} 短路已经判为达标，
+     *       阈值 0 只是为了不让 {@code required_minutes_per_week = 0} 这种非法值进库。</li>
+     * </ul>
+     *
+     * <p>取 {@code RoundingMode.HALF_UP}：1800 × 4/5 = 1440 整除；1700 × 4/5 = 1360 整除；
+     * 只在除不尽（如 1810 × 3/5 = 1086）时才需要定方向，向上取整对员工更友好，
+     * 且与「{@code >=} 达标」一起读才自洽：阈值向上取整 + 达到即达标 = 不因取整把人判成缺勤。
+     *
+     * @param baseMinutes   档位原值（未折算）
+     * @param leaveDates    本周请假日期（可含周末、可重复）
+     * @param weekStartDate 考勤周周一
+     */
+    public static int effectiveMinutesOf(int baseMinutes, Collection<LocalDate> leaveDates, LocalDate weekStartDate) {
+        if (baseMinutes <= 0) {
+            return baseMinutes;
+        }
+        int leaveWorkdays = leaveWorkdaysOf(leaveDates, weekStartDate);
+        if (leaveWorkdays <= 0) {
+            return baseMinutes;
+        }
+        int effective = (int) Math.round((double) baseMinutes * (WORK_DAYS_PER_WEEK - leaveWorkdays)
+                / WORK_DAYS_PER_WEEK);
+        return effective < 0 ? 0 : effective;
+    }
+
+    /**
+     * 本周落在周一至周五的请假日期数（上限 {@link #WORK_DAYS_PER_WEEK}）。
+     *
+     * <p>按「星期几」判而不是按「与周一相差几天」判：差 5/6 就是周六周日，同理等价，
+     * 但直接比 {@link DayOfWeek} 让「周末不计」这条规则在代码里一眼可见。
+     */
+    public static int leaveWorkdaysOf(Collection<LocalDate> leaveDates, LocalDate weekStartDate) {
+        if (leaveDates == null || leaveDates.isEmpty()) {
+            return 0;
+        }
+        LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStartDate);
+        Set<LocalDate> workdays = new HashSet<>();
+        for (LocalDate date : leaveDates) {
+            if (date == null || !ForayAttendanceCalculator.weekStartOf(date).equals(start)) {
+                continue;
+            }
+            DayOfWeek dayOfWeek = date.getDayOfWeek();
+            if (dayOfWeek == DayOfWeek.SATURDAY || dayOfWeek == DayOfWeek.SUNDAY) {
+                continue;
+            }
+            workdays.add(date);
+            if (workdays.size() >= WORK_DAYS_PER_WEEK) {
+                break;
+            }
+        }
+        return workdays.size();
+    }
+
+    /**
+     * 读侧的档位原值：新数据直接读 {@code base_required_minutes_per_week}，
+     * 旧数据（该列为 NULL）回落到 {@code required_minutes_per_week}。
+     *
+     * <p>回落的正当性：加列之前没有档位概念，那一行的 {@code required_minutes_per_week} 就是档位原值
+     * （当时还没引入请假折算）。回落到它至少能给出一个「当时用了多少分钟」的真实答案，
+     * 比返回 0 或 NULL 强得多。
+     */
+    public static Integer baseMinutesOf(ForayAttendanceWeeklySummaryDO summary) {
+        if (summary == null) {
+            return null;
+        }
+        return summary.getBaseRequiredMinutesPerWeek() != null
+                ? summary.getBaseRequiredMinutesPerWeek()
+                : summary.getRequiredMinutesPerWeek();
     }
 
     private static String shortHex(String fingerprint) {

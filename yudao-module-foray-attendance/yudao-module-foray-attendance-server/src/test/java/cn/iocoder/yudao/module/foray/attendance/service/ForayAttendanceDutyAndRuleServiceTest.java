@@ -146,15 +146,19 @@ class ForayAttendanceDutyAndRuleServiceTest {
     @Test
     @DisplayName("规则读取：本租户启用规则优先，分钟数直接作为阈值")
     void effectiveRuleFromMapper() {
-        when(ruleMapper.selectEnabledRule()).thenReturn(ForayAttendanceRuleDO.builder()
-                .id(1L).requiredMinutesPerWeek(2400).status(0).build());
+        // 档位引入后「默认档」只认本租户 applies_to='ALL' 的那一批（不再是「第一条启用规则」）；
+        // 多条时按 priority 大者 → 分钟内大者取一条，故这里桩 selectAllApplicableRules
+        when(ruleMapper.selectAllApplicableRules()).thenReturn(java.util.List.of(ForayAttendanceRuleDO.builder()
+                .id(1L).appliesTo(ForayAttendanceRuleDO.APPLIES_TO_ALL)
+                .requiredMinutesPerWeek(2400).status(0).build()));
         assertEquals(2400, ruleService().getRequiredMinutesPerWeek());
     }
 
     @Test
     @DisplayName("规则读取：一条都没有时回落 1800 兜底并告警，而不是 0")
     void effectiveRuleFallsBackToDefault() {
-        when(ruleMapper.selectEnabledRule()).thenReturn(null);
+        when(ruleMapper.selectAllApplicableRules()).thenReturn(java.util.List.of());
+        when(ruleMapper.selectDefaultGlobalRule()).thenReturn(null);
         try (MockedStatic<TenantUtils> tenant = Mockito.mockStatic(TenantUtils.class)) {
             tenant.when(() -> TenantUtils.executeIgnore(any(java.util.concurrent.Callable.class)))
                     .thenAnswer(invocation -> ((java.util.concurrent.Callable<?>) invocation.getArgument(0)).call());
@@ -162,26 +166,17 @@ class ForayAttendanceDutyAndRuleServiceTest {
         }
     }
 
+    // 规则 CRUD（createRule / updateRule / deleteRule / getRuleList / getEffectPreview）的实现
+    // 按 api 契约 §5 归 be-api 负责，本分支的 ForayAttendanceRuleServiceImpl 只冻结签名，
+    // 调用即抛 UnsupportedOperationException。对应的「0 分钟不合法」「规则不存在」两条用例
+    // 随实现一起迁到 be-api，这里保留一条断言，防止有人误以为校验已经落地。
     @Test
-    @DisplayName("规则更新：不允许把周要求改成 0（那等于全员自动达标）")
-    void updateRuleRejectsNonPositiveMinutes() {
-        when(ruleMapper.selectById(1L)).thenReturn(ForayAttendanceRuleDO.builder().id(1L).build());
-        ForayAttendanceRuleUpdateReqVO reqVO = new ForayAttendanceRuleUpdateReqVO();
+    @DisplayName("规则写入：本分支未实现（归 be-api），必须显式失败而不是静默空实现")
+    void ruleWriteIsNotImplementedInCoreBranch() {
+        cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO reqVO =
+                new cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO();
         reqVO.setId(1L);
         reqVO.setRequiredMinutesPerWeek(0);
-        ServiceException ex = assertThrows(ServiceException.class, () -> ruleService().updateRule(reqVO));
-        assertEquals(cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants
-                .RULE_REQUIRED_MINUTES_INVALID.getCode(), ex.getCode());
-    }
-
-    @Test
-    @DisplayName("规则更新：规则不存在时报错")
-    void updateMissingRule() {
-        when(ruleMapper.selectById(eq(2L))).thenReturn(null);
-        ForayAttendanceRuleUpdateReqVO reqVO = new ForayAttendanceRuleUpdateReqVO();
-        reqVO.setId(2L);
-        reqVO.setRequiredMinutesPerWeek(1800);
-        ServiceException ex = assertThrows(ServiceException.class, () -> ruleService().updateRule(reqVO));
-        assertEquals(RULE_NOT_EXISTS.getCode(), ex.getCode());
+        assertThrows(UnsupportedOperationException.class, () -> ruleService().updateRule(reqVO));
     }
 }

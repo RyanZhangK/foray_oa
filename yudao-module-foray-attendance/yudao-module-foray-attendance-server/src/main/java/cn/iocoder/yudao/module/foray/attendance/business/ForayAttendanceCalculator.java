@@ -33,7 +33,7 @@ import java.util.Set;
  * {@code .dsh-tmp/attendance-spec.md} §5。
  * <ul>
  *   <li>考勤周 = 北京时间（Asia/Shanghai）周一 00:00 到周日 24:00；</li>
- *   <li>本周时长 <b>大于</b> 周要求才算达标，<b>恰好等于不算</b>（规则种子 30 小时 = 1800 分钟）；</li>
+ *   <li>本周时长<b>达到</b>周要求即达标（{@code >=}，恰好等于算达标；规则种子 30 小时 = 1800 分钟）；</li>
  *   <li>整周请假（七天全请假）不参与达标判定，一周记为达标（请假不算缺勤）；</li>
  *   <li>严格口径：签到签退必须成对才计时长，只来一端当天记 0 并计异常，不许手工补时长；</li>
  *   <li>跨日加班按<b>日期分界</b>切分到两天，不把整段算给签到那一天。</li>
@@ -382,8 +382,10 @@ public final class ForayAttendanceCalculator {
         // 反推会把 30h00m59s 这种真实工时算成 1800 分钟，边界上得出与事实相反的达标结论。
         int totalMinutes = minutesOfSeconds(totalSeconds);
         BigDecimal threshold = hoursOf(requiredMinutes);
-        // 达标判定：整周请假不参与判定（记为达标）；否则必须严格大于周要求，恰好等于不算
-        boolean ok = onLeave || totalMinutes > requiredMinutes;
+        // 达标判定：整周请假不参与判定（记为达标）；否则达到周要求即达标（>=，恰好等于算达标）。
+        // 口径从 > 改成 >= 是因为阈值会按人漂移（档位 + 请假折算）：阈值算出来就是「本周该干的活」，
+        // 干满了 1800 分钟却说没达标，用户无法理解，也让折算后的非整数阈值产生系统性偏差。
+        boolean ok = onLeave || totalMinutes >= requiredMinutes;
         return new ForayAttendanceWeekSummary(start, end, total, totalMinutes, round(weekBase), requiredMinutes,
                 threshold, ok, onLeave, leave.size(), anomalies, rows, dayHours, round(lastWeekHours));
     }
@@ -478,7 +480,10 @@ public final class ForayAttendanceCalculator {
     }
 
     /**
-     * 秒 → 分钟，向下取整（不足一分钟不计，与"严格大于阈值"的口径保持一致）。
+     * 秒 → 分钟，向下取整（不足一分钟不计）。
+     *
+     * <p>取整方向是保守的：1810 分钟只会算成 1810，不会被凑成 1811 去跨过 {@code >=} 的线。
+     * 与「达到即达标」的口径配合时，向下取整只会让人少达标、不会让人多达标。
      */
     public static int minutesOfSeconds(long seconds) {
         return (int) (seconds / 60L);

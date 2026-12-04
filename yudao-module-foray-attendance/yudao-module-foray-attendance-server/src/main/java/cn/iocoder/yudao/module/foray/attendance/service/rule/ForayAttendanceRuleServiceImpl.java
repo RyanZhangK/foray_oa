@@ -2,27 +2,60 @@ package cn.iocoder.yudao.module.foray.attendance.service.rule;
 
 import cn.iocoder.yudao.framework.tenant.core.util.TenantUtils;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
-import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleUpdateReqVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleEffectPreviewRespVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleTargetDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceRuleMapper;
+import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceRuleTargetMapper;
+import cn.iocoder.yudao.module.system.api.dept.DeptApi;
+import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
+import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
+import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.RULE_NOT_EXISTS;
-import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.RULE_REQUIRED_MINUTES_INVALID;
 
 /**
  * 考勤规则 Service 实现。
  *
- * <p>三级取值，越往后越「不体面」，所以越往后日志越响：
+ * <h2>取值链路（{@code docs/dev/threshold-grades-spec.md} §5）</h2>
  * <ol>
- *   <li>本租户启用中的规则——正常路径，静默；</li>
- *   <li>{@code tenant_id = 0} 的全局默认规则——多租户下新租户还没配规则时的过渡，info 日志；</li>
- *   <li>常量 {@code 1800}——规则表被清空等异常情况，warn 日志并带上租户号，方便排查。</li>
+ *   <li><b>候选集</b>：本租户 {@code status = 0} 的规则中，满足任一条件：
+ *     <ul>
+ *       <li>{@code applies_to = 'ALL'}；</li>
+ *       <li>{@code applies_to = 'USERS'} 且存在 {@code target(USER, userId)}；</li>
+ *       <li>{@code applies_to = 'DEPTS'} 且存在 {@code target(DEPT, d)}，{@code d ∈ {deptId 及其全部祖先}}。</li>
+ *     </ul>
+ *     注意「祖先」方向：规则挂在「研发部」，研发部子部门（前端组）的人也要命中，
+ *     所以判据是「规则的目标部门是不是我的祖先之一」，而不是「我的子部门」。</li>
+ *   <li><b>候选集非空</b>：取 {@code priority} 最大的一批 → 再取其中 {@code required_minutes_per_week} 最大者。
+ *       两级比较缺一不可：只比 priority，同档不同分钟时结果取决于行序（不可复现）；
+ *       只比分钟，priority 就失去意义。同 priority 取分钟大者是<b>有意</b>的宽松优先——
+ *       两条同优先级规则同时命中时，不让用户因为「多挂了一条规则」而突然不达标。</li>
+ *   <li><b>候选集为空</b>：退 {@code tenant_id = 0} 的全局 {@code ALL} 档（{@code selectDefaultGlobalRule}，
+ *       同租户多条 ALL 规则时同样按 priority 大者 → 分钟内大者），{@code matchedBy = 'GLOBAL'}。</li>
+ *   <li><b>再为空</b>：常量 {@code 1800}，{@code ruleId = 0}，{@code matchedBy = 'FALLBACK'}，打 warn。</li>
  * </ol>
- * 取值必须是「可解释的」：出问题时能直接看出结论用的是哪条规则、哪个数值。
+ *
+ * <h2>为什么部门链要显式传入 deptId</h2>
+ * <p>{@code resolveForUser(userId, deptId)} 是纯取值函数：给定 userId + deptId 就一定能复现结论，
+ * 不依赖调用此刻的 RPC 是否可用。{@code resolveForUser(userId)} 只是「自己补部门」的便捷形态，
+ * 部门取不到时降级为只按 {@code ALL} / {@code USERS} 匹配并在 debug 日志里说明——
+ * 一次 RPC 抖动不该让某个人掉到兜底 1800 分钟。
+ *
+ * <h2>取值必须是「可解释的」</h2>
+ * <p>出问题时能直接看出结论用的是哪条规则、哪个数值、因为什么命中（{@link ForayAttendanceRuleResolution}）。
  */
 @Service
 @Slf4j
@@ -41,14 +74,265 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
      */
     static final int FALLBACK_REQUIRED_MINUTES = ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES;
 
+    /**
+     * 规范化的档位选取规则，按优先级从高到低：
+     * <ol>
+     *   <li>{@code priority} 大者优先（空按 0）；</li>
+     *   <li>同优先级 {@code required_minutes_per_week} 大者优先（空按 0）——宽松优先；</li>
+     *   <li>再相同则 {@code id} 小者优先。</li>
+     * </ol>
+     * 第三级<b>不是业务口径</b>，只是让结果与数据库返回的行序无关：没有它，两条同分规则谁赢取决于
+     * 执行计划，「昨天 1800、今天 1500」这种漂移会变成不可复现的谜题。
+     */
+    private static final Comparator<ForayAttendanceRuleDO> GRADE_ORDER =
+            Comparator.comparingInt((ForayAttendanceRuleDO rule) -> nullToZero(rule.getPriority())).reversed()
+                    .thenComparing(Comparator.comparingInt(
+                            (ForayAttendanceRuleDO rule) -> nullToZero(rule.getRequiredMinutesPerWeek())).reversed())
+                    .thenComparingLong(rule -> rule.getId() == null ? Long.MAX_VALUE : rule.getId());
+
     @Resource
     private ForayAttendanceRuleMapper ruleMapper;
 
+    @Resource
+    private ForayAttendanceRuleTargetMapper ruleTargetMapper;
+
+    @Resource
+    private DeptApi deptApi;
+
+    @Resource
+    private AdminUserApi adminUserApi;
+
+    // ==================== 档位解析（生产路径） ====================
+
+    @Override
+    public ForayAttendanceRuleResolution resolveForUser(Long userId) {
+        return resolveForUser(userId, resolveDeptId(userId));
+    }
+
+    @Override
+    public ForayAttendanceRuleResolution resolveForUser(Long userId, Long deptId) {
+        return doResolveForUser(userId, deptId, false);
+    }
+
+    /**
+     * 取值链路的主实现。
+     *
+     * <p>{@code forceGlobal} 供管理端「不带用户上下文的效果预览」复用同一条链路：
+     * 它必须看到的是<b>全局默认档</b>而不是「当前操作者所在租户的 ALL 档」，
+     * 否则预览会把 admin 自己的租户规则当成所有人的基线。
+     *
+     * <h3>租户语义（与 sql 侧核对过的真实库一致）</h3>
+     * <ul>
+     *   <li>候选集用框架拦截器自动拼的 {@code tenant_id = 当前租户}，本类不写任何租户字面量；
+     *       因此 {@code foray_attendance_rule_target} 里 {@code tenant_id DEFAULT 1} 与规则表的
+     *       {@code tenant_id = 0} 全局档可以共存而互不污染。</li>
+     *   <li>只有「退全局档」这一步是跨租户的：显式 {@code TenantUtils.executeIgnore} +
+     *       SQL 里写死的 {@code tenant_id = 0}。两处都写明，是为了让「为什么这一步能越过租户」
+     *       在代码里一眼可查，而不是依赖拦截器的隐含行为。</li>
+     * </ul>
+     */
+    private ForayAttendanceRuleResolution doResolveForUser(Long userId, Long deptId, boolean forceGlobal) {
+        if (forceGlobal) {
+            return resolveGlobalOrDefault(userId, deptId, "forceGlobal");
+        }
+        // 1) 部门链（含自身）：规则挂在祖先部门上时，下级部门的人也要命中
+        List<Long> deptChain = resolveDeptChain(deptId);
+        // 2) 目标表反查：能挂到该用户 / 该部门链上的规则编号。USER 与 DEPT 两类合并成一份，
+        //    具体归属哪一类由规则自身的 applies_to 决定（matchedBy 里如实回报）
+        List<Long> userIdRules = userId == null ? List.of() : ruleTargetMapper.selectRuleIdsByUser(userId);
+        List<Long> deptIdRules = ruleTargetMapper.selectRuleIdsByDepts(deptChain);
+        Set<Long> targetRuleIds = new LinkedHashSet<>(userIdRules);
+        targetRuleIds.addAll(deptIdRules);
+        // 3) 候选集：本租户 status=0 且 (ALL | USERS 命中 | DEPTS 命中)
+        List<ForayAttendanceRuleDO> candidates = ruleMapper.selectEnabledRules(userId, targetRuleIds);
+        if (candidates != null && !candidates.isEmpty()) {
+            ForayAttendanceRuleDO hit = pickBest(candidates);
+            ForayAttendanceRuleResolution resolution = new ForayAttendanceRuleResolution(
+                    minutesOf(hit, "resolveForUser"),
+                    hit.getId() == null ? FALLBACK_RULE_ID : hit.getId(),
+                    gradeOf(hit),
+                    matchedBy(hit, userId, deptChain));
+            log.debug("[resolveForUser][用户({}) 部门({}) 命中档位 ruleId={} grade={} matchedBy={} minutes={}]",
+                    userId, deptId, resolution.ruleId(), resolution.grade(), resolution.matchedBy(),
+                    resolution.minutes());
+            return resolution;
+        }
+        // 4) 本租户无命中 → 全局默认档（tenant_id = 0 的 ALL 档）
+        return resolveGlobalOrDefault(userId, deptId, "resolveForUser");
+    }
+
+    /**
+     * 剩余两级兜底：全局默认档（{@code tenant_id = 0} 的 {@code ALL} 档）→ 常量
+     * {@link #FALLBACK_REQUIRED_MINUTES}。
+     *
+     * <p>跨租户读取在这里被显式标注：{@code selectDefaultGlobalRule} 的 SQL 自带
+     * {@code tenant_id = 0}，外层再 {@code executeIgnore} 让拦截器不加当前租户条件。
+     * 只做其中一件都不行——只写 SQL 条件会被拦截器追加 {@code tenant_id = 当前租户} 而整行过滤掉；
+     * 只忽略上下文就会读到别的租户的行。
+     */
+    private ForayAttendanceRuleResolution resolveGlobalOrDefault(Long userId, Long deptId, String scene) {
+        ForayAttendanceRuleDO global = TenantUtils.executeIgnore(ruleMapper::selectDefaultGlobalRule);
+        if (global != null) {
+            ForayAttendanceRuleResolution resolution = new ForayAttendanceRuleResolution(
+                    minutesOf(global, scene),
+                    global.getId() == null ? FALLBACK_RULE_ID : global.getId(),
+                    gradeOf(global),
+                    ForayAttendanceRuleResolution.MATCHED_BY_GLOBAL);
+            log.info("[{}][用户({}) 部门({}) 无命中档位，使用全局默认规则({})：{} 分钟/周]",
+                    scene, userId, deptId, global.getId(), resolution.minutes());
+            return resolution;
+        }
+        // 5) 常量兜底：规则表连全局档都没有（种子未执行 / 被误删）
+        log.warn("[{}][用户({}) 部门({}) 本租户与全局规则都缺失，兜底每周 {} 分钟；"
+                + "请检查 foray_attendance_rule 种子数据]", scene, userId, deptId, FALLBACK_REQUIRED_MINUTES);
+        return new ForayAttendanceRuleResolution(FALLBACK_REQUIRED_MINUTES, FALLBACK_RULE_ID,
+                ForayAttendanceRuleResolution.GRADE_FALLBACK, ForayAttendanceRuleResolution.MATCHED_BY_FALLBACK);
+    }
+
+    @Override
+    public int getRequiredMinutesPerWeek(Long userId, Long deptId) {
+        return resolveForUser(userId, deptId).minutes();
+    }
+
+    @Override
+    public int getRequiredMinutesPerWeek(Long userId) {
+        return resolveForUser(userId).minutes();
+    }
+
+    /**
+     * 从候选集里挑一条：{@link #GRADE_ORDER} 的第一名。
+     *
+     * <p>用排序而不是两道 reduce，是因为「取 priority 最大的一批 → 再取分钟内最大者」本身就是
+     * 两级排序；写成一次排序 + 取首个，比嵌套两遍循环少一倍的机会写错。
+     */
+    private static ForayAttendanceRuleDO pickBest(List<ForayAttendanceRuleDO> candidates) {
+        List<ForayAttendanceRuleDO> sorted = new ArrayList<>(candidates);
+        sorted.sort(GRADE_ORDER);
+        return sorted.get(0);
+    }
+
+    /**
+     * 命中原因。<b>必须如实</b>：
+     * <ul>
+     *   <li>{@code 'ALL'}：规则是 {@code applies_to = 'ALL'}（或加列前的 NULL）；</li>
+     *   <li>{@code 'USER:12'}：规则是 {@code 'USERS'} 且目标表里挂了该用户；</li>
+     *   <li>{@code 'DEPT:103'}：规则是 {@code 'DEPTS'} 且目标表里挂了部门链上的某个部门。</li>
+     * </ul>
+     * 若数据自相矛盾（例如 {@code applies_to = 'USERS'} 但目标表里既没有该用户也没有部门），
+     * 不可能出现在候选集里，这里按 {@code applies_to} 给一个最接近的答案并保留 id 形态，绝不留空。
+     */
+    private String matchedBy(ForayAttendanceRuleDO rule, Long userId, List<Long> deptChain) {
+        String appliesTo = appliesToOf(rule);
+        if (ForayAttendanceRuleDO.APPLIES_TO_ALL.equals(appliesTo)) {
+            return ForayAttendanceRuleResolution.MATCHED_BY_ALL;
+        }
+        if (ForayAttendanceRuleDO.APPLIES_TO_USERS.equals(appliesTo)) {
+            return ForayAttendanceRuleResolution.matchedBy(ForayAttendanceRuleTargetDO.TARGET_TYPE_USER, userId);
+        }
+        // DEPTS：回到部门链上找出<b>真正挂了这条规则</b>的那个部门，让「为什么命中」可核对。
+        //
+        // 这里必须逐部门反查，不能用合并后的 deptIdRules 判位：deptIdRules 是「整条链命中过哪些规则」，
+        // 只要规则挂在任意一个祖先上就包含它，若沿链从「自身」开始判断，会一律回报成用户自己的部门
+        // （DEPT:300 而不是 DEPT:200）——结论对、原因错，正是这类「看起来没错」的 bug 最难排查。
+        // 顺序从近到远：同一规则同时挂在自身和祖先上时，报最近的部门更符合直觉。
+        for (Long candidateDeptId : deptChain) {
+            if (rule.getId() != null
+                    && ruleTargetMapper.selectRuleIdsByDepts(List.of(candidateDeptId)).contains(rule.getId())) {
+                return ForayAttendanceRuleResolution.matchedBy(ForayAttendanceRuleTargetDO.TARGET_TYPE_DEPT,
+                        candidateDeptId);
+            }
+        }
+        // 数据自相矛盾（规则在候选集里却反查不到部门）：仍给出 id 形态，不留空
+        return ForayAttendanceRuleResolution.matchedBy(ForayAttendanceRuleTargetDO.TARGET_TYPE_DEPT,
+                deptChain.isEmpty() ? null : deptChain.get(0));
+    }
+
+    /**
+     * 规则的 {@code applies_to}，空值按 {@code 'ALL'}（加列之前的旧行全是全员规则）。
+     */
+    private static String appliesToOf(ForayAttendanceRuleDO rule) {
+        return rule.getAppliesTo() == null || rule.getAppliesTo().isBlank()
+                ? ForayAttendanceRuleDO.APPLIES_TO_ALL : rule.getAppliesTo();
+    }
+
+    /**
+     * 规则的 {@code grade}，空值按 {@code 'default'}（不加列之前的旧行都是默认档）。
+     */
+    private static String gradeOf(ForayAttendanceRuleDO rule) {
+        return rule.getGrade() == null || rule.getGrade().isBlank()
+                ? ForayAttendanceRuleDO.GRADE_DEFAULT : rule.getGrade();
+    }
+
+    /**
+     * 规则的分钟数；非法（空 / 非正）时兜底 {@link #FALLBACK_REQUIRED_MINUTES} 并打 warn。
+     *
+     * <p>{@code updateRule} 已经禁止把分钟写成 0，能走到这里说明是种子数据 / 手工 SQL 弄脏的，
+     * 必须留痕——否则「人人自动达标」会变成一次静默的口径事故。
+     */
+    private static int minutesOf(ForayAttendanceRuleDO rule, String scene) {
+        Integer minutes = rule.getRequiredMinutesPerWeek();
+        if (minutes == null || minutes <= 0) {
+            log.warn("[{}][规则({}) 的周要求非法({})，兜底 {} 分钟]", scene,
+                    rule.getId(), minutes, FALLBACK_REQUIRED_MINUTES);
+            return FALLBACK_REQUIRED_MINUTES;
+        }
+        return minutes;
+    }
+
+    /**
+     * 取该用户的部门编号。取不到（用户不存在 / RPC 失败）返回 {@code null}，由调用链路按「无部门」处理。
+     */
+    private Long resolveDeptId(Long userId) {
+        if (userId == null) {
+            return null;
+        }
+        try {
+            AdminUserRespDTO user = adminUserApi.getUser(userId).getCheckedData();
+            return user == null ? null : user.getDeptId();
+        } catch (Exception ex) {
+            // 部门只是一个「多命中一条 DEPTS 规则」的机会，丢了不该让整个结算失败
+            log.debug("[resolveDeptId][用户({}) 取部门失败，按无部门处理：{}]", userId, ex.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 部门链 = {@code [deptId]} ∪ 全部祖先部门。
+     *
+     * <p>{@code DeptApi#getParentDeptList} <b>不含自身</b>，所以自身要单独补进来——
+     * 规则直接挂在用户所在部门上时，漏掉自身就永远命不中。
+     */
+    private List<Long> resolveDeptChain(Long deptId) {
+        if (deptId == null) {
+            return List.of();
+        }
+        List<Long> chain = new ArrayList<>();
+        chain.add(deptId);
+        try {
+            List<DeptRespDTO> parents = deptApi.getParentDeptList(deptId).getCheckedData();
+            if (parents != null) {
+                for (DeptRespDTO parent : parents) {
+                    if (parent != null && parent.getId() != null && !chain.contains(parent.getId())) {
+                        chain.add(parent.getId());
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            // 祖先链取不到时只失去 DEPTS 命中机会：至少「自身部门」这条还在，行为可预期
+            log.debug("[resolveDeptChain][部门({}) 取祖先链失败，只按自身部门匹配：{}]", deptId, ex.getMessage());
+        }
+        return chain;
+    }
+
+    // ==================== 默认档（不带用户上下文） ====================
+
     @Override
     public ForayAttendanceRuleDO getEffectiveRule() {
-        ForayAttendanceRuleDO rule = ruleMapper.selectEnabledRule();
-        if (rule != null) {
-            return rule;
+        // 默认档只认本租户的 ALL 规则（USERS/DEPTS 离开用户上下文就没意义），
+        // 多条时按与档位解析同一套「priority 大者 → 分钟内大者」取一条
+        List<ForayAttendanceRuleDO> allRules = ruleMapper.selectAllApplicableRules();
+        if (allRules != null && !allRules.isEmpty()) {
+            return pickBest(allRules);
         }
         // 本租户没有规则：退到全局默认行。跨租户查询必须显式忽略租户上下文，
         // 否则拦截器会把 tenant_id=0 过滤掉，永远查不到默认规则
@@ -63,8 +347,11 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
         return ForayAttendanceRuleDO.builder()
                 .id(null)
                 .name("fallback")
+                .grade(ForayAttendanceRuleDO.GRADE_DEFAULT)
+                .appliesTo(ForayAttendanceRuleDO.APPLIES_TO_ALL)
+                .priority(0)
                 .requiredMinutesPerWeek(FALLBACK_REQUIRED_MINUTES)
-                .status(0)
+                .status(ForayAttendanceRuleDO.STATUS_ENABLE)
                 .remark("内置兜底（规则表为空）")
                 .build();
     }
@@ -81,22 +368,13 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
         return minutes;
     }
 
-    @Override
-    public void updateRule(ForayAttendanceRuleUpdateReqVO reqVO) {
-        ForayAttendanceRuleDO rule = ruleMapper.selectById(reqVO.getId());
-        if (rule == null) {
-            throw exception(RULE_NOT_EXISTS);
-        }
-        if (reqVO.getRequiredMinutesPerWeek() != null && reqVO.getRequiredMinutesPerWeek() <= 0) {
-            // 0 分钟门槛等于「人人自动达标」，这一定是配置错误而不是有意为之
-            throw exception(RULE_REQUIRED_MINUTES_INVALID);
-        }
-        rule.setName(reqVO.getName());
-        rule.setRequiredMinutesPerWeek(reqVO.getRequiredMinutesPerWeek());
-        rule.setStatus(reqVO.getStatus() == null ? rule.getStatus() : reqVO.getStatus());
-        rule.setRemark(reqVO.getRemark());
-        ruleMapper.updateById(rule);
-    }
+    // ==================== 维护 ====================
+    //
+    // 注意实现来源（docs/dev/threshold-grades-api-contract.md §5）：
+    // createRule / updateRule(SaveReqVO) / deleteRule / getRuleList / getEffectPreview 归 be-api 实现；
+    // 本分支先冻结签名，默认实现直接抛 UnsupportedOperationException。
+    // 为什么不在接口上写 default 方法返回空值：编译能过、运行静默成功的事故（例如「删除成功但没删」）
+    // 比一次明确的 500 难查一百倍。
 
     @Override
     public ForayAttendanceRuleDO getRule(Long id) {
@@ -105,6 +383,43 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
             throw exception(RULE_NOT_EXISTS);
         }
         return rule;
+    }
+
+    @Override
+    public Long createRule(ForayAttendanceRuleSaveReqVO reqVO) {
+        throw notImplemented("createRule");
+    }
+
+    @Override
+    public void updateRule(ForayAttendanceRuleSaveReqVO reqVO) {
+        throw notImplemented("updateRule");
+    }
+
+    @Override
+    public void deleteRule(Long id) {
+        throw notImplemented("deleteRule");
+    }
+
+    @Override
+    public List<ForayAttendanceRuleDO> getRuleList() {
+        throw notImplemented("getRuleList");
+    }
+
+    @Override
+    public ForayAttendanceRuleEffectPreviewRespVO getEffectPreview(LocalDate weekStart) {
+        throw notImplemented("getEffectPreview");
+    }
+
+    /**
+     * 尚未实现的契约方法。带方法名，便于在日志 / 500 栈里直接看出缺的是哪一块。
+     */
+    private static UnsupportedOperationException notImplemented(String method) {
+        return new UnsupportedOperationException("ForayAttendanceRuleService#" + method
+                + " 由 be-api 实现，be-core 分支未提供");
+    }
+
+    private static int nullToZero(Integer value) {
+        return value == null ? 0 : value;
     }
 
 }

@@ -51,8 +51,8 @@ class ForayAttendanceCalculatorTest {
     }
 
     @Test
-    @DisplayName("阈值是严格大于 30 小时：恰好 30 小时不达标，多 1 分钟才达标")
-    void thresholdIsStrictlyGreaterThanThirtyHours() {
+    @DisplayName("阈值是达到即达标：恰好 30 小时达标（>=），少 1 分钟不达标")
+    void thresholdIsMetWhenEqualToThirtyHours() {
         ForayAttendanceWeekSummary exactly = weekOf(MONDAY,
                 punch(TUESDAY, "09:00", "15:00"), punch(TUESDAY.plusDays(1), "09:00", "15:00"),
                 punch(TUESDAY.plusDays(2), "09:00", "15:00"), punch(TUESDAY.plusDays(3), "09:00", "15:00"),
@@ -60,7 +60,8 @@ class ForayAttendanceCalculatorTest {
         assertEquals(7, exactly.dayRows().size());
         assertEquals(0, new BigDecimal("30.0000").compareTo(exactly.totalHours()));
         assertEquals(1800, exactly.totalMinutes());
-        assertFalse(exactly.ok(), "恰好 1800 分钟不应达标（> 而非 >=）");
+        // 口径变更（> → >=）：阈值算出来就是「本周该干的活」，干满 1800 却说没达标用户无法理解
+        assertTrue(exactly.ok(), "恰好 1800 分钟达标（>= 而非 >）");
 
         // 30 小时零 1 分钟
         List<ForayAttendancePunchRow> plusOneMinute = new ArrayList<>();
@@ -227,7 +228,7 @@ class ForayAttendanceCalculatorTest {
     // ==================== 新增：阈值参数化与边界 ====================
 
     @Test
-    @DisplayName("阈值来自参数：规则改成 2400 分钟后，1800 不达标、2401 才达标")
+    @DisplayName("阈值来自参数：规则改成 2400 分钟后，1800 不达标、2400 达标、2401 达标")
     void requiredMinutesIsParameterized() {
         ForayAttendanceWeekSummary thirtyHours = ForayAttendanceCalculator.calcWeek(
                 thirtyHoursPunches(), List.of(), MONDAY, 2400, BigDecimal.ZERO, BigDecimal.ZERO);
@@ -239,7 +240,8 @@ class ForayAttendanceCalculatorTest {
         ForayAttendanceWeekSummary forty = ForayAttendanceCalculator.calcWeek(
                 secondsPunches(2400 * 60L), List.of(), MONDAY, 2400, BigDecimal.ZERO, BigDecimal.ZERO);
         assertEquals(2400, forty.totalMinutes());
-        assertFalse(forty.ok(), "恰好等于阈值不达标");
+        // 口径变更（> → >=）：恰好等于阈值即达标
+        assertTrue(forty.ok(), "恰好等于阈值达标（>=）");
 
         ForayAttendanceWeekSummary over = ForayAttendanceCalculator.calcWeek(
                 secondsPunches(2400 * 60L + 60L), List.of(), MONDAY, 2400, BigDecimal.ZERO, BigDecimal.ZERO);

@@ -13,6 +13,7 @@ import org.apache.ibatis.annotations.Select;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 周结算快照 Mapper。
@@ -47,18 +48,49 @@ public interface ForayAttendanceWeeklySummaryMapper extends BaseMapperX<ForayAtt
     }
 
     /**
-     * 查某周某规则的某指纹是否已结算过（幂等判据：指纹未变就不新增版本）。
+     * 幂等判据：<b>最新版本</b>的「指纹 + 档位」是否与本次结算完全一致；一致就复用，不一致就追加版本。
+     *
+     * <h3>为什么只比最新版本，而不是「历史上是否出现过这个指纹」（audit-flow.md P0-1）</h3>
+     * <p>旧实现是「本 user + 本周 + 阈值 + 指纹」在<b>全部历史版本</b>里找，只要找到就复用那一行。
+     * 阈值开始按人漂移（档位 + 请假折算）之后，这个判据会把人锁死在错误的版本上：
+     * <ul>
+     *   <li>5 月某周按「标准档」结出阈值 1800、指纹 F 的版本 v1；</li>
+     *   <li>6 月该用户调进研发部，但研发档恰好也是 1800 分钟——阈值没变，指纹 F 没变；</li>
+     *   <li>重算时旧逻辑在历史里找到 v1 命中，于是<b>原样复用 v1</b>：
+     *       {@code rule_id} 还是旧规则的、{@code base_required_minutes_per_week} 还是旧档的原值，
+     *       界面上「本周按哪条规则算的」永远停在调岗之前。阈值相同并不代表同一档位。</li>
+     * </ul>
+     * <p>正确语义只有一条：「本次结论与<b>我现在的结论</b>是否一致」。所以判据先定位该 user+week 的
+     * {@code calculation_version} 最大值那一行，再比它一个人。比过去多出的
+     * {@code rule_id} 与 {@code base_required_minutes_per_week}，正是为了让「档位变了但分钟数没变」
+     * 这种情况也能产生新版本——{@code matchedBy / grade} 这类只影响可解释性的字段不进指纹，
+     * 否则一条规则的改名会让全公司下周凭空多出一版。
+     *
+     * @param userId                    用户编号
+     * @param weekStart                 考勤周周一
+     * @param ruleId                    本次命中的规则编号（兜底为 {@code 0}）
+     * @param baseRequiredMinutesPerWeek 档位给出的原始阈值（<b>未</b>按请假折算）
+     * @param requiredMinutesPerWeek    本周实际适用的阈值（<b>已</b>按请假折算）
+     * @param punchFingerprint          打卡 + 请假指纹
+     * @return 与本次结论完全一致的<b>最新</b>版本；没有则 {@code null}
      */
     default ForayAttendanceWeeklySummaryDO selectByFingerprint(Long userId, LocalDate weekStart,
+                                                             Long ruleId,
+                                                             Integer baseRequiredMinutesPerWeek,
                                                              Integer requiredMinutesPerWeek,
                                                              String punchFingerprint) {
-        return selectOne(new LambdaQueryWrapperX<ForayAttendanceWeeklySummaryDO>()
-                .eq(ForayAttendanceWeeklySummaryDO::getUserId, userId)
-                .eq(ForayAttendanceWeeklySummaryDO::getWeekStartDate, weekStart)
-                .eq(ForayAttendanceWeeklySummaryDO::getRequiredMinutesPerWeek, requiredMinutesPerWeek)
-                .eq(ForayAttendanceWeeklySummaryDO::getPunchFingerprint, punchFingerprint)
-                .orderByDesc(ForayAttendanceWeeklySummaryDO::getCalculationVersion)
-                .last("LIMIT 1"));
+        // 先取最新版本：判据是「本次结论 vs 我现在的结论」，不是「历史上是否出现过」
+        ForayAttendanceWeeklySummaryDO latest = selectLatestByUserIdAndWeekStart(userId, weekStart);
+        if (latest == null) {
+            return null;
+        }
+        if (!Objects.equals(latest.getRuleId(), ruleId)
+                || !Objects.equals(latest.getBaseRequiredMinutesPerWeek(), baseRequiredMinutesPerWeek)
+                || !Objects.equals(latest.getRequiredMinutesPerWeek(), requiredMinutesPerWeek)
+                || !Objects.equals(latest.getPunchFingerprint(), punchFingerprint)) {
+            return null;
+        }
+        return latest;
     }
 
     /**
