@@ -8,11 +8,13 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { getPermissionInfoApi, loginApi, logoutApi, type PermissionInfoUserVO } from '@/api/auth'
+import { getDeptSimpleListApi } from '@/api/dept'
 import { storageGet, storageRemove, storageSet, storageClearApp, STORAGE_KEYS } from '@/utils/storage'
 
 export interface CurrentUser {
   id: number
   nickname: string
+  deptId?: number
   deptName?: string
   avatar?: string
   /** 账号态：退休账号仍可登录，只可读本人数据（backend.md §3） */
@@ -48,6 +50,7 @@ export const useUserStore = defineStore('user', () => {
     return {
       id: u.id,
       nickname: u.nickname,
+      deptId: u.deptId,
       deptName: u.deptName,
       avatar: u.avatar,
       // 后端以 status 表达账号态；退休态标记随鉴权方案（Phase 5）落地，这里只透传
@@ -103,6 +106,17 @@ export const useUserStore = defineStore('user', () => {
   async function fetchInfo() {
     const info = await getPermissionInfoApi()
     user.value = pickCurrentUser(info.user)
+    // yudao 的 get-permission-info 只回 deptId，没有 deptName（后端 VO 就这么定的），
+    // 侧栏要显示「研发部门」就得自己补一次。这条查询失败不该阻断登录，
+    // 拿不到就让它显示「未分配部门」，比整个登录失败有用。
+    if (user.value && !user.value.deptName && user.value.deptId) {
+      try {
+        const depts = await getDeptSimpleListApi()
+        user.value = { ...user.value, deptName: depts.find((d) => d.id === user.value?.deptId)?.name }
+      } catch {
+        // 忽略：部门名只是展示信息
+      }
+    }
     roles.value = info.roles ?? []
     permissions.value = normalizePermissions(info.permissions)
     persist()

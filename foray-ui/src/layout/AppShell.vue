@@ -12,9 +12,26 @@ import { RouterView, useRoute } from 'vue-router'
 import ShellSidebar from './ShellSidebar.vue'
 import ShellTopbar from './ShellTopbar.vue'
 import { useAppStore } from '@/stores/app'
+import { useUserStore } from '@/stores/user'
+import { storageGet, STORAGE_KEYS } from '@/utils/storage'
 
 const appStore = useAppStore()
 const route = useRoute()
+const userStore = useUserStore()
+
+/**
+ * 冷启动补拉用户信息。
+ *
+ * 守卫只认 token 在不在，不认 store 有没有人 —— 刷新页面后 token 还在、store 是空的，
+ * 侧栏就会一直显示「未登录 / 未分配部门」，权限列表也是空的（空列表在 hasPermission 里
+ * 等于全放行，看着没坏，其实是隐患）。这里补一次，失败直接丢给 401 拦截器处理，
+ * 不让外壳因此卡在骨架屏。
+ */
+onMounted(() => {
+  if (storageGet<string>(STORAGE_KEYS.accessToken, '') && !userStore.user) {
+    void userStore.fetchInfo().catch(() => undefined)
+  }
+})
 
 /** 当前路由的导航分组 key（概览/日程/考勤/采购） */
 const activeNav = computed(() => (route.meta.nav as string | undefined) ?? '')
