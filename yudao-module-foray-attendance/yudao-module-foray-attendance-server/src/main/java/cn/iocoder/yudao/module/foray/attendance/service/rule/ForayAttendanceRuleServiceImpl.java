@@ -406,13 +406,16 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
     // 为什么不在接口上写 default 方法返回空值：编译能过、运行静默成功的事故（例如「删除成功但没删」）
     // 比一次明确的 500 难查一百倍。
 
+    /**
+     * 按编号取档位，取不到返回 {@code null}（接口已声明）。
+     *
+     * <p>刻意<b>不</b>抛 {@code RULE_NOT_EXISTS}：调用方主要是「解释历史快照」这类读路径，
+     * 规则被删掉是常态，抛异常会让一条正常的历史记录查不出来。需要「必须存在」语义的地方
+     * （update / delete）在调用处各自判空并抛对应错误码。
+     */
     @Override
     public ForayAttendanceRuleDO getRule(Long id) {
-        ForayAttendanceRuleDO rule = ruleMapper.selectById(id);
-        if (rule == null) {
-            throw exception(RULE_NOT_EXISTS);
-        }
-        return rule;
+        return id == null ? null : ruleMapper.selectById(id);
     }
 
     /**

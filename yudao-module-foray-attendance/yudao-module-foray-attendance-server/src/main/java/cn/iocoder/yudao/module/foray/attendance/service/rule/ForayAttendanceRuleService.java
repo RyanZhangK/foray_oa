@@ -120,7 +120,14 @@ public interface ForayAttendanceRuleService {
     ForayAttendanceRuleEffectPreviewRespVO getEffectPreview(LocalDate weekStart);
 
     /**
-     * 取规则详情。
+     * 按编号取档位，取不到返回 {@code null}。
+     *
+     * <p>用于<b>解释历史</b>：快照里只存了 {@code rule_id} 与折算前后的阈值，没存档位键；
+     * 周视图要显示「当时命中 manager 档」就得反查这一行。规则后来被删掉是正常的
+     * （软删），这里按主键直取、不过滤 {@code deleted}，因为「这条规则曾经存在过」本身就是要显示的信息。
+     *
+     * <p>刻意<b>不</b>抛 {@code RULE_NOT_EXISTS}：读路径拿不到规则是常态，
+     * 需要「必须存在」语义的地方（update / delete）在调用处各自判空。
      */
     ForayAttendanceRuleDO getRule(Long id);
 

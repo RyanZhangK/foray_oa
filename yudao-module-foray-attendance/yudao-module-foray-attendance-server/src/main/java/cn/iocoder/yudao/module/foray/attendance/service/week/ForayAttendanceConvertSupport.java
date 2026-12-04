@@ -11,6 +11,7 @@ import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceLe
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendancePunchDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceLeaveMapper;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendancePunchMapper;
+import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleResolution;
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleService;
 
 import java.math.BigDecimal;
@@ -40,8 +41,12 @@ final class ForayAttendanceConvertSupport {
                                              ForayAttendanceRuleService ruleService) {
         LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart);
         LocalDate end = start.plusDays(ForayAttendanceCalculator.WEEK_DAYS - 1L);
-        // 档位按人解析（与结算路径同一个入口），否则预览与结算会给出两个人的阈值
-        int baseRequiredMinutes = ruleService.resolveForUser(userId).minutes();
+        // 档位按人解析（与结算路径同一个入口），否则预览与结算会给出两个人的阈值。
+        // 解析结果是「命中哪条档位 + 档位原值 + 命中依据」，三样都要回填到视图：
+        // 契约 §3 承诺了 grade / matchedBy / ruleId，只留 minutes 会让这三个字段永远是 null，
+        // 前端就解释不了「为什么我的要求是 25 小时」。
+        ForayAttendanceRuleResolution resolution = ruleService.resolveForUser(userId);
+        int baseRequiredMinutes = resolution.minutes();
         List<ForayAttendancePunchDO> punches = punchMapper.selectListByUserIdAndTimeRange(userId,
                 ForayAttendanceCalculator.pairWindowBegin(start),
                 ForayAttendanceCalculator.weekEndExclusive(start));
@@ -72,6 +77,10 @@ final class ForayAttendanceConvertSupport {
         // 预览不落库，但两个阈值都要给：前端「档位 30 小时 / 本周要求 24 小时」两个数字都要能显示
         respVO.setBaseRequiredMinutes(baseRequiredMinutes);
         respVO.setRequiredMinutesPerWeek(requiredMinutes);
+        // 档位三件套：命中哪条档位、为什么命中、用了哪条规则
+        respVO.setGrade(resolution.grade());
+        respVO.setMatchedBy(resolution.matchedBy());
+        respVO.setRuleId(resolution.ruleId());
         respVO.setRequiredHours(summary.threshold());
         respVO.setMetRequired(summary.ok());
         respVO.setOnLeave(summary.onLeave());

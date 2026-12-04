@@ -540,6 +540,13 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                             : summary.getRequiredMinutesPerWeek()));
             // 旧版本没有 base 列 → 回落 requiredMinutesPerWeek（见 baseMinutesOf）
             respVO.setBaseRequiredMinutes(baseMinutesOf(summary));
+            // 档位三件套（契约 §3）：快照里存的是「当时按哪条规则结算的」，必须原样回填。
+            // 不能用 resolveForUser 现算——那会把今天改过的档位套到历史快照上，
+            // 用户就会看到「上周明明按 25 小时结算，界面却写 30 小时」。
+            // 快照只存了 rule_id（没存档位键），反查一次规则名字；规则被删也不影响展示。
+            respVO.setRuleId(summary.getRuleId());
+            ForayAttendanceRuleDO rule = ruleService.getRule(summary.getRuleId());
+            respVO.setGrade(rule == null ? ForayAttendanceRuleDO.GRADE_DEFAULT : rule.getGrade());
         }
         // 请假日期：快照视图与预览视图必须同口径，否则同一字段在「已结算/未结算」下语义不同
         List<LocalDate> leaveDates = new ArrayList<>();

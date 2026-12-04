@@ -111,7 +111,11 @@
   "summary": {
     "total": 12,
     "metAbove1800": 3,
-    "changedFromCurrent": 1
+    "changedFromCurrent": 1,
+    "baselineAvailable": true,
+    "baselineUsers": 9,
+    "errorUsers": 0,
+    "failedUsers": []
   }
 }
 ```
@@ -131,12 +135,21 @@
 | `leaveWorkdays` | Integer | 本周落在周一~周五的请假天数 |
 | `workedMinutes` | Integer | 本周已出勤分钟 |
 | `metRequired` | Boolean | `workedMinutes >= requiredMinutes` |
+| `metRequiredBefore` | Boolean \| **null** | 该周**已结算**时为快照里的 `metRequired`；**未结算为 null**。null 表示「没有对照基准」，不是「没达标」 |
+| `error` | Boolean | 该行计算失败时为 true，此时 `workedMinutes` / `metRequired` 不可信 |
+| `errorMessage` | String | 配合 `error` 使用，可为 null |
 
 `summary` 语义（**必须按此定义实现，前端文案依赖它**）：
 
 - `total` —— 参与预览的人数
 - `metAbove1800` —— 出勤分钟 `>= 1800` 的人数（这是一个参照数字，不是「按档位达标的人数」）
-- `changedFromCurrent` —— 与「当前生效配置算出来的结论」相比，`metRequired` 发生变化的人数
+- `changedFromCurrent` —— **已结算快照的结论** vs **按当前配置现算的结论**，两者不同的人数。
+  ⚠️ **注意这不是「改动前后会不会翻转」**：本接口在保存配置之后调用，方法内拿不到「改动前的配置」，无法回答那个问题。
+  只有 `baselineAvailable = true` 时这个数字才有意义。
+- `baselineAvailable` —— 是否存在对照基准（本周是否已有结算快照）。**false 时前端应显示「尚无可比对象」，不要显示「0 人会变」**
+- `baselineUsers` —— 有快照可对照的人数
+- `errorUsers` —— 计算失败的人数
+- `failedUsers` —— 上述失败用户的 id 列表
 
 `weekStart` 参数：`yyyy-MM-dd`，缺省取本周；传入的日期会被归一化到当周周一（与 `week/my` 行为一致），返回的 `weekStartDate` 是归一化后的值。
 
@@ -160,12 +173,18 @@
 
 | 常量 | code | msg |
 |---|---|---|
-| `ATTENDANCE_RULE_NOT_EXISTS` | 与模块既有号段顺延 | 考勤规则不存在 |
-| `ATTENDANCE_RULE_DEFAULT_CANNOT_DELETE` | 顺延 | 默认档位不允许删除 |
-| `ATTENDANCE_RULE_TARGET_CONFLICT_IN_ALL` | 顺延 | 适用范围为「全部」时不允许挂靠具体人员或部门 |
-| `ATTENDANCE_RULE_GRADE_DUPLICATED` | 顺延 | 档位键已存在 |
+| `ATTENDANCE_RULE_NOT_EXISTS` | 1_030_001_052 | 考勤规则不存在 |
+| `ATTENDANCE_RULE_DEFAULT_CANNOT_DELETE` | 1_030_001_053 | 默认档位不允许删除 |
+| `ATTENDANCE_RULE_TARGET_CONFLICT_IN_ALL` | 1_030_001_054 | 适用范围为「全部」时不允许挂靠具体人员或部门 |
+| `ATTENDANCE_RULE_GRADE_DUPLICATED` | 1_030_001_055 | 档位键已存在 |
+| `ATTENDANCE_RULE_TARGET_INVALID` | 1_030_001_056 | 挂靠目标类型不合法：{} |
+| `ATTENDANCE_RULE_TARGET_NOT_EXISTS` | 1_030_001_057 | 挂靠目标不存在：{} 类型，编号 {} |
+| `ATTENDANCE_RULE_PREVIEW_UNAVAILABLE` | 1_030_001_058 | 效果预览不可用：读取人员列表失败 |
 
-具体号段由 `be-api` 按现有 `ErrorCodeConstants` 的规律申请，**不要与既有冲突**。
+⚠️ **占位符用 `{}`，不是 `{0}`**。yudao 的 `ServiceExceptionUtil.doFormat` 用 `messagePattern.indexOf("{}")` 逐个替换，写成 `{0}` 会静默丢弃参数、把模板原文甩给前端。
+
+⚠️ 056 的触发层次：若请求体经 `@InEnum` 校验，小写的 `user` 会先被 Spring 拦成通用 HTTP 400，到不了 056。
+056 实际守护的是绕过 VO 的内部调用路径（Job、迁移脚本、Service 直调）。
 
 ## 5. Service 层签名（供 `be-api` 调用）
 

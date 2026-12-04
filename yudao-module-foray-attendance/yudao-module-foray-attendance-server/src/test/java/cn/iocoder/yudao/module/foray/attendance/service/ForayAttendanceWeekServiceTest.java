@@ -628,6 +628,47 @@ class ForayAttendanceWeekServiceTest {
     // ==================== M6：快照分支回填 onLeave ====================
 
     @Test
+    @DisplayName("快照视图回填档位三件套：ruleId / grade 不能再是 null")
+    void snapshotViewFillsGradeFields() {
+        ForayAttendanceWeeklySummaryDO summary = ForayAttendanceWeeklySummaryDO.builder()
+                .id(889L).userId(USER_ID).weekStartDate(MONDAY).weekEndDate(MONDAY.plusDays(6))
+                .calculationVersion(1).ruleId(3L).requiredMinutesPerWeek(1500).workedMinutes(0)
+                .workedHours(BigDecimal.ZERO).anomalyMinutes(0).anomalyDays(0).leaveDays(0).onLeave(false)
+                .metRequired(false).punchFingerprint("fixture-grade").settlementSource(1).build();
+        when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(summary);
+        when(dayRowMapper.selectListBySummaryId(889L)).thenReturn(List.of());
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+        // 快照只存了 rule_id，档位键要反查规则行
+        when(ruleService.getRule(3L)).thenReturn(ForayAttendanceRuleDO.builder()
+                .id(3L).grade("manager").appliesTo("USERS").requiredMinutesPerWeek(1500).build());
+
+        ForayAttendanceWeekRespVO respVO = weekService.buildWeekView(USER_ID, MONDAY);
+
+        assertTrue(respVO.getSettled());
+        assertEquals(3L, respVO.getRuleId(), "快照的 ruleId 必须回填");
+        assertEquals("manager", respVO.getGrade(), "档位键必须由 ruleId 反查，不能是 null");
+    }
+
+    @Test
+    @DisplayName("快照视图：规则已被删掉时档位键回落 default，不抛异常")
+    void snapshotViewFallsBackWhenRuleDeleted() {
+        ForayAttendanceWeeklySummaryDO summary = ForayAttendanceWeeklySummaryDO.builder()
+                .id(890L).userId(USER_ID).weekStartDate(MONDAY).weekEndDate(MONDAY.plusDays(6))
+                .calculationVersion(1).ruleId(99L).requiredMinutesPerWeek(1800).workedMinutes(0)
+                .workedHours(BigDecimal.ZERO).anomalyMinutes(0).anomalyDays(0).leaveDays(0).onLeave(false)
+                .metRequired(false).punchFingerprint("fixture-gone").settlementSource(1).build();
+        when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(summary);
+        when(dayRowMapper.selectListBySummaryId(890L)).thenReturn(List.of());
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+        when(ruleService.getRule(99L)).thenReturn(null);
+
+        ForayAttendanceWeekRespVO respVO = weekService.buildWeekView(USER_ID, MONDAY);
+
+        assertEquals(99L, respVO.getRuleId());
+        assertEquals(ForayAttendanceRuleDO.GRADE_DEFAULT, respVO.getGrade());
+    }
+
+    @Test
     @DisplayName("M6 快照视图按本周请假日期集合回填 onLeave")
     void snapshotViewBackfillsOnLeave() {
         ForayAttendanceWeeklySummaryDO summary = ForayAttendanceWeeklySummaryDO.builder()
