@@ -1,0 +1,35 @@
+# Foray OA 后端镜像（预构建 jar 版），给手工发版用：拿不到构建链或不想在目标机重跑
+# maven 时，先在别处用同一份源码出 jar，再交给本文件打包。
+#
+#   mvn -B -pl foray-server -am -DskipTests package
+#   cp foray-server/target/foray-server.jar <构建上下文>/foray-server.jar
+#   docker build -f docker/foray-server/Dockerfile.prebuilt -t foray-oa-server:local <构建上下文>
+#
+# 正常发布走仓库根的 Dockerfile（多阶段，源码进上下文）。两者产出的 jar 路径相同
+# （/app/foray-server.jar），运行时行为一致；差别只是编译发生在哪台机器上。
+#
+# 本文件不写 '# syntax=' 指令：fnOS 的 registry 镜像 docker.fnnas.com 不代理
+# docker/dockerfile 前端镜像，带上它 build 会在解析阶段 401。这里只用基础指令。
+
+FROM eclipse-temurin:17-jre
+WORKDIR /app
+
+# 时区必须钉死：考勤周结算与日程截止口径都按 Asia/Shanghai 计算
+ENV TZ=Asia/Shanghai \
+    LANG=C.UTF-8 \
+    JAVA_OPTS="-Xms256m -Xmx768m -Dfile.encoding=UTF-8"
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tzdata \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY foray-server.jar /app/foray-server.jar
+
+# 挂载点：日志目录（application-nas.yaml 的 logging.file.name 指向 /logs/）
+RUN mkdir -p /logs
+VOLUME ["/logs"]
+
+EXPOSE 48080
+
+# 用 exec 形态，保证 JVM 直接收到 SIGTERM（优雅停机）
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/foray-server.jar --spring.profiles.active=${SPRING_PROFILES_ACTIVE:-nas}"]

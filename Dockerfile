@@ -1,4 +1,5 @@
-# syntax=docker/dockerfile:1
+# 注意：没有 '# syntax=' 指令 —— fnOS 的 registry 镜像 docker.fnnas.com 不代理 docker/dockerfile 前端镜像，
+#       加上它会让 build 在解析阶段就 401。本项目只用基础 COPY/RUN，不需要额外语法特性。
 # ---------------------------------------------------------------------------
 # Foray OA 后端：多阶段构建，产出可执行单体 fat jar
 #   docker build -t foray-oa-server:local .
