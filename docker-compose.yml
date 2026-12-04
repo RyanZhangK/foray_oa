@@ -1,0 +1,99 @@
+# Foray OA 一键部署：MySQL 8.0 + Redis + 后端单体 + 前端 nginx
+#
+# 用法：
+#   1) 复制 .env.example 为 .env，按需改口令（.env 已在 .gitignore 里，不会入库）
+#   2) docker compose up -d --build
+#   3) 浏览器打开 http://localhost:8080
+#
+# 首次启动 MySQL 会执行 docker/mysql/init 下的脚本（基础建表）。
+# 增量迁移脚本不在这里执行，见 README「数据库」一节。
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: foray-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 里设置 MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${FORAY_DB_NAME:-foray_oa}
+      MYSQL_USER: ${FORAY_DB_USERNAME:-foray}
+      MYSQL_PASSWORD: ${FORAY_DB_PASSWORD:?请在 .env 里设置 FORAY_DB_PASSWORD}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+08:00
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # 只在数据卷为空（首次启动）时执行
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+    ports:
+      # 只在本机暴露，方便用客户端连上去跑迁移脚本；不需要就注释掉
+      - "127.0.0.1:3306:3306"
+
+  redis:
+    image: redis:7-alpine
+    container_name: foray-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: foray-oa-server:local
+    container_name: foray-server
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: nas
+      FORAY_DB_HOST: mysql
+      FORAY_DB_PORT: 3306
+      FORAY_DB_NAME: ${FORAY_DB_NAME:-foray_oa}
+      FORAY_DB_USERNAME: ${FORAY_DB_USERNAME:-foray}
+      FORAY_DB_PASSWORD: ${FORAY_DB_PASSWORD:?请在 .env 里设置 FORAY_DB_PASSWORD}
+      FORAY_REDIS_HOST: redis
+      FORAY_REDIS_PORT: 6379
+      FORAY_REDIS_PASSWORD: ${FORAY_REDIS_PASSWORD:-}
+      FORAY_REDIS_DATABASE: 0
+      FORAY_SECURITY_MOCK_ENABLE: "false"
+      FORAY_XXL_JOB_ENABLED: "false"
+      FORAY_IN_PROCESS_JOB_ENABLED: "true"
+    volumes:
+      - ./logs:/logs
+    ports:
+      # 直连后端时用；正常访问走 ui 的 8080
+      - "48080:48080"
+
+  ui:
+    build:
+      context: ./foray-ui
+      dockerfile: Dockerfile
+    image: foray-oa-ui:local
+    container_name: foray-ui
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - "8080:80"
+
+volumes:
+  mysql-data:
+  redis-data:

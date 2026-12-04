@@ -1,0 +1,95 @@
+name: Bug 报告
+description: 报告一个可复现的缺陷
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提问式的问题请走 Discussions；安全漏洞请不要在这里公开，见 [贡献指南](../../../blob/master/CONTRIBUTING.md)。
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过现有 Issue，没有重复
+          required: true
+        - label: 我使用的是最新 master 分支的代码
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / 提交
+      description: 输出 `git log -1 --format=%h` 的结果，或镜像 tag
+      placeholder: 例如 1ee512c
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 影响范围
+      multiple: true
+      options:
+        - 日程 schedule
+        - 考勤 attendance
+        - 采购 procurement
+        - 平台基座（system / infra / bpm）
+        - 前端 UI
+        - 部署 / Docker / CI
+        - 文档
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 现象
+      description: 实际发生了什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 登录后进入「考勤」
+        2. 点击「签到」
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: 操作系统、JDK / Node 版本、MySQL / Redis 版本、是否 Docker 部署
+      placeholder: |
+        - OS: Ubuntu 22.04
+        - JDK: 17.0.21 (Temurin)
+        - Node: 20.19.0
+        - MySQL: 8.0.46 / Redis: 7.2
+        - 部署方式: docker compose
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      description: |
+        请贴关键报错堆栈或界面截图。
+        **注意：日志里常有手机号、真实姓名、内网地址与数据库口令，提交前请脱敏。**
+      render: shell
+    validations:
+      required: false

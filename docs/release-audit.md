@@ -1,0 +1,340 @@
+# 开源发布审计报告
+
+- 仓库：`foray_oa`
+- 审计对象：`feature/foray-backend` 分支（HEAD `f317257`）合入 `master` 后的首个开源版本 `0.1.0`
+- 审计时间：2026-12-04
+- 审计范围：清理开发残留、数据脱敏、开源项目标配、规范一致性
+- **结论：可以推送，但推送前必须先轮换已进 git 历史的生产数据库口令**（见「风险清单」R1）
+
+审计时**未执行** `git push`，也未改写任何既有提交；所有提交仍在本地。
+
+---
+
+## 1. 清理清单
+
+### 1.1 已删除（`git rm`，共 89 个被跟踪文件）
+
+| 路径 | 数量 | 理由 |
+| --- | --- | --- |
+| `docs/archive/feishu-deprecated/` | 4 | 已废弃的飞书方案，含内网 IP 与主机名 |
+| `docs/dev/demand/` | 7 | 给 AI 的任务书（prompt），纯开发过程产物，含内网信息 |
+| `docs/dev/` 下的审计 / 联调 / 审查类文档 | 13 | 内部审计记录、联调报告、内测评估、修复记录，含内网 IP、本机绝对路径与「完成度 26%」这类会误导读者的阶段性结论 |
+| `plan.md` | 1 | 内部开发计划，含 Before Snapshot 等过程记录 |
+| `yudao-module-foray-attendance/review.md`、`review-round2.md` | 2 | 二级代码审查报告，含本地临时路径与测试口径，非对外文档 |
+| `foray-ui/docs/` | 64 | 阶段性交付说明（`frontend-delivery-t*.md`）、设计草稿与 9 组迭代截图，与 `docs/` 重复且含本机路径 |
+
+`docs/dev/` 被删的 13 个文件：`audit-flow.md`、`audit-schema.md`、`audit-requirement-matrix.md`、
+`integration-report.md`、`internal-trial-readiness.md`、`ui-api-contract-audit.md`、
+`ui-coverage-audit.md`、`ui-runtime-audit.md`、`threshold-grades-final-review.md`、
+`tenant-gap-threshold-grades.md`、`login-user-fix.md`、`github-release-prompt.md`、
+`threshold-grades-p01-handoff-prompt.md`。
+
+### 1.2 已删除（未跟踪的工作区文件）
+
+| 路径 | 理由 |
+| --- | --- |
+| `dump.rdb`（88 B） | Redis 快照误落到仓库根，与本项目无关；已加入 `.gitignore` 防止复发 |
+| `.claude/` | 本地 agent 目录，`skills/frontend-design` 是指向 `.agents/` 的软链 |
+| `.agents/skills/frontend-design/`（2 个文件） | Anthropic 的 *frontend-design* skill。它是 AI 编码助手的提示词包，对人工 contributor 无价值，还带一个第三方 LICENSE 容易被误解成项目协议，故不进仓库 |
+| `skills-lock.json` | agent 工具链生成的锁文件，同上 |
+| `.dsh-tmp/`（11 GB）、`.dsh-tmp-x/`（3.3 MB） | 构建缓存与本地工具链，已在 `.gitignore` 中；删除后工作目录从 12 GB 降到约 545 MB |
+| `.agent-teams/` | agent 协作运行时目录，已在 `.gitignore` 中 |
+
+### 1.3 保留
+
+| 路径 | 理由 |
+| --- | --- |
+| `docs/architecture/baseline.md` | 版本矩阵、模块结构与依赖硬约束，对外贡献者需要 |
+| `docs/design/designers-note.md` | 界面设计的取舍与理由，对外有价值 |
+| `docs/dev/threshold-grades-spec.md` | 考勤阈值分级的设计规格，体现工程严谨性 |
+| `docs/dev/threshold-grades-api-contract.md` | 阈值分级接口契约，可作对外 API 文档 |
+| `sql/mysql/`（8 个文件） | 建表脚本、菜单/模板种子与增量迁移，部署必需 |
+| `yudao-module-{bpm,system,infra}/*/Dockerfile`（3 个） | 上游 yudao 自带，删掉会让本仓库偏离上游、增加日后同步成本；与单体部署不冲突 |
+| `foray-ui/public/fonts/` | 思源宋体子集，前端产物本地分发，不依赖外部 CDN |
+| `yudao-framework/.../ip2region.xdb`（4 MB） | 上游 IP 归属地**数据文件**（非数据库），是仓库里唯一超过 1 MB 的文件，属正常资产 |
+
+关于清理后 `docs/` 的形态：只剩 4 份（架构、设计、规格、契约），与发布意图一致；
+所有被删文档在 git 历史中仍然可查（见 R1）。
+
+---
+
+## 2. 脱敏清单
+
+### 2.1 已修改（进仓库的源码）
+
+| 文件 | 改前 | 改后 |
+| --- | --- | --- |
+| `foray-ui/vite.config.ts:18` | `const PROXY_TARGET = process.env.VITE_PROXY_TARGET \|\| 'http://192.168.<内网段>:18080'` | `const PROXY_TARGET = process.env.VITE_PROXY_TARGET \|\| 'http://localhost:48080'` |
+| `foray-ui/vite.config.ts:6-7` | 注释「…默认指向 NAS 192.168.<内网段>:18080」 | 注释改为「默认 `http://localhost:48080`，即本机 foray-server；要连其它环境就写 `.env.development.local`：`VITE_PROXY_TARGET=http://<host>:<port>`」 |
+| `foray-ui/src/utils/schedule-time.ts:5` | `实测（NAS 192.168.<内网段>:18080）：` | `实测（本地联调环境，2026-12）：` |
+
+这是本次唯一触碰业务代码的改动，且只动了默认值与注释，不改变任何逻辑。
+`foray-ui/.env.development`（入库）只含 `VITE_API_BASE_URL=/admin-api`，无敏感信息。
+新增的 `.gitignore` 规则让 `*.local` / `.env*` 不会再把本地环境写回仓库。
+
+### 2.2 已删除文件中的敏感内容
+
+内网 IP（`192.168.<内网段>`）、NAS 主机名（`RyanNAS`）、另一段内网地址（`10.<…>`）、
+本机绝对路径（`/<用户主目录>/Projects/<仓库名>`）、生产数据库口令、管理后台默认账号，
+全部集中在**已删除**的开发过程文档里，随文件删除一并移出工作区。
+
+### 2.3 保留但已核实无害的项
+
+| 位置 | 内容 | 判定 |
+| --- | --- | --- |
+| `yudao-module-system/.../UserRespVO.java:64` 等 3 处 | `example = "192.168.1.1"`、测试里的 `192.168.199.16` | 上游 yudao 的示例/测试值，与本站内网段无关，保留 |
+| 上游 HTTP 请求样例（`*.http`）与加解密测试 | `admin123` | yudao 开源演示数据的默认管理员口令，不是本项目凭据；与本项目实际使用的管理账号无关 |
+| `foray-server/.../application-local.yaml:48` | `password: 123456` | 上游本地开发默认值，注释已标明「本地开发」；README 已提醒本机口令不同要覆盖 |
+| `yudao-module-*/.../application-{dev,local}.yaml` | `password: 123456` / `admin` / `guest` | 同上，均为上游模板默认值 |
+| `foray-server/.../application.yaml:87` | `password: XDV71a+xqStEA3WH`（AES 加解密密钥） | 与上游 `yudao-module-*/application.yaml` **逐字相同**，是上游模板默认值，本项目未用于生产；随基座保留 |
+| `foray-server/.../application-nas.yaml` | 全部为 `${FORAY_*}` 环境变量占位 | 本身无凭据，作为 Docker/生产的配置模板 |
+
+README 里为演示「连其它环境」写的地址是 RFC 5737 文档保留网段 `192.0.2.10`，不是真实地址。
+
+### 2.4 git 历史中的残留（未处理，需用户决策）
+
+当前工作树与暂存区已干净，但**以下内容进过历史**，仅删当前版本无法消除：
+
+| 内容 | 首次进入历史的提交 | 涉及路径（历史版本） |
+| --- | --- | --- |
+| 生产数据库口令 | `1ee512c`（2026-12-04） | `docs/dev/demand/github-release-prompt.md`、`docs/dev/demand/threshold-grades-p01-handoff-prompt.md`，并在 `f317257`、`b1d50c1`、`fbc7673` 延续 |
+| 内网 IP `192.168.<内网段>` | `effba59`（2026-12-03） | `docs/dev/**`、`docs/archive/**`、`plan.md`、`foray-ui/vite.config.ts`；经 `git log -S` 共命中 10 个提交（`effba59`、`1a95106`、`7236825`、`d1e09ad`、`e27fedb`、`640a725`、`23a5826`、`08e9ba5`、`1ee512c`、`f317257`） |
+| NAS 主机名、管理后台默认账号 | `cea0e61`（2026-12-02）附近 | 同上文档 |
+
+**本次未改写历史**（按约定 rebase / filter-repo / `--amend` 均为用户决策范围）。
+
+---
+
+## 3. 新增文件清单
+
+### 3.1 项目文档
+
+| 文件 | 说明 |
+| --- | --- |
+| `README.md` | 定位、功能特性（三业务域）、技术栈版本表、快速开始（建库 → 后端 → 前端 → 质量门）、项目结构、部署、文档索引、致谢、License |
+| `LICENSE` | MIT，`Copyright (c) 2026 Foray` |
+| `CHANGELOG.md` | 按 Keep a Changelog 整理 `0.1.0`，另列「已知问题」 |
+| `CONTRIBUTING.md` | 环境、分支模型、提交规范、PR 要求、代码边界、安全与隐私、行为准则 |
+| `CODE_OF_CONDUCT.md` | 改编自 Contributor Covenant 2.1 中文版 |
+| `docs/release-audit.md` | 本文件 |
+
+### 3.2 CI / GitHub 模板
+
+| 文件 | 说明 |
+| --- | --- |
+| `.github/workflows/backend-ci.yml` | `setup-java@v4`（temurin 17）+ 依赖缓存；跑本项目自有域单测，再打 fat jar 并上传；`concurrency` 取消旧任务 |
+| `.github/workflows/frontend-ci.yml` | `setup-node@v4`（Node 20）+ `npm ci`；`typecheck` → `lint` → `build`；上传 dist |
+| `.github/ISSUE_TEMPLATE/bug_report.yml` | 复现步骤、期望/实际、日志、环境 |
+| `.github/ISSUE_TEMPLATE/feature_request.yml` | 场景、方案、替代方案、影响面 |
+| `.github/pull_request_template.md` | 变更类型、影响范围、自查清单（含质量门与脱敏项） |
+
+后端 CI 只跑 `cn.iocoder.yudao.module.foray.**.*Test` 而不是全量 `mvn test`，原因见
+[R2 与「上游继承问题」](#7-上游继承问题3-个红用例)。
+
+### 3.3 Docker 支持
+
+| 文件 | 说明 |
+| --- | --- |
+| `Dockerfile` | 多阶段：`maven:3.9-eclipse-temurin-17` 构建 `foray-server.jar` → `eclipse-temurin:17-jre` 运行；`exec` 形态 ENTRYPOINT 接收 SIGTERM；日志挂 `/logs` |
+| `foray-ui/Dockerfile` | `node:20-alpine` 构建 → `nginx:1.27-alpine` 托管 `dist` |
+| `foray-ui/nginx.conf` | SPA `try_files`、`/admin-api` 反代到 `server:48080`、`index.html` 不缓存、hash 资源长缓存、gzip |
+| `docker-compose.yml` | MySQL 8.0 + Redis 7 + server + ui；健康检查 + 依赖顺序；init 目录只挂基础建表脚本 |
+| `docker/mysql/init/` | 6 个基础建表/种子脚本的**逐字副本** + `README.md`（说明平台表需先导入、增量迁移不进 initdb） |
+| `.dockerignore` | 排除 `target/`、`node_modules/`、`.git`、`.dsh-tmp*`、`docs`、截图等 |
+| `.env.example` | 口令类变量一律示例值，`.env` 不入库 |
+
+### 3.4 工程规范
+
+| 文件 | 说明 |
+| --- | --- |
+| `.editorconfig` | UTF-8、LF、4 空格（前端 2 空格） |
+| `.gitattributes` | `* text=auto eol=lf`、二进制与字体标记、脚本 LF、`package-lock.json` 不计入语言统计 |
+| `.gitignore`（修改） | 补 `node_modules/`、`dist/`、`.eslintcache`、`.env`/`.env.*`（例外 `.env.example`）、`**/*.local.yaml`、`dump.rdb`/`*.rdb` |
+
+### 3.5 图片
+
+| 文件 | 说明 |
+| --- | --- |
+| `docs/images/overview.png` | 概览页截图，1440×1200 |
+| `docs/images/attendance.png` | 考勤页截图，1440×1000 |
+
+来自仓库原有截图（`foray-ui/docs/screenshots-final/`），读取 PNG 元数据确认无 tEXt/iTXt
+等隐藏信息；画面内的姓名与金额是界面自带的演示数据。
+
+---
+
+## 4. 审计结果
+
+| # | 审计项 | 结论 | 依据 |
+| --- | --- | --- | --- |
+| 1 | 敏感信息（当前树） | **过** | `git grep` 扫内网 IP / 本机路径 / 主机名 / 口令串：仅剩上游 yudao 的 `192.168.1.1` 类示例值与模板默认口令，见 2.3 |
+| 1b | 敏感信息（git 历史） | **不过（需用户决策）** | 生产数据库口令、内网 IP、主机名进过历史，见 2.4、R1 |
+| 2 | 大文件 | **过** | `git ls-files` 最大 4 MB 的 `ip2region.xdb`（上游数据文件），其余 ≤ 220 KB；`foray-server.jar`（约 200 MB）在 `.gitignore` 的 `target/` 内 |
+| 3 | `.gitignore` 完整性 | **过** | `target/`、`node_modules/`、`dist/`、`.dsh-tmp*/`、`*.log`、`logs/`、`.env*`、`dump.rdb` 均已覆盖；`git status` 干净 |
+| 4 | 文档一致性 | **有条件过** | 新增/修改的 md 相对链接全部可达（脚本校验 0 断链）；README 中**未在本机重新执行**的命令见 §5 |
+| 5 | 构建可复现 | **有条件过** | 见 §5：前端三项质量门在改动前实测 exit 0，改动仅涉及 3 行注释与默认值；后端因本地工具链被一并清理（§5.3）未能重新跑 |
+| 6 | 协议合规 | **过** | 上游 `yudao-cloud` 与 `ruoyi-vue-pro` 的 LICENSE 均已实取核验为 MIT（`Copyright (c) 2021 yudao-cloud` / `ruoyi-vue-pro`）；本仓库 MIT + README「致谢」节明示基于 `master-jdk17` 基座并遵守其协议 |
+| 7 | README 事实核查 | **过** | 版本号取自 `pom.xml` / `package.json`；`npm run typecheck\|lint\|build` 为真实脚本；`finalName` 与产物路径核对 `foray-server/pom.xml:96`；端口、profile、环境变量逐条对照 `application*.yaml` |
+
+---
+
+## 5. 验证记录
+
+### 5.1 已执行的验证
+
+| 项目 | 方法 | 结果 |
+| --- | --- | --- |
+| 敏感串扫描 | `git grep -n -I -E '<内网段前缀>\|<第二段内网前缀>\|<本机绝对路径前缀>\|<NAS 主机名>\|<口令前缀>'` | 仅剩上游示例值，见 2.3 |
+| 口令扫描 | `git grep -n -I -E 'password[[:space:]]*[:=]…'` 扫 `*.yaml/*.yml/*.properties` | 全部为上游模板默认值 |
+| 密钥文件 | `git ls-files \| grep -iE '\.(pem\|key\|p12\|jks\|keystore\|pfx)$'` | 无命中 |
+| 大文件 | `git ls-files -z \| xargs -0 du -k \| sort -rn \| head` | 见第 4 节第 2 项 |
+| YAML 语法 | PyYAML `safe_load` 解析 5 个新增 YAML | 全部 OK |
+| 相对链接 | 脚本遍历新增 md 的 `](...)` 并检查目标存在 | 0 断链 |
+| 前端质量门 | `npm run typecheck` / `lint` / `build` | 三者 exit 0（改动前实测） |
+| 后端自有域单测 | `mvn -pl foray-server -am -Dtest='cn.iocoder.yudao.module.foray.**.*Test' -Dsurefire.failIfNoSpecifiedTests=false test` | BUILD SUCCESS，schedule 163 / attendance 96 / foray-server 108，0 失败 |
+| 上游代码未改 | 与 `yudao-cloud master-jdk17`（`762b253`）逐字节 diff `CodegenEngine.java`、`CodegenEngineMasterSubPackageTest.java` | 完全一致 |
+| 初始化脚本一致性 | `cmp` `sql/mysql/*.sql` 与 `docker/mysql/init/*.sql` | 6 个文件逐字相同 |
+| CI 测试选择器 | 用 `bash -c` 验证 `-Dtest="…**.*Test"` 的 shell 展开 | 与 Maven 实际收到的一致（换用双引号避免 sh 保留单引号） |
+
+### 5.2 Docker 相关验证的局限
+
+本机没有可用的 Docker 守护进程，`docker compose config` / `docker build` **未执行**。
+Docker 相关文件是按现有事实写成的：
+
+- 后端产物路径与 `finalName` 对齐 `foray-server/pom.xml`；
+- 生产 profile `nas` 的 12 个 `FORAY_*` 环境变量与 compose 的 `environment` 段逐一对齐
+  （多出的 `FORAY_XXL_JOB_ENABLED` 在 `application-nas.yaml` 中有定义）；
+- MySQL 只挂载基础建表脚本；含 `-- DOWN` 段的增量迁移**未**挂进 initdb，理由写在
+  `docker/mysql/init/README.md`。
+
+首次 `docker compose up` 仍需在具备 Docker 的机器上实测一次（见 R4）。
+
+### 5.3 后端构建未能重新验证
+
+审计中为定位上游失败用例，删除了本地的 `.dsh-tmp/` 构建缓存，其中包含离线 JDK 17 与
+Maven 3.9.11 工具链（本机 PATH 上的 `java` 是 11，无法编译本项目）。因此 §5.1 中的后端
+结果来自工具链删除**之前**的实测；`target/foray-server.jar` 也是在清理时一并删除的构建产物。
+
+这不影响推送，但在 CI 首次运行前，推荐在具备 JDK 17 的机器上复核一次。
+
+### 5.4 未在本机执行 README 中的部分命令
+
+| 命令 | 未执行原因 |
+| --- | --- |
+| `mysql -uroot -p -e "CREATE DATABASE …"` 及后续导入 | 本机没有 MySQL 实例；语句为标准 DDL，字符集与 `sql/mysql/README.md` 的约定一致 |
+| 平台表导入（`ruoyi-vue-pro.sql`） | 本仓库不含该文件，命令中的文件名是 yudao 上游的通行文件名，而非本仓库路径 |
+| `java -jar … --spring.profiles.active=local` | 依赖 JDK 17 与已建库，见 5.3 |
+| `npm ci` / `npm run dev` | `npm run dev` 在本机会因 `fs.inotify` 实例耗尽报 `EMFILE`（已写进 README 的 `CHOKIDAR_USEPOLLING=1` 提示）；`npm ci` 与 `npm run build` 使用同一套 `package-lock.json`，构建曾实测通过 |
+| `docker compose up -d --build` | 本机无 Docker，见 5.2 |
+
+---
+
+## 6. 风险清单
+
+### R1（高）生产数据库口令已进 git 历史，公开前必须轮换
+
+口令出现在 `docs/dev/demand/github-release-prompt.md` 等文档中，自 `1ee512c` 起进入历史。
+只要仓库变成公开（或任何拿到历史的人 clone 即可 `git show`），该口令即视为泄露。
+
+两个选项，都需用户决策：
+
+1. **先轮换口令，再推送**（推荐）：改掉数据库账号口令，仓库仍带着旧口令的历史但已失效；
+   同时在 GitHub 对该仓库开启 Secret Scanning。
+2. **推送前重写历史**：用 `git filter-repo --replace-text` 或 `git filter-branch` 抹掉，
+   之后强制推送。**操作不可逆**，会让所有本地 clone 与分支失效，必须全队统一重 clone。
+
+无论选哪个，`docs/dev/demand/` 下那些文件在**历史**中仍包含内网 IP 与主机名，
+如果也要一并抹除，重写历史是唯一办法。
+
+### R2（中）后端 CI 不跑全量测试
+
+依赖 `master-jdk17` 的上游 codegen 测试有 3 个红用例（见 §7），CI 因此限定在
+`cn.iocoder.yudao.module.foray.**.*Test`。代价是**上游模块回归不会被 CI 捕获**——这与上游
+一致（上游自己也是红的），但下游若改动 `yudao-framework` 需自己额外验证。
+
+### R3（中）Docker 文件未经实际构建验证
+
+见 5.2。风险点集中在两处：Maven 多阶段构建首次拉依赖耗时较长（缓存层已按 POM 切分），
+以及 `maven:3.9-eclipse-temurin-17` 镜像里是否自带 `settings.xml`（默认应该没有，若你们的
+CI 依赖私有仓库需另加）。
+
+### R4（低）阈值分级增量迁移需要手动执行
+
+`sql/mysql/foray_attendance_rule_grades.sql` 含 UP/DOWN 两段，不能整文件执行，也没进
+`docker-entrypoint-initdb.d`。新部署要按 `docker/mysql/init/README.md` 的 `sed` 写法手工切段执行，
+容易被漏。
+
+### R5（低）`.env` 缺失时 compose 直接报错退出
+
+`docker-compose.yml` 用 `${MYSQL_ROOT_PASSWORD:?…}` 强制要求该变量，这是刻意的（防止用空口令
+起库），但用户必须先从 `.env.example` 复制。README 已写明。
+
+### R6（低）截图中的演示姓名
+
+`docs/images/*.png` 里的姓名（陈屿、孟舟、林淼等）与金额是前端自带演示数据，
+与真实成员无关；如有顾虑可替换为空白态截图。
+
+### R7（低）upstream 同步成本
+
+本仓库把 `yudao-framework` / `yudao-module-{system,infra,bpm}` 的代码直接放进仓库（未用
+submodule），与上游 `master-jdk17` 同步需手工比对。`CONTRIBUTING.md` 已写明改上游模块要有理由。
+
+### R8（低）`docs/release-audit.md` 本身不含真实敏感值
+
+本报告刻意用 `<内网段>`、`192.168.` 前缀、`RyanNAS` 这类**指代**而非具体地址；
+如仍需在公开仓库彻底隐去，「内网 IP 历史命中 10 个提交」这类描述可再模糊一层。
+
+---
+
+## 7. 上游继承问题（3 个红用例）
+
+`yudao-module-infra/.../CodegenEngineMasterSubPackageTest` 在 `yudao-cloud master-jdk17`
+（`762b253`）上就有 3 个失败用例，**与本项目无关**：
+
+- 本地 `CodegenEngine.java` 与 `CodegenEngineMasterSubPackageTest.java` 与上游**逐字节相同**；
+- 断言期望 `yudao-module-infra/src/main/java/...`（改包前的旧路径形态），而
+  `CodegenEngine.java:653-661` 实际生成
+  `yudao-module-infra/yudao-module-infra-server/src/main/java/...`（带 `-server` 段）；
+- 即上游自身在改包后未同步更新该测试。
+
+处理方式：不改上游代码（改了就偏离基座），CI 只跑本项目自有域用例，并在 `backend-ci.yml`
+的注释与 `CHANGELOG.md`「已知问题」里写明。
+
+---
+
+## 8. 边界与未做的事
+
+- 未 `git push`，未创建 PR，未合并到 `master`（本地 `feature/foray-backend` 合并到 `master`
+  可快进，二者无分叉）。
+- 未改写 git 历史（R1 两个选项留给用户）。
+- 未改动业务代码逻辑；唯一触碰前端代码的是 `vite.config.ts` 的代理默认值与注释、
+  `schedule-time.ts` 的注释。
+- 未接入后端代码风格检查（checkstyle / spotless）。现状：根 `pom.xml` 没有任何格式化插件，
+  全量格式化会把上游 yudao 的代码一起改动，与「同步上游」冲突；建议后续单独开 PR，
+  只对本项目自有模块（`yudao-module-foray-*`、`foray-server`）启用 spotless。
+- 审计中发现但不修的问题：无新增代码缺陷；仅记录 §7 的上游测试滞后。
+
+---
+
+## 9. 推送前建议步骤
+
+1. **轮换数据库口令**（R1），并将旧口令从生产环境中下线；
+2. 复核后端构建：在具备 JDK 17 的机器上跑
+   `mvn -B -pl foray-server -am -Dtest="cn.iocoder.yudao.module.foray.**.*Test" -Dsurefire.failIfNoSpecifiedTests=false test`；
+3. 合并到 `master`（可快进）：
+
+   ```bash
+   git checkout master
+   git merge --ff-only feature/foray-backend
+   ```
+
+4. 推送并在 GitHub 上确认两个 workflow 变绿：
+
+   ```bash
+   git push origin master
+   ```
+
+5. 仓库设置里补：About 简介与 topics、开启 Secret Scanning、开启 Discussions（可选）；
+6. 在具备 Docker 的机器上实测一次 `cp .env.example .env && docker compose up -d --build`（R3）；
+7. 打 tag 发布首个版本（`git tag -a v0.1.0 -m "Foray OA 0.1.0"`），Release 说明可直接取自
+   `CHANGELOG.md` 的 `[0.1.0]` 段。

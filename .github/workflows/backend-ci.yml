@@ -1,0 +1,56 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [master, develop]
+    paths:
+      - "**/src/**"
+      - "**/pom.xml"
+      - "pom.xml"
+      - ".github/workflows/backend-ci.yml"
+  pull_request:
+    branches: [master, develop]
+
+# 同一分支的新推送取消旧任务，省 CI 额度
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Maven 构建 + 单元测试（Java 17）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: 编译并运行本项目测试
+        # 只跑 Foray 自有域的用例。
+        # 上游 yudao-codegen 的 CodegenEngineMasterSubPackageTest 在 master-jdk17
+        # 上就有 3 个红用例（断言仍是改包前的旧路径），本仓库未改动该模块，
+        # 因此不作为本项目 CI 的判据；详见 docs/release-audit.md「上游继承问题」。
+        run: |
+          mvn -B -pl foray-server -am \
+            -Dtest="cn.iocoder.yudao.module.foray.**.*Test" \
+            -Dsurefire.failIfNoSpecifiedTests=false \
+            test
+
+      - name: 打包可执行单体（跳过测试）
+        run: mvn -B -pl foray-server -am -DskipTests package
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: foray-server-jar
+          path: foray-server/target/foray-server.jar
+          retention-days: 7
+          if-no-files-found: error

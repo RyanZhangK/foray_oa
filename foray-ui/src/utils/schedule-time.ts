@@ -2,7 +2,7 @@
  * 日程时间解析（月历 / 周历 / 看板 / 详情共用，纯函数）
  *
  * 为什么单独一份：后端 ForayScheduleRespVO 上「日期」和「时刻」是两套字段，而且**并不都可信**。
- * 实测（NAS 192.168.15.163:18080，2026-12 联调）：
+ * 实测（本地联调环境，2026-12）：
  *   - 落库只有 start_time / end_time 两个 LocalDateTime 列，DO→VO 用 BeanUtils 平拷，
  *     所以 startDate / endDate / startAt / endAt 四个字段**永远是 null**；
  *   - startTime / endTime 一定有值，格式是 "yyyy-MM-dd HH:mm:ss"（@JsonFormat 定死的空格格式）；

@@ -1,0 +1,42 @@
+# 构建上下文排除项：减小上下文体积，同时避免本机产物污染镜像
+# 注意：不要排除 src/ 与各模块 pom.xml，Dockerfile 构建阶段需要它们
+
+# 构建产物
+**/target/
+**/*.jar
+.flattened-pom.xml
+**/.flattened-pom.xml
+
+# 前端（后端镜像不需要）
+foray-ui/
+
+# 依赖与缓存
+**/node_modules/
+**/.m2/
+**/.npm/
+.dsh-tmp/
+.dsh-tmp-*/
+
+# 版本库与 CI
+.git/
+.github/
+.idea/
+.vscode/
+*.iml
+
+# 文档与脚本（运行时不需要）
+docs/
+sql/
+*.md
+!README.md
+
+# 日志与本地文件
+**/logs/
+**/*.log
+dump.rdb
+.env
+.env.*
+
+# 系统文件
+.DS_Store
+Thumbs.db

@@ -3,8 +3,8 @@
  *
  * 结构参考 yudao-ui-admin-vue3，但只保留 foray 需要的部分：
  *   - 后端统一前缀 /admin-api（yudao 约定），开发期代理到 VITE_PROXY_TARGET
- *     （默认 http://192.168.15.163:18080，即 NAS 上的 foray-server；
- *     要连本机后端就写 `.env.development.local`：VITE_PROXY_TARGET=http://localhost:48080）
+ *     （默认 http://localhost:48080，即本机 foray-server；要连其它环境就写
+ *     `.env.development.local`：VITE_PROXY_TARGET=http://<host>:<port>）
  *   - @ 别名指向 src
  *   - sass 每个 <style lang="scss"> 自动注入 tokens.scss（只做"从 CSS 变量转成 scss 变量"的桥，见该文件注释）
  *   - Element Plus 全量引入（见 main.ts 的引入顺序说明），不走 unplugin 自动引入：
@@ -14,8 +14,8 @@ import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-/** 开发期代理目标：优先读环境变量（shell 或 .env.development.local 均可），否则指向 NAS */
-const PROXY_TARGET = process.env.VITE_PROXY_TARGET || 'http://192.168.15.163:18080'
+/** 开发期代理目标：优先读环境变量（shell 或 .env.development.local 均可），否则指向本机后端 */
+const PROXY_TARGET = process.env.VITE_PROXY_TARGET || 'http://localhost:48080'
 
 export default defineConfig({
   plugins: [vue()],
