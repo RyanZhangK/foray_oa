@@ -172,6 +172,32 @@
 
 ---
 
+## 3.1 修复记录（2026-12-04 收尾）
+
+**结论：P0-1 / P1-1 / P1-2 / P1-3 全部已修，修复 commit `fbc7673`（`fix(attendance): 终审 P0-1/P1-1/P1-2/P1-3 收尾`）。**
+P2-1 ~ P2-5 未处理，理由见各条，见「遗留」一节。
+
+| 编号 | 状态 | commit | 修法一句话 | 证据 |
+| --- | --- | --- | --- | --- |
+| P0-1 | ✅ 已修 | `fbc7673` | 结算时把 `matchedBy` 落进快照新列 `matched_by`，读侧原样回填，不再反查规则推断 | 测试 `myWeekReturnsMatchedByAfterSettle`；NAS `/week/my` 返回 `"matchedBy":"ALL"`（原为 `null`），命中 USERS 档时返回 `"USER:1"` |
+| P1-1 | ✅ 已修 | `fbc7673` | `updateRule`/`deleteRule` 开头 `SELECT ... FOR UPDATE` 锁规则行（本文件建议修法 1），同规则保存串行化 | 测试 `concurrentUpdatesOfSameRuleDoNotCollide` / `concurrentUpdateTakesRowLockFirst`；NAS 5 个并发相同 PUT 全 `code:0`，`rule_target` 无重复行 |
+| P1-2 | ✅ 已修 | `fbc7673` | 新增枚举 `ForayAttendanceCaliber`（`gte`/`gt`）+ 快照列 `caliber`，周视图返回 `caliber`/`caliberDesc`；迁移把加列前已存在的行一律标 `gt` | NAS `week/versions`：v18 `caliber=gte/大于等于`，v17 `caliber=gt/严格大于（已废弃）` |
+| P1-3 | ✅ 已修 | `fbc7673` | 结算时把 `grade` 落进快照新列 `grade`；读侧非 null 直接用，null 如实返回 null，**不再回落 `default`** | 测试 `myWeekKeepsNullsForLegacySnapshot`；NAS 迁移前历史行 `grade=NULL`（不再显示「默认档」） |
+| P2-1 ~ P2-5 | ⬜ 未处理 | — | 见「遗留」；均不阻断本次交付 | — |
+
+### 与本文建议修法的偏离（说明见 commit message）
+
+- **P0-1**：本文给了两个选项（反查规则 / 加列落盘），选了后者。理由是「为什么这人命中这条档位」是结算当时的结论，挂靠一调整反查就答不出，还会篡改历史。
+- **P1-1**：采用本文建议修法 1（行锁），未采用 2（捕获 `DuplicateKeyException` 重试）——那会掩盖真冲突；也未采用 3（先全删再全插），`@Transactional` 虽能挡住外部读取，但语义上没必要制造空窗。
+- **P1-2**：列名用 `caliber`（本文建议 `caliber_version`），因为该列存的是口径**标识**（`gte`/`gt`）而不是版本号——用 `_version` 会让人以为它是 `calculation_version` 的兄弟。
+- **P1-3**：与本文建议一致（结算落 `grade`，读侧不猜）。
+
+### 顺带修掉的同源缺口
+
+`fillSnapshotView`（`week/page`、`week/versions` 走这里）只 `BeanUtils.toBean` 复制字段，没有推导 `caliberDesc`，导致单周视图有文案、版本列表没有。已补 `respVO.setCaliberDesc(ForayAttendanceCaliber.descOf(...))` 并加回归用例 `weekVersionsCarryCaliberDesc`。这与 P0-1 的成因同类（同一份数据两条读取路径，只改了一条）。
+
+---
+
 ## 4. 已验证通过的关键路径
 
 以下均在本审查中**实际执行**，命令与结果摘录。
@@ -246,3 +272,53 @@
 | 最终状态核对 | `foray_attendance_rule_target` **0 行**；`foray_attendance_rule` 生效行仅 id 1/2/3/4；id=3 remark = 「管理岗档位：周出勤不少于 25 小时；applies_to=USERS，挂靠名单见 foray_attendance_rule_target」；随后调用一次 `/week/my` 让 user 1 当前周快照回到 `rule_id=1` |
 
 剩余痕迹（供知情，不影响功能）：`foray_attendance_rule` 中有 3 行软删残留（id=10/11/12，`deleted=1`）；`user 1` 的 `2026-11-30` 周快照 `calculation_version` 因审查期间的挂靠切换涨到 17，全部为已结算历史版本（时间线自洽）。
+---
+
+## 7. 收尾验收记录（2026-12-04，commit `fbc7673`）
+
+### 7.1 测试
+
+- 命令：`mvn -B -o -Dmaven.repo.local=$PWD/.dsh-tmp/m2 -pl yudao-module-foray-attendance/yudao-module-foray-attendance-server -am test`
+- 结果（attendance 模块）：`Tests run: 163, Failures: 0, Errors: 0, Skipped: 0` —— `BUILD SUCCESS`
+- 基线 158 → 163（+5，其中 2 个由旧用例改写而来，见 3.1）
+
+### 7.2 迁移（NAS，切段执行，未跑整份文件）
+
+| 轮次 | 命令 | 结果 |
+|---|---|---|
+| UP #1 | `docker exec -i ... mysql ... < up.sql`（`head -356`） | exit 0 |
+| UP #2 | 同上（幂等验证） | exit 0 |
+| DOWN #1 | `docker exec -i ... mysql ... < down.sql`（第 358 行起） | exit 0 |
+| UP #3 | 同 UP #1（恢复） | exit 0 |
+| UP #4 | 同上（再次幂等） | exit 0 |
+
+结构核对：`foray_attendance_weekly_summary` 在 `rule_id` 之后依次为 `matched_by varchar(32)` / `grade varchar(32)` / `caliber varchar(16)`，均 `DEFAULT NULL`。打标核对：迁移前 23 行历史快照全部 `caliber='gt'`、`matched_by/grade` 为 NULL。
+
+### 7.3 线上实测
+
+| 项 | 结果 |
+|---|---|
+| P0-1 `/week/my?weekStart=2026-12-01` | `{"settled":true,"ruleId":1,"grade":"default","matchedBy":"ALL","caliber":"gte","caliberDesc":"大于等于",...}`（修复前 `matchedBy:null`） |
+| P0-1 命中 USERS 档时 | `{"ruleId":3,"grade":"manager","matchedBy":"USER:1",...}` |
+| P1-1 并发 | 对 `PUT /rule`（id=2）同时发 3 个相同请求 → 3× `{"code":0,"data":true}`；对 id=3 同时发 5 个含 2 个目标的请求 → 5× `code:0`，`foray_attendance_rule_target` 无重复行 |
+| P1-2 | `week/versions` 新行 `caliber=gte/大于等于`，迁移前历史行 `caliber=gt/严格大于（已废弃）` |
+| P1-3 | 迁移前历史行 `grade=null`、`matchedBy=null`（不再显示「默认档」）；新结算行 `grade="default"` |
+| 前端 | 后端新增 2 个字段，`foray-ui/src/api/attendance.ts` 的 `AttendanceWeekVO` 补 `caliber`/`caliberDesc` 可选类型；`npx vue-tsc --noEmit` exit 0，`npx eslint . --max-warnings 0` exit 0 |
+
+### 7.4 NAS 数据清场
+
+- `foray_attendance_rule_target` = 0 行
+- `foray_attendance_rule` 仅 id 1/2/3/4（`deleted=0`）；**审查遗留的 id=10/11/12 软删行已物理清除**
+- id=2 已恢复 `name=新队员, grade=rookie, applies_to=ALL, priority=0, 1800, tenant_id=1`
+- id=3 已恢复 `name=管理层, grade=manager, applies_to=USERS, priority=10, 1500, tenant_id=1`
+- 备份：`/vol1/1000/foray-oa/backup-jars/attendance_pre_final_20261204.sql`（4 张表）、`foray-server-pre-final-acceptance-20261204.jar`
+
+### 7.5 遗留（未修，及原因）
+
+1. **P2-1 档位删除是逻辑删除**：`deleteRule` 用 MP 逻辑删除，`deleted=1` 的残行仍占唯一键（`uk_rule_target` 已排除 deleted，但 `foray_attendance_rule` 自身的 grade 唯一性未处理）。非本次范围：需要连带确认「删档位再建同 grade」的语义，属于产品决策。
+2. **P2-2 预览未展示 `matchedBy`**：`RuleEffectPreview.vue` 已经读到 `row.matchedBy`（`matchedLabel`），但不影响接口正确性；属于前端展示增强，前端已验收，不再改 UI。
+3. **P2-3 孤儿挂靠回填假名字**：挂靠指向已删用户/部门时用占位名显示。需要先定义「孤儿挂靠」的处置策略（自动清理还是保留），是运营决策。
+4. **P2-4 预览只覆盖 2 周**：`weekOptions` 硬编码，规格 §6.2 允许任意周。属前端交互增强。
+5. **P2-5 `/rule/<任意路径>` 返回 200**：由框架的路径匹配/静态回退引起，改动点在 `yudao.web` 全局配置，影响面超出本功能，需要单独评估。
+6. **多租户隐患**（`docs/dev/tenant-gap-threshold-grades.md`）：按指示**本次不修**，等用户拍板。现状是查询不过滤租户、写入走列默认值（rule 表 0 / target 表 1），在 `yudao.tenant.enable=false` 的单组织部署下自洽。
+7. **并发测试覆盖仍有限**：本次补了「同规则相同 PUT」与「混合目标集并发」，`POST` 新建同 grade、`DELETE` 与 `PUT` 交叉并发仍未测；后者依赖不同的锁路径（DDL/索引层），不属于本竞态。
