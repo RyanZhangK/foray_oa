@@ -2,6 +2,7 @@
 -- 少了这一行，`mysql < 本文件` 会按服务器/客户端默认字符集解读 UTF-8 字节，
 -- 中文会被二次编码成「æ—¥ç¨‹」这类乱码写进库，且事后无论怎么读都是坏的。
 SET NAMES utf8mb4;
+USE foray_oa;
 
 -- =====================================================================================
 -- Foray OA · attendance 模块（打卡 → 工时核算 → 出勤要求）
@@ -48,15 +49,25 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_punch`
   DEFAULT CHARSET = utf8mb4 COMMENT ='考勤打卡记录';
 
 -- -------------------------------------------------------------------------------------
--- 2. 考勤规则（阈值唯一来源）
+-- 2. 考勤规则（阈值唯一来源，一行一个「档位」）
 --    纯函数只接收 required_minutes_per_week 参数；代码里的 1800 仅作"连规则行都没有"时的兜底。
 --    查询顺序：本租户启用规则 → tenant_id=0 的全局默认规则 → 代码常量并告警。
+--
+--    档位模型（docs/dev/threshold-grades-spec.md §4.1）：
+--      grade      档位键，稳定英文标识（default/rookie/manager/long_leave）
+--      applies_to 适用范围：ALL 所有人 / USERS 指定用户 / DEPTS 指定部门
+--      priority   同用户命中多档时的优先级，大者优先；同优先级按时长取最大
+--                  （挂靠名单在 foray_attendance_rule_target）
+--    达标口径：>=（大于等于）才达标，不是严格大于。
 -- -------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `foray_attendance_rule`
 (
     `id`                         bigint      NOT NULL AUTO_INCREMENT COMMENT '编号',
     `name`                       varchar(64) NOT NULL COMMENT '规则名称',
-    `required_minutes_per_week`  int         NOT NULL DEFAULT 1800 COMMENT '周出勤要求（分钟），严格大于才达标',
+    `required_minutes_per_week`  int         NOT NULL DEFAULT 1800 COMMENT '周出勤要求（分钟），大于等于（>=）才达标',
+    `grade`                      varchar(32) NOT NULL DEFAULT 'default' COMMENT '档位键：稳定的英文标识，如 default/rookie/manager/long_leave',
+    `applies_to`                 varchar(16) NOT NULL DEFAULT 'ALL' COMMENT '适用范围：ALL 所有人 / USERS 指定用户 / DEPTS 指定部门',
+    `priority`                   int         NOT NULL DEFAULT 0 COMMENT '同用户命中多档时优先级，大者优先；同优先级按时长取最大',
     `status`                     tinyint     NOT NULL DEFAULT 0 COMMENT '状态：0-启用 1-停用',
     `remark`                     varchar(255)         DEFAULT NULL COMMENT '备注',
     `creator`                    varchar(64)          DEFAULT '' COMMENT '创建者',
@@ -71,6 +82,33 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_rule`
   DEFAULT CHARSET = utf8mb4 COMMENT ='考勤规则表';
 
 -- -------------------------------------------------------------------------------------
+-- 2.1 规则档位挂靠（spec §4.2）
+--    applies_to='USERS' 时看 target_type='USER' 的行；'DEPTS' 时看 'DEPT'。
+--    部门按子树匹配（用户 deptId 的任一祖先被挂靠即命中），由服务层展开，不加外键。
+--    唯一键带 deleted：逻辑删除的表，唯一键不含 deleted 时「删掉再挂同一个」会撞残留旧行。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `foray_attendance_rule_target`
+(
+    `id`          bigint      NOT NULL AUTO_INCREMENT COMMENT '编号',
+    `rule_id`     bigint      NOT NULL COMMENT '规则（档位）编号',
+    `target_type` varchar(16) NOT NULL COMMENT '挂靠类型：USER 用户 / DEPT 部门',
+    `target_id`   bigint      NOT NULL COMMENT '用户编号或部门编号',
+    `tenant_id`   bigint      NOT NULL DEFAULT 1 COMMENT '租户编号，单组织固定 1',
+    `creator`     varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '创建者',
+    `create_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `updater`     varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '更新者',
+    `update_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     bit(1)      NOT NULL DEFAULT b'0' COMMENT '是否删除',
+    PRIMARY KEY (`id`) USING BTREE,
+    UNIQUE INDEX `uk_rule_target` (`tenant_id`, `rule_id`, `target_type`, `target_id`, `deleted`) USING BTREE,
+    INDEX `idx_target` (`tenant_id`, `target_type`, `target_id`) USING BTREE,
+    INDEX `idx_rule_target_rule` (`tenant_id`, `rule_id`) USING BTREE
+) ENGINE = InnoDB
+  AUTO_INCREMENT = 1
+  CHARACTER SET = utf8mb4
+  COLLATE = utf8mb4_unicode_ci COMMENT = '考勤规则档位挂靠';
+
+-- -------------------------------------------------------------------------------------
 -- 3. 周结算快照（只追加）
 -- -------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `foray_attendance_weekly_summary`
@@ -81,7 +119,8 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_weekly_summary`
     `week_end_date`              date          NOT NULL COMMENT '考勤周结束日（周日）',
     `calculation_version`        int           NOT NULL DEFAULT 1 COMMENT '计算版本号，从 1 递增',
     `rule_id`                    bigint        NOT NULL DEFAULT 0 COMMENT '采用的考勤规则编号；0 = 规则表为空时用的内置兜底规则（哨兵，便于快照追溯）',
-    `required_minutes_per_week`  int           NOT NULL COMMENT '本周出勤要求（分钟，快照）',
+    `required_minutes_per_week`  int           NOT NULL COMMENT '本周实际适用的出勤要求（分钟，快照；已按请假折算）',
+    `base_required_minutes_per_week` int      DEFAULT NULL COMMENT '档位原值（未按请假折算）；NULL 表示历史行，读侧回落 required_minutes_per_week。注意：required_minutes_per_week 是本周实际适用的阈值（已按请假折算），本列只是它的折算前原值，两者不是重复字段',
     `worked_minutes`             int           NOT NULL DEFAULT 0 COMMENT '本周工时合计（分钟）',
     `worked_hours`               decimal(10, 4) NOT NULL DEFAULT 0.0000 COMMENT '本周工时合计（小时，4 位小数）',
     `anomaly_minutes`            int           NOT NULL DEFAULT 0 COMMENT '异常工时（分钟）',
@@ -240,12 +279,14 @@ EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
 -- -------------------------------------------------------------------------------------
--- 种子数据：全局默认规则（tenant_id = 0）：每周严格大于 1800 分钟（30 小时）才算达标。
+-- 种子数据：全局默认规则（tenant_id = 0）：每周不少于 1800 分钟（30 小时）才算达标。
 -- id 固定为 1，配合 INSERT IGNORE 保证重复执行不产生新行。
+-- 档位键统一写在 grade 列里；例：rookie / manager / long_leave 见
+-- sql/mysql/foray_attendance_rule_grades.sql。
 -- -------------------------------------------------------------------------------------
-INSERT IGNORE INTO `foray_attendance_rule` (`id`, `name`, `required_minutes_per_week`, `status`, `remark`,
-                                            `creator`, `updater`, `tenant_id`)
-VALUES (1, 'default', 1800, 0, '默认周出勤要求：严格大于 30 小时', 'system', 'system', 0);
+INSERT IGNORE INTO `foray_attendance_rule` (`id`, `name`, `required_minutes_per_week`, `grade`, `applies_to`, `priority`,
+                                            `status`, `remark`, `creator`, `updater`, `tenant_id`)
+VALUES (1, 'default', 1800, 'default', 'ALL', 0, 0, '默认周出勤要求：不少于 30 小时', 'system', 'system', 0);
 
 -- -------------------------------------------------------------------------------------
 -- 菜单与按钮权限（M1）：模块里每个 @PreAuthorize 权限点都必须在这里有对应行，

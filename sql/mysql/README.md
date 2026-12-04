@@ -15,6 +15,14 @@
 | 可重复执行 | 建表一律 `CREATE TABLE IF NOT EXISTS`；脚本可反复执行不报错 |
 | 脚本头 | `SET NAMES utf8mb4;` + `USE foray_oa;`（与上游脚本风格一致） |
 
+### 1.1 已登记脚本
+
+| 脚本 | 内容 | 备注 |
+| --- | --- | --- |
+| `foray_attendance.sql` | 考勤模块建表（打卡 / 规则 / 周结算快照 / 逐日明细 / 请假 / 值日 / 结算日志）+ 全局默认规则种子 + 菜单权限 | 全量建表，可重复执行 |
+| `foray_attendance_rule_grades.sql` | 考勤阈值分级迁移：规则表加 `grade`/`applies_to`/`priority`、新表 `foray_attendance_rule_target`、快照表加 `base_required_minutes_per_week`、口径文案 `>` → `>=`、补 `rookie`/`manager`/`long_leave` 示例档位 | 见 §6「增量迁移」；文件末尾带 `-- DOWN` 回滚段 |
+| `foray_procurement.sql` / `foray_schedule*.sql` / `foray_single_tenant_cleanup.sql` | 采购 / 日程 / 单租户清理 | 由各模块负责人维护 |
+
 ## 2. 每张表必备字段（缺一不可）
 
 ```sql
@@ -81,3 +89,31 @@ CREATE TABLE IF NOT EXISTS `foray_xxx`
 5. 表注释 `COMMENT` 非空，字段注释中文说明；
 6. 不建外键（与上游一致，靠应用层保证）；
 7. 需要初始化数据时，用 `INSERT ... ON DUPLICATE KEY UPDATE` 或先删后插，保证脚本可重复执行。
+
+## 6. 增量迁移（给已有表加列 / 加表）
+
+线上库已有数据时，**不要**改历史脚本里的 `CREATE TABLE IF NOT EXISTS` 去「顺手加列」——
+它对新库有效，对老库是空操作。正确做法：
+
+1. 新建 `foray_<domain>_<变更>.sql`（例：`foray_attendance_rule_grades.sql`），在上面 §1.1 登记；
+2. 文件结构 `UP（迁移）` + 文件末尾 `-- DOWN` 回滚段，回滚段自己也要可重复执行；
+3. MySQL 8.0 **不支持** `ADD COLUMN IF NOT EXISTS`，统一用下面这种写法（已验证 MySQL 8.0.46）：
+
+```sql
+SET @col_exists := (SELECT COUNT(1)
+                    FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'foray_xxx'
+                      AND COLUMN_NAME = 'new_col');
+SET @ddl := IF(@col_exists = 0,
+               'ALTER TABLE `foray_xxx` ADD COLUMN `new_col` int NOT NULL DEFAULT 0 COMMENT ''中文注释''',
+               'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+```
+
+4. 用 `PREPARE` 或 `mysql -e` 执行时，**语句里含中文注释/中文文案，必须先 `SET NAMES utf8mb4`**，
+   否则注释会被二次编码写成乱码（`æ˜¯å¦…`）。历史上 `foray_attendance_*` 的 `deleted` 列注释就是这么坏的；
+5. 迁移脚本请用 `mysql < 文件`（或 `docker exec -i ... mysql < 文件`）执行，
+   存储态 `PREPARE` 是会话级对象，多语句分片提交的客户端会报 `stmt` 不存在。
