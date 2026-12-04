@@ -1,7 +1,7 @@
 # 前端功能缺口补齐 · 开发提示词
 
 > 给新 agent 的任务书。仓库：`RyanZhangK/foray_oa`（master）。
-> 目标：把「后端已有能力、前端没有入口」的五处缺口补齐。
+> 目标：把「后端已有能力、前端没有入口」的六处缺口补齐。
 > 这不是 bug 修复，是**规格漏做**——不要去找错误的实现，去找不存在的实现。
 
 ---
@@ -26,7 +26,7 @@
 
 ---
 
-## 1. 要补的五处缺口
+## 1. 要补的六处缺口
 
 ### 1.1 请假登记（最高优先级）
 
@@ -162,7 +162,61 @@ GET    /foray/procurement/invoice/download?id=
 
 ---
 
-## 2. 不用做的
+### 1.6 组织管理（人员 / 部门 / 角色）
+
+**现状**：侧栏只有「日常」（概览、日程、考勤）和「行政」（采购）**两组，没有组织管理**。后端用户/部门/角色/岗位四个模块端点齐全（yudao 自带），前端只封装了两个只读小接口：`dept.ts` 的 `getDeptSimpleListApi`、`user.ts` 的 `getUserSimpleListApi`——都只用来给下拉框填选项。
+
+**这里的权限分层很关键，别一刀切**：
+
+| 接口 | 权限要求 | 谁能用 |
+|---|---|---|
+| `GET /system/dept/simple-list` | **无 `@PreAuthorize`** | 登录即用（只返回已开启部门） |
+| `GET /system/user/simple-list` | 无 | 登录即用 |
+| `GET /system/dept/list` | `system:dept:query` | 管理员 |
+| `GET /system/user/page` | `system:user:query` | 管理员 |
+| `GET /system/role/page` | `system:role:query` | 管理员 |
+
+**所以要做成两层视图**：
+
+**A 层·全员可见的组织架构（不需要新权限）**
+- 新页面 `/org`，用 `simple-list` 拼部门树 + 按 `deptId` 拉 `getUserSimpleListApi(deptId)` 展示成员
+- 只读：左树右人，点部门看成员昵称与岗位
+- 这一层普通队员就能看，是「我想知道队里有哪些组、谁在哪个组」的刚需
+
+**B 层·管理员的组织维护（要 `system:*:query`）**
+- 用户管理：`/system/user/page` 列表（按 `deptId`、`roleId`、`status`、`username` 筛选），支持新建/编辑/停用/重置密码
+- 部门管理：`/system/dept/list` 树形增删改（`create`/`update`/`delete`）
+- 角色管理：`/system/role/page` 列表增删改
+- B 层入口按权限隐藏，没有 `system:user:query` 就整个不渲染
+
+**接口签名（已核实）**：
+```
+GET  /system/user/page?pageNo&pageSize&username&mobile&status&deptId&roleId
+GET  /system/user/get?id=          PUT /system/user/update-password  PUT /system/user/update-status
+POST /system/user/create           PUT /system/user/update          DELETE /system/user/delete?id=
+GET  /system/dept/list?name&status GET /system/dept/get?id=
+POST /system/dept/create           PUT /system/dept/update          DELETE /system/dept/delete?id=
+GET  /system/role/page             POST /system/role/create  PUT /system/role/update  DELETE /system/role/delete?id=
+```
+`UserPageReqVO` 只有 `username` / `mobile` / `status` / `createTime` / `deptId` / `roleId` —— **没有昵称模糊搜索**，别自己发明参数名。
+
+**坑**：
+1. `dept/simple-list` 和 `dept/list` 返回的都是**平铺数组**，父子关系靠 `parentId` 自己拼树（`parentId === 0` 是根）。现有 `dept.ts` 注释已经写了这点。
+2. `delete-list` 这类批量删端点存在，但**前端不需要全做**——先把单条删除跑通。
+3. 角色里可能有 `super_admin`，**不要让前端允许删它**，后端会拦但界面上别给出这个动作。
+4. 部门树删除要级联确认：后端会校验「有子部门/有用户不能删」，前端要在确认文案里说清楚，别让用户点了半天才发现删不掉。
+
+**验收**：普通成员能在 `/org` 看到部门树与成员；管理员能看到维护入口并完成一次部门新建 + 用户改部门。
+
+**侧栏要动**：`src/layout/ShellSidebar.vue` 里的 `groups` 是写死的数组，目前两组。加第三组：
+
+```ts
+{ label: '组织', items: [{ key: 'org', label: '组织', to: '/org', icon: '...' }] }
+```
+
+图标**不是从组件库取的**——`ShellSidebar.vue` 模板里是一串 `v-if / v-else-if` 硬编码的内联 SVG，最后 `v-else` 兜底成采购的箱子图标。所以新增组织入口时**必须真画一段 `<svg>` 并加一个 `v-else-if="item.icon === 'org'"` 分支**，否则会静默显示成采购的箱子，看着像 bug。
+
+画的时候照现有风格：`viewBox="0 0 16 16"`、`fill="none"`、`stroke="currentColor"`、`stroke-width="1.3"`、`stroke-linecap="round"`。别引入图标依赖。
 
 - **审批流**：请假/值日当前都是直接落库，不接 BPM。如果 PM 后来要求走审批，那是独立一轮，别在本轮顺手加。
 - **`/week/settle`、`settlement-log`**：手动结算属于运维动作，前端暂不暴露。
@@ -180,10 +234,12 @@ npm run lint         # 必须 0 warning
 npm run build:only   # 必须成功
 ```
 
-- [ ] 五处缺口逐条对照验收标准，有截图或文字证据
+- [ ] 六处缺口逐条对照验收标准，有截图或文字证据
 - [ ] 新页面在 375px 宽下不横向滚动
 - [ ] 所有空态、加载态、失败态都有文案（参考现有 `'本周考勤暂未取到'` 那种口径，别留白）
 - [ ] 权限控制：无权限的入口**不渲染**，不显示为置灰按钮
+- [ ] **用普通成员账号实测一遍**：`/org` 能看到部门树，但看不到用户/部门/角色的维护按钮
+- [ ] 侧栏新图标是真画出来的 SVG，不是兜底的采购箱子
 - [ ] `git diff --stat` 里没有 `*.java`、没有 `package.json`、没有 `package-lock.json`
 
 ---
@@ -192,7 +248,7 @@ npm run build:only   # 必须成功
 
 ```
 git checkout -b feat/frontend-gap-fill
-git commit -m "feat(foray-ui): 补齐请假登记、值日排班、发票管理、公告阅读与日程提醒"
+git commit -m "feat(foray-ui): 补齐请假登记、值日排班、发票管理、公告阅读、日程提醒与组织管理"
 ```
 
 **只推分支，不开 PR、不合 master**——等 review。
