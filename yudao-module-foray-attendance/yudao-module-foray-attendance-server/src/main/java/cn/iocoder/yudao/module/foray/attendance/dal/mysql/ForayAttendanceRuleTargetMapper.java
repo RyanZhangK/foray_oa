@@ -68,4 +68,36 @@ public interface ForayAttendanceRuleTargetMapper extends BaseMapperX<ForayAttend
                 .toList();
     }
 
+    /**
+     * 取「这些规则」的全部挂靠行，供 {@code GET /list} 一次性补齐所有规则的 targets。
+     *
+     * <p>列表页要展示「这条档位挂了谁」，逐条规则查一次就是 N+1：档位数上百时，
+     * 列表接口会变成「一条规则一次 SQL」。这里按规则编号集合一次 {@code IN} 取回，
+     * 由调用方按 {@code ruleId} 分组——分组是内存操作，代价与规则数无关的 SQL 次数才是重点。
+     *
+     * @param ruleIds 规则编号集合；空集合直接返回空列表（不发 {@code IN ()} 这种非法 SQL）
+     * @return 挂靠行，按 {@code ruleId}、{@code id} 升序，保证前端按提交顺序展示
+     */
+    default List<ForayAttendanceRuleTargetDO> selectListByRuleIds(Collection<Long> ruleIds) {
+        if (ruleIds == null || ruleIds.isEmpty()) {
+            return List.of();
+        }
+        return selectList(new LambdaQueryWrapperX<ForayAttendanceRuleTargetDO>()
+                .in(ForayAttendanceRuleTargetDO::getRuleId, ruleIds)
+                .orderByAsc(ForayAttendanceRuleTargetDO::getRuleId)
+                .orderByAsc(ForayAttendanceRuleTargetDO::getId));
+    }
+
+    /**
+     * 取「某条规则」的全部挂靠行，供保存时做差集比较（只增删变化的部分，不整表重建）。
+     */
+    default List<ForayAttendanceRuleTargetDO> selectListByRuleId(Long ruleId) {
+        if (ruleId == null) {
+            return List.of();
+        }
+        return selectList(new LambdaQueryWrapperX<ForayAttendanceRuleTargetDO>()
+                .eq(ForayAttendanceRuleTargetDO::getRuleId, ruleId)
+                .orderByAsc(ForayAttendanceRuleTargetDO::getId));
+    }
+
 }

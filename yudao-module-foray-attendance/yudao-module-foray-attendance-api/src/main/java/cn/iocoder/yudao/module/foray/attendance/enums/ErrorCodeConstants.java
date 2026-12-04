@@ -45,6 +45,14 @@ public interface ErrorCodeConstants {
     ErrorCode ATTENDANCE_RULE_TARGET_CONFLICT_IN_ALL = new ErrorCode(1_030_001_054,
             "适用范围为「全部」时不允许挂靠具体人员或部门");
     ErrorCode ATTENDANCE_RULE_GRADE_DUPLICATED = new ErrorCode(1_030_001_055, "档位键已存在");
+    // 以下三条的编号要避开既有的 050~055 与 WEEK 的 200/201；056~058 目前空闲
+    // 注意消息模板用 yudao 的 {} 占位符（ServiceExceptionUtil#doFormat），不是 MessageFormat 的 {0}
+    ErrorCode ATTENDANCE_RULE_TARGET_INVALID = new ErrorCode(1_030_001_056,
+            "挂靠目标类型不合法：{}，只允许 {}");
+    ErrorCode ATTENDANCE_RULE_TARGET_NOT_EXISTS = new ErrorCode(1_030_001_057,
+            "挂靠目标不存在：{} 类型，编号 {}");
+    ErrorCode ATTENDANCE_RULE_PREVIEW_UNAVAILABLE = new ErrorCode(1_030_001_058,
+            "效果预览暂不可用：读取人员列表失败（{}）");
 
     ErrorCode WEEK_START_INVALID = new ErrorCode(1_030_001_200, "考勤周起点不正确");
     ErrorCode WEEK_SUMMARY_NOT_EXISTS = new ErrorCode(1_030_001_201, "周结算记录不存在");

@@ -5,11 +5,18 @@ import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleEffectPreviewRespVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleRespVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleTargetRespVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekRespVO;
 import cn.iocoder.yudao.module.foray.attendance.convert.ForayAttendanceConvert;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleTargetDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceRuleTargetMapper;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceWeeklySummaryDO;
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleService;
+import cn.iocoder.yudao.module.system.api.dept.DeptApi;
+import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
+import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
+import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -29,6 +36,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -40,8 +48,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -79,6 +90,9 @@ class ForayAttendanceRuleControllerTest {
             .build();
 
     private final ForayAttendanceRuleService ruleService = mock(ForayAttendanceRuleService.class);
+    private final ForayAttendanceRuleTargetMapper ruleTargetMapper = mock(ForayAttendanceRuleTargetMapper.class);
+    private final AdminUserApi adminUserApi = mock(AdminUserApi.class);
+    private final DeptApi deptApi = mock(DeptApi.class);
     private final ForayAttendanceRuleController controller = controller();
 
     @BeforeAll
@@ -97,6 +111,10 @@ class ForayAttendanceRuleControllerTest {
     private ForayAttendanceRuleController controller() {
         ForayAttendanceRuleController c = new ForayAttendanceRuleController();
         ReflectionTestUtils.setField(c, "ruleService", ruleService);
+        // GET /list 现在由 Controller 自己批量补齐挂靠，所以这三个协作者也要注入
+        ReflectionTestUtils.setField(c, "ruleTargetMapper", ruleTargetMapper);
+        ReflectionTestUtils.setField(c, "adminUserApi", adminUserApi);
+        ReflectionTestUtils.setField(c, "deptApi", deptApi);
         return c;
     }
 
@@ -128,6 +146,75 @@ class ForayAttendanceRuleControllerTest {
         // convert 层回落：库里这两列有 NOT NULL DEFAULT，读到 null 只能说明数据异常
         assertNotNull(list.get(0).getGrade());
         assertNotNull(list.get(0).getAppliesTo());
+    }
+
+    @Test
+    @DisplayName("GET /list：有挂靠的档位必须带回 targets，且 targetName 由批量查询补齐")
+    void getRuleListFillsTargetsWithNames() {
+        when(ruleService.getRuleList()).thenReturn(List.of(ruleDO(), rookieRuleDO()));
+        // 挂靠行一次批量取回：userId=12 挂 rookie 档，deptId=103 也挂 rookie 档
+        when(ruleTargetMapper.selectListByRuleIds(any())).thenReturn(List.of(
+                targetDO(2L, "USER", 12L),
+                targetDO(2L, "DEPT", 103L)));
+        // 名字一次批量取回（按类型各一次），不再按行查
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(adminUser(12L, "张三"))));
+        when(deptApi.getDeptList(any())).thenReturn(CommonResult.success(List.of(dept(103L, "研发部门"))));
+
+        List<ForayAttendanceRuleRespVO> list = controller.getRuleList().getData();
+
+        ForayAttendanceRuleRespVO rookie = list.get(1);
+        assertEquals(2, rookie.getId());
+        assertEquals(2, rookie.getTargets().size(), "有挂靠的档位 target 数必须与库里一致");
+        assertEquals("USER", rookie.getTargets().get(0).getTargetType());
+        assertEquals(12L, rookie.getTargets().get(0).getTargetId());
+        assertEquals("张三", rookie.getTargets().get(0).getTargetName(), "targetName 必须补上，否则页面只能显示裸 id");
+        assertEquals("DEPT", rookie.getTargets().get(1).getTargetType());
+        assertEquals("研发部门", rookie.getTargets().get(1).getTargetName());
+        // ALL 档没有挂靠，仍是空数组
+        assertTrue(list.get(0).getTargets().isEmpty());
+    }
+
+    @Test
+    @DisplayName("GET /list：挂靠查询是批量的——规则再多也只查一次挂靠、每类名字查一次")
+    void getRuleListIsBatchNotPerRule() {
+        // 20 条规则各挂 1 个用户：如果是逐条查，这里会出现 20 次 selectListByRuleId / selectRuleIdsByUser
+        List<ForayAttendanceRuleDO> rules = new ArrayList<>();
+        List<ForayAttendanceRuleTargetDO> targets = new ArrayList<>();
+        for (long i = 1; i <= 20; i++) {
+            rules.add(ForayAttendanceRuleDO.builder().id(i).grade("g" + i).requiredMinutesPerWeek(1800)
+                    .appliesTo("USERS").priority(0).status(0).build());
+            targets.add(targetDO(i, "USER", 1000 + i));
+        }
+        when(ruleService.getRuleList()).thenReturn(rules);
+        when(ruleTargetMapper.selectListByRuleIds(any())).thenReturn(targets);
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of()));
+        when(deptApi.getDeptList(any())).thenReturn(CommonResult.success(List.of()));
+
+        List<ForayAttendanceRuleRespVO> list = controller.getRuleList().getData();
+
+        assertEquals(20, list.size());
+        // 全部规则共享同一份批量结果：一次查询，而不是 20 次
+        verify(ruleTargetMapper, times(1)).selectListByRuleIds(any());
+        verify(adminUserApi, times(1)).getUserList(any());
+        // 没有任何 DEPT 挂靠时连部门接口都不该调（空集合不发 RPC）
+        verify(deptApi, never()).getDeptList(any());
+        verify(ruleTargetMapper, never()).selectListByRuleId(anyLong());
+        list.forEach(rule -> assertEquals(1, rule.getTargets().size()));
+    }
+
+    @Test
+    @DisplayName("GET /list：挂靠的人已被删除时给出占位名，而不是留 null 让页面显示裸 id")
+    void getRuleListMarksDanglingTarget() {
+        when(ruleService.getRuleList()).thenReturn(List.of(rookieRuleDO()));
+        when(ruleTargetMapper.selectListByRuleIds(any())).thenReturn(List.of(targetDO(2L, "USER", 999L)));
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of()));
+        when(deptApi.getDeptList(any())).thenReturn(CommonResult.success(List.of()));
+
+        ForayAttendanceRuleTargetRespVO target = controller.getRuleList().getData().get(0).getTargets().get(0);
+
+        assertEquals(999L, target.getTargetId());
+        assertNotNull(target.getTargetName(), "失效挂靠也要有可读的名字，否则运营分不清是哪个已删用户");
+        assertTrue(target.getTargetName().contains("999"));
     }
 
     // ==================== POST ====================
@@ -506,4 +593,23 @@ class ForayAttendanceRuleControllerTest {
                 .build();
     }
 
+
+    private static ForayAttendanceRuleTargetDO targetDO(Long ruleId, String type, Long targetId) {
+        return ForayAttendanceRuleTargetDO.builder().ruleId(ruleId).targetType(type).targetId(targetId).build();
+    }
+
+    private static AdminUserRespDTO adminUser(Long id, String nickname) {
+        AdminUserRespDTO user = new AdminUserRespDTO();
+        user.setId(id);
+        user.setNickname(nickname);
+        user.setStatus(0);
+        return user;
+    }
+
+    private static DeptRespDTO dept(Long id, String name) {
+        DeptRespDTO dept = new DeptRespDTO();
+        dept.setId(id);
+        dept.setName(name);
+        return dept;
+    }
 }

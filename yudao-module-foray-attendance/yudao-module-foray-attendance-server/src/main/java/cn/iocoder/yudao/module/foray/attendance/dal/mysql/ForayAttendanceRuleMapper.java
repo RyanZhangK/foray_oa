@@ -4,7 +4,7 @@ import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleDO;
 import org.apache.ibatis.annotations.Mapper;
-import org.apache.ibatis.annotations.Param;
+
 import org.apache.ibatis.annotations.Select;
 
 import java.util.Collection;
@@ -143,13 +143,6 @@ public interface ForayAttendanceRuleMapper extends BaseMapperX<ForayAttendanceRu
                 .eq(ForayAttendanceRuleDO::getGrade, grade)
                 .last("LIMIT 1"));
         return rule == null ? null : rule.getId();
-    }
-
-    /**
-     * 按主键取规则，跨租户（Job 结算时按租户切换上下文后使用）。
-     */
-    default ForayAttendanceRuleDO selectByIdIgnoreTenant(@Param("id") Long id) {
-        return selectById(id);
     }
 
 }

@@ -15,14 +15,20 @@ import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
+import cn.iocoder.yudao.module.foray.attendance.enums.ForayAttendanceRuleTargetTypeEnum;
+import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +41,9 @@ import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionU
 import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_DEFAULT_CANNOT_DELETE;
 import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_GRADE_DUPLICATED;
 import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_NOT_EXISTS;
+import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_PREVIEW_UNAVAILABLE;
+import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_TARGET_INVALID;
+import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_TARGET_NOT_EXISTS;
 import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_TARGET_CONFLICT_IN_ALL;
 import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.RULE_NOT_EXISTS;
 
@@ -411,6 +420,7 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
      * 「保存成功但没改对」，直接拒掉比事后排查便宜。
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public Long createRule(ForayAttendanceRuleSaveReqVO reqVO) {
         validateRuleSaveReqVO(null, reqVO);
         ForayAttendanceRuleDO rule = ForayAttendanceRuleDO.builder()
@@ -436,6 +446,7 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
      * {@code foray_attendance_weekly_summary} 同时存 {@code rule_id} + 阈值的意义。
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void updateRule(ForayAttendanceRuleSaveReqVO reqVO) {
         ForayAttendanceRuleDO exists = ruleMapper.selectById(reqVO.getId());
         if (exists == null) {
@@ -466,6 +477,7 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
      * 而这两条都不会出现在档位列表里——管理端会看到「一条规则都没有，但阈值还在」。
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void deleteRule(Long id) {
         ForayAttendanceRuleDO rule = ruleMapper.selectById(id);
         if (rule == null) {
@@ -497,34 +509,63 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
     }
 
     /**
-     * 效果预览：改阈值之前先看「这一改谁从不达标变达标」。
+     * 效果预览：按现在的档位算一遍，看「谁与当初结算的结论不一样」。
      *
-     * <p><b>口径</b>（三条，前端文案直接依赖）：
+     * <p><b>口径</b>（几条，前端文案直接依赖）：
      * <ol>
      *   <li>{@code rows.metRequired}：{@code workedMinutes >= requiredMinutes}，{@code requiredMinutes}
      *       是<b>按请假折算后</b>的实际阈值；</li>
+     *   <li>{@code rows.metRequiredBefore}：<b>已结算快照</b>里的结论，仅在
+     *       {@code week.settled == true} 时有值，<b>未结算时为 null</b>。它不是「改动前的配置」——
+     *       预览接口在保存之后调用，方法内拿不到改前的阈值；</li>
      *   <li>{@code summary.metAbove1800}：固定参照线 1800 分钟，<b>不随档位变</b>——它回答的是
      *       「有多少人按老口径（30 小时）能达标」，给运营一个可跨版本对比的锚点；</li>
-     *   <li>{@code summary.changedFromCurrent}：当前配置下也算一遍，取 {@code metRequired} 翻转的人数。
-     *       必须传 {@code forceGlobal=false} 再算一次才会得到「当前配置」——本方法在同一个事务视图里
-     *       读同一批规则，改与不改的差别只体现在「规则是否已落库」上，所以这里用的是<b>同一批已落库规则</b>。
-     *       这也是为什么它的语义是「按库里现在的配置，结论会不会变」而不是「相对上一次配置变多少」。</li>
+     *   <li>{@code summary.changedFromCurrent}：已结算快照结论与现算结论<b>不一致</b>的人数，
+     *       只统计已结算（有对照基准）的人；</li>
+     *   <li>{@code summary.baselineAvailable} / {@code baselineUsers}：本周有没有对照基准、有多少人。
+     *       没人结算过时 {@code changedFromCurrent} 按定义就是 0，<b>不能</b>让前端把
+     *       「没有基准」和「没人变」当成一回事；</li>
+     *   <li>{@code rows.error}：单个人拼装失败时置 true 并带上 {@code errorMessage}，
+     *       该行数值<b>不可信</b>，不能按「0 分钟出勤」展示。</li>
      * </ol>
      *
      * <p>逐人结果复用 {@link ForayAttendanceWeekService#buildWeekView}：预览与周视图必须同口径，
      * 否则「预览说达标、点开周视图说不达标」会变成不可解释的矛盾。
+     *
+     * <p><b>已知性能问题（未在本分支解决）</b>：{@code buildWeekView} 是按单人的接口，
+     * 每个用户要 4~5 次 SQL，{@code resolveForUser} 每命中一个 {@code DEPTS} 档位还会按部门链各查一次挂靠，
+     * 部门名虽然已经收敛成一次批量，但整体仍是 O(人数) 次查询。彻底解决需要
+     * {@code service/week} 提供批量拼装入口（现有 {@code buildWeekViews} 是 private 的），
+     * 超出本分支的修改范围，已在交付说明里作为后续项列出。
      */
     @Override
     public ForayAttendanceRuleEffectPreviewRespVO getEffectPreview(LocalDate weekStart) {
         LocalDate start = ForayAttendanceCalculator.weekStartOf(
                 weekStart == null ? LocalDate.now(ForayAttendanceCalculator.ZONE) : weekStart);
         List<AdminUserRespDTO> users = listPreviewUsers();
-        Map<Long, String> deptNameCache = new HashMap<>();
         List<ForayAttendanceRuleEffectPreviewRespVO.Row> rows = new ArrayList<>(users.size());
         int metAbove1800 = 0;
         int changedFromCurrent = 0;
+        int baselineUsers = 0;
+        List<Long> failedUsers = new ArrayList<>();
         for (AdminUserRespDTO user : users) {
-            ForayAttendanceWeekRespVO week = buildWeekQuietly(user.getId(), start);
+            String weekError = null;
+            ForayAttendanceWeekRespVO week;
+            try {
+                week = weekService.buildWeekView(user.getId(), start);
+            } catch (Exception ex) {
+                // 单人失败不能拖垮整页；但也绝不能被当成「0 分钟出勤」——
+                // 那会让运营看到一个假的「这个人本周一天没来」，从而对阈值做出错误决策。
+                log.warn("[getEffectPreview][用户({}) 周({}) 拼装周视图失败，标记为 error 行：{}]",
+                        user.getId(), start, ex.getMessage());
+                week = null;
+                weekError = "拼装周视图失败: " + ex.getMessage();
+            }
+            if (weekError != null) {
+                failedUsers.add(user.getId());
+                rows.add(buildErrorRow(user, weekError));
+                continue;
+            }
             int workedMinutes = week == null || week.getWorkedMinutes() == null ? 0 : week.getWorkedMinutes();
             // 用 resolveForUser 而不是读 week.getRequiredMinutesPerWeek()：后者是快照态（可能已结算过），
             // 预览要回答的是「按现在库里的配置，这个人会被要求多少」，必须是实时解析结果。
@@ -537,29 +578,19 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
             if (workedMinutes >= ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES) {
                 metAbove1800++;
             }
-            // 「当前生效配置」= 这条用户此刻解析出来的那条规则；若本次改动尚未落库，它与新配置相同，
-            // 因此 changedFromCurrent 反映的是「按库里现有配置」与「规则表实际生效结果」的一致性，
-            // 而不是相对草稿配置的差异——草稿态差异由前端在提交时再对比。
-            // 「改动前」的口径 = 按库里<b>此刻</b>的配置算出的结论。本方法读的就是库里现有规则，
-            // 所以正常情况下 metBefore == met（预览等于现状）；只有周视图取了已结算快照
-            // （快照里存的是结算当时的阈值）时两者才可能不同——那正是运营想看的：
-            // 「按新阈值重算，这个人从达标变不达标」。差异人数即 changedFromCurrent。
-            boolean metBefore = week != null && Boolean.TRUE.equals(week.getMetRequired());
-            if (met != metBefore) {
-                changedFromCurrent++;
+            // 对照基准只有一种来源：该周已结算的快照。未结算的周没有「当时的结论」可比，
+            // metRequiredBefore 必须是 null（不能填 false）——填 false 会让前端把每个人
+            // 都算成「原本不达标、现在达标」，凭空多出一批「翻转」。
+            Boolean metBefore = null;
+            if (week != null && Boolean.TRUE.equals(week.getSettled())) {
+                baselineUsers++;
+                metBefore = Boolean.TRUE.equals(week.getMetRequired());
+                if (met != metBefore) {
+                    changedFromCurrent++;
+                }
             }
             Long deptId = user.getDeptId();
-            String deptName = null;
-            if (deptId != null) {
-                deptName = deptNameCache.computeIfAbsent(deptId, id -> {
-                    try {
-                        List<DeptRespDTO> depts = deptApi.getDeptList(List.of(id)).getCheckedData();
-                        return depts == null || depts.isEmpty() ? null : depts.get(0).getName();
-                    } catch (Exception ex) {
-                        return null;
-                    }
-                });
-            }
+            String deptName = "";
             rows.add(ForayAttendanceRuleEffectPreviewRespVO.Row.builder()
                     .userId(user.getId())
                     .nickname(user.getNickname())
@@ -573,8 +604,10 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
                     .workedMinutes(workedMinutes)
                     .metRequired(met)
                     .metRequiredBefore(metBefore)
+                    .error(false)
                     .build());
         }
+        fillDeptNames(rows);
         return ForayAttendanceRuleEffectPreviewRespVO.builder()
                 .weekStartDate(start)
                 .rows(rows)
@@ -582,17 +615,77 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
                         .total(rows.size())
                         .metAbove1800(metAbove1800)
                         .changedFromCurrent(changedFromCurrent)
+                        .baselineAvailable(baselineUsers > 0)
+                        .baselineUsers(baselineUsers)
+                        .errorUsers(failedUsers.size())
+                        .failedUsers(failedUsers)
                         .build())
+                .build();
+    }
+
+    /**
+     * 一次批量取所有部门的名称，回填到每一行。
+     *
+     * <p>原来这里用 {@code computeIfAbsent} 按部门惰性查：人一多就是每个部门一次 RPC（审查实测
+     * 100 人 ≈ 100 次 dept RPC）。部门名是纯展示字段，一次 {@code getDeptList(ids)} 就够，
+     * 查不到（部门已删）保持 null，由前端显示「—」。
+     */
+    private void fillDeptNames(List<ForayAttendanceRuleEffectPreviewRespVO.Row> rows) {
+        Set<Long> deptIds = new LinkedHashSet<>();
+        for (ForayAttendanceRuleEffectPreviewRespVO.Row row : rows) {
+            if (row.getDeptId() != null) {
+                deptIds.add(row.getDeptId());
+            }
+        }
+        if (deptIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> deptNameMap = new HashMap<>();
+        try {
+            List<DeptRespDTO> depts = nullSafeList(deptApi.getDeptList(deptIds).getCheckedData());
+            for (DeptRespDTO dept : depts) {
+                deptNameMap.put(dept.getId(), dept.getName());
+            }
+        } catch (Exception ex) {
+            // 部门名只是展示字段：取不到不该让整页预览 500，打 warn 后显示 null
+            log.warn("[fillDeptNames][批量取部门名失败，部门名按空展示：{}]", ex.getMessage());
+            return;
+        }
+        for (ForayAttendanceRuleEffectPreviewRespVO.Row row : rows) {
+            if (row.getDeptId() != null) {
+                row.setDeptName(deptNameMap.get(row.getDeptId()));
+            }
+        }
+    }
+
+    /**
+     * 拼装一条「该用户预览失败」的行：数值全部留空，只带 userId / nickname / deptId 与错误摘要。
+     *
+     * <p>为什么不填 0：0 分钟出勤是一个有意义的结论（「本周没打卡」），
+     * 与「算不出来」混用会让运营对着 0 分钟的数据去调阈值。
+     */
+    private ForayAttendanceRuleEffectPreviewRespVO.Row buildErrorRow(AdminUserRespDTO user, String error) {
+        return ForayAttendanceRuleEffectPreviewRespVO.Row.builder()
+                .userId(user.getId())
+                .nickname(user.getNickname())
+                .deptId(user.getDeptId())
+                .error(true)
+                .errorMessage(error)
                 .build();
     }
 
     // ==================== 维护辅助 ====================
 
     /**
-     * 校验：档位键唯一、ALL 不能带挂靠。
+     * 校验：档位键唯一、ALL 不能带挂靠、挂靠类型合法且目标存在。
      *
-     * <p>两个判断都放在 Service 而不是 VO 的注解上：它们要查库 / 跨字段，Bean Validation 做不了，
+     * <p>这些判断都放在 Service 而不是 VO 的注解上：它们要查库 / 跨字段，Bean Validation 做不了，
      * 硬塞进 VO 只会得到一个「校验看起来有、其实没生效」的假象。
+     *
+     * <p>挂靠校验是<b>写入数据库前的最后一道闸</b>：{@code @InEnum} 只拦 REST 入口，
+     * {@code "user"} / {@code "USER "} / 不存在的 userId 从 Job、迁移脚本、内部调用进来时
+     * 会变成一个永远不命中的孤儿挂靠——规则看着挂了三个人，实际谁都不匹配。
+     * 挂靠类型一律 {@code trim()} 后按白名单归一成 {@code USER} / {@code DEPT} 落库。
      */
     private void validateRuleSaveReqVO(Long id, ForayAttendanceRuleSaveReqVO reqVO) {
         String grade = normalizeGrade(reqVO.getGrade());
@@ -605,32 +698,138 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
         if (ForayAttendanceRuleDO.APPLIES_TO_ALL.equals(appliesTo) && hasTargets) {
             throw exception(ATTENDANCE_RULE_TARGET_CONFLICT_IN_ALL);
         }
+        normalizeTargets(reqVO.getTargets());
     }
 
     /**
-     * 全量替换挂靠行：先删后插。
+     * 规范化并校验挂靠列表：类型白名单归一 + 目标存在性批量校验（一次查询，不逐条查）。
+     *
+     * <p>直接<b>原地改写</b> {@code reqVO.targets}：调用方随后落库用的就是归一后的值，
+     * 避免「校验用一套、落库用另一套」导致 {@code targetType} 大小写不一致却不命中。
+     *
+     * @return 去重后的挂靠列表，顺序与提交一致
+     */
+    List<ForayAttendanceRuleSaveReqVO.Target> normalizeTargets(List<ForayAttendanceRuleSaveReqVO.Target> targets) {
+        if (targets == null || targets.isEmpty()) {
+            return List.of();
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        Map<String, Long> missingUsers = new LinkedHashMap<>();
+        Map<String, Long> missingDepts = new LinkedHashMap<>();
+        for (ForayAttendanceRuleSaveReqVO.Target target : targets) {
+            if (target == null) {
+                continue;
+            }
+            String rawType = trimToNull(target.getTargetType());
+            // 白名单比对必须走枚举常量本身，不能用 equalsIgnoreCase：
+            // "user"/"USER "/"USER\t" 这类只在大小写或空白上有差异的写法能通过 equalsIgnoreCase，
+            // 却又和落库值不相等，最终变成一条永不命中的孤儿挂靠。这里只认精确值。
+            String type = rawType != null && ForayAttendanceRuleTargetTypeEnum.USER.getTargetType().equals(rawType)
+                    ? ForayAttendanceRuleTargetTypeEnum.USER.getTargetType()
+                    : rawType != null && ForayAttendanceRuleTargetTypeEnum.DEPT.getTargetType().equals(rawType)
+                    ? ForayAttendanceRuleTargetTypeEnum.DEPT.getTargetType()
+                    : null;
+            if (type == null) {
+                // 明确报出非法值：只说「挂了非法目标」会让调用方猜是哪一个类型写错了
+                throw exception(ATTENDANCE_RULE_TARGET_INVALID,
+                        target.getTargetType(), Arrays.toString(ForayAttendanceRuleTargetTypeEnum.VALUES));
+            }
+            if (target.getTargetId() == null) {
+                throw exception(ATTENDANCE_RULE_TARGET_NOT_EXISTS, type, null);
+            }
+            if (!seen.add(type + ":" + target.getTargetId())) {
+                // 同一次提交里重复挂同一个人：唯一键会炸掉整个事务，先去重
+                continue;
+            }
+            target.setTargetType(type);
+            if (ForayAttendanceRuleTargetTypeEnum.USER.getTargetType().equals(type)) {
+                missingUsers.put(String.valueOf(target.getTargetId()), target.getTargetId());
+            } else {
+                missingDepts.put(String.valueOf(target.getTargetId()), target.getTargetId());
+            }
+        }
+        validateTargetsExist(ForayAttendanceRuleTargetTypeEnum.USER, missingUsers.values());
+        validateTargetsExist(ForayAttendanceRuleTargetTypeEnum.DEPT, missingDepts.values());
+        return targets;
+    }
+
+    /**
+     * 批量校验挂靠目标是否存在——每种类型<b>一次</b>查询，不按挂靠行循环。
+     *
+     * <p>不用 {@code AdminUserApi#validateUserList}：它一次只报一个错误码、拿不到「是哪个 id 缺了」，
+     * 而且会在第一个缺失 id 上中断；这里要的是「把缺失的 id 原样报给前端，让它把对应那几行标红」。
+     */
+    private void validateTargetsExist(ForayAttendanceRuleTargetTypeEnum type, Collection<Long> ids) {
+        // 空集合直接返回：不发 RPC。这同时是白名单校验的「先手」——非法类型在 normalizeTargets
+        // 里就已经抛掉了，走到这里的 id 一定是合法类型的。
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        Set<Long> existing = new LinkedHashSet<>();
+        if (type == ForayAttendanceRuleTargetTypeEnum.USER) {
+            for (AdminUserRespDTO user : nullSafeList(adminUserApi.getUserList(ids).getCheckedData())) {
+                existing.add(user.getId());
+            }
+        } else {
+            for (DeptRespDTO dept : nullSafeList(deptApi.getDeptList(ids).getCheckedData())) {
+                existing.add(dept.getId());
+            }
+        }
+        for (Long id : ids) {
+            if (!existing.contains(id)) {
+                throw exception(ATTENDANCE_RULE_TARGET_NOT_EXISTS, type.getTargetType(), id);
+            }
+        }
+    }
+
+    /**
+     * 挂靠行同步：<b>按差异只增删变化的行</b>，不整表重建。
+     *
+     * <p>为什么不用「先删后插」：
+     * <ol>
+     *   <li>删掉再插会换掉主键，任何按 target 行 id 的外部引用（审计、后续关联表）都会断；</li>
+     *   <li>整表重建在并发保存同一条规则时容易撞唯一键，虽然事务能回滚，但会让一次完全没变的保存失败；</li>
+     *   <li>只动变化的行，SQL 次数与「改了几条挂靠」成正比，而不是与「这条规则有多少挂靠」成正比。</li>
+     * </ol>
+     *
+     * <p>配合方法级 {@code @Transactional}：insert 失败时删除已经发生也会一起回滚，
+     * 不会出现「挂靠清空、规则已改」的中间态。
      *
      * <p>{@code appliesTo='ALL'} 时挂靠必然为空（上方已校验），这里再兜一次是为了防止调用方绕过校验。
      */
     private void replaceTargets(Long ruleId, String appliesTo, List<ForayAttendanceRuleSaveReqVO.Target> targets) {
-        ruleTargetMapper.delete(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<
-                ForayAttendanceRuleTargetDO>().eq(ForayAttendanceRuleTargetDO::getRuleId, ruleId));
+        Set<String> desired = new LinkedHashSet<>();
         if (!ForayAttendanceRuleDO.APPLIES_TO_ALL.equals(appliesTo) && targets != null) {
-            Set<String> seen = new LinkedHashSet<>();
             for (ForayAttendanceRuleSaveReqVO.Target target : targets) {
                 if (target == null || target.getTargetId() == null || target.getTargetType() == null) {
                     continue;
                 }
-                // 同一次提交里重复挂同一个人：唯一键会炸掉整个事务，先去重
-                if (!seen.add(target.getTargetType() + ":" + target.getTargetId())) {
-                    continue;
-                }
-                ruleTargetMapper.insert(ForayAttendanceRuleTargetDO.builder()
-                        .ruleId(ruleId)
-                        .targetType(target.getTargetType())
-                        .targetId(target.getTargetId())
-                        .build());
+                desired.add(target.getTargetType().trim().toUpperCase() + ":" + target.getTargetId());
             }
+        }
+        List<ForayAttendanceRuleTargetDO> existing = ruleTargetMapper.selectListByRuleId(ruleId);
+        Set<String> existingKeys = new LinkedHashSet<>();
+        for (ForayAttendanceRuleTargetDO row : existing) {
+            String key = row.getTargetType() == null ? null
+                    : row.getTargetType().trim().toUpperCase() + ":" + row.getTargetId();
+            if (key == null) {
+                continue;
+            }
+            existingKeys.add(key);
+            if (!desired.contains(key)) {
+                ruleTargetMapper.deleteById(row.getId());
+            }
+        }
+        for (String key : desired) {
+            if (existingKeys.contains(key)) {
+                continue;
+            }
+            int split = key.indexOf(':');
+            ruleTargetMapper.insert(ForayAttendanceRuleTargetDO.builder()
+                    .ruleId(ruleId)
+                    .targetType(key.substring(0, split))
+                    .targetId(Long.valueOf(key.substring(split + 1)))
+                    .build());
         }
     }
 
@@ -640,31 +839,31 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
      * <p>不用分页：内测规模是十几个人，一次全量拉回来比翻页更简单也更快；真到几千人时
      * 这里会变成性能热点，届时改成「按部门分页 + 前端分批请求」而不是在这里加 LIMIT
      * （加了 LIMIT 就是在骗人：预览说「共 100 人」而实际有 3000 人）。
+     *
+     * <p><b>失败必须抛出</b>：以前这里吞异常返回空列表，结果是预览页显示「共 0 人」——
+     * 一个看起来完全正常的空表，运营会以为「没人需要预览」而不是「这一页坏了」。
      */
     private List<AdminUserRespDTO> listPreviewUsers() {
+        List<AdminUserRespDTO> users;
         try {
-            List<AdminUserRespDTO> users = adminUserApi.getUserListByStatus(0).getCheckedData();
-            return users == null ? List.of() : users;
+            users = adminUserApi.getUserListByStatus(0).getCheckedData();
         } catch (Exception ex) {
-            log.warn("[listPreviewUsers][取用户列表失败，效果预览返回空：{}]", ex.getMessage());
-            return List.of();
+            log.error("[listPreviewUsers][取用户列表失败，效果预览无法继续]", ex);
+            throw exception(ATTENDANCE_RULE_PREVIEW_UNAVAILABLE, ex.getMessage());
         }
+        return nullSafeList(users);
     }
 
-    /**
-     * 拼周视图，失败时降级为 {@code null}（该用户在预览里按 0 出勤计）。
-     *
-     * <p>单人失败不该让整张预览表 500：一次 RPC 抖动换来「整页报错」比「这个人显示 0」更糟。
-     * 降级会打 warn，事后能查。
-     */
-    private ForayAttendanceWeekRespVO buildWeekQuietly(Long userId, LocalDate weekStart) {
-        try {
-            return weekService.buildWeekView(userId, weekStart);
-        } catch (Exception ex) {
-            log.warn("[buildWeekQuietly][用户({}) 周({}) 拼装周视图失败，预览按 0 出勤计：{}]",
-                    userId, weekStart, ex.getMessage());
+    private static <T> List<T> nullSafeList(List<T> list) {
+        return list == null ? List.of() : list;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
             return null;
         }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private static String normalizeGrade(String grade) {

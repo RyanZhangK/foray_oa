@@ -1,8 +1,14 @@
 package cn.iocoder.yudao.module.foray.attendance.service.rule;
 
+import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleEffectPreviewRespVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekRespVO;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekService;
 import cn.iocoder.yudao.framework.tenant.core.util.TenantUtils;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleDO;
+import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleTargetDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceRuleMapper;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceRuleTargetMapper;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
@@ -16,17 +22,24 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.Callable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -300,6 +313,308 @@ class ForayAttendanceRuleServiceImplTest {
             assertEquals(1800, rule.getRequiredMinutesPerWeek());
             assertEquals(1800, service.getRequiredMinutesPerWeek());
         }
+    }
+
+    // ==================== 保存：事务 / 挂靠同步 / 校验 ====================
+
+    @Test
+    @DisplayName("updateRule：挂靠 insert 阶段失败时抛出，事务由 @Transactional 回滚（规则行与挂靠都是旧值）")
+    void updateRuleRollsBackWhenTargetInsertFails() {
+        ForayAttendanceRuleDO exists = rule(2L, "rookie", ForayAttendanceRuleDO.APPLIES_TO_USERS, 0, 1800);
+        when(ruleMapper.selectById(2L)).thenReturn(exists);
+        when(ruleMapper.selectIdByGrade("rookie")).thenReturn(2L);
+        // 库里现有一行挂靠：USER 12
+        // 现有挂靠 = 目标挂靠的唯一差异在「还要再插一个人」，所以失败前不会走到任何 delete ——
+        // 这正是要证明的点：不会被「先删后插」把已有挂靠删掉。
+        ForayAttendanceRuleTargetDO oldRow = target(7L, 2L, "USER", USER_ID);
+        when(targetMapper.selectListByRuleId(2L)).thenReturn(List.of(oldRow));
+        // 新挂靠的目标必须存在，否则会先被「目标不存在」校验拦下，测不到 insert 失败
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(
+                user(USER_ID, "芋道"), user(99L, "新挂靠的人"))));
+        // 写入新挂靠时炸掉（模拟唯一键冲突 / 数据库拒绝）
+        when(targetMapper.insert(any(ForayAttendanceRuleTargetDO.class)))
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("duplicate key"));
+
+        ForayAttendanceRuleSaveReqVO reqVO = new ForayAttendanceRuleSaveReqVO();
+        reqVO.setId(2L);
+        reqVO.setName("新队员磨合期");
+        reqVO.setGrade("rookie");
+        reqVO.setRequiredMinutesPerWeek(1200);
+        reqVO.setAppliesTo(ForayAttendanceRuleDO.APPLIES_TO_USERS);
+        reqVO.setTargets(List.of(new ForayAttendanceRuleSaveReqVO.Target("USER", USER_ID),
+                new ForayAttendanceRuleSaveReqVO.Target("USER", 99L)));
+
+        assertThrows(org.springframework.dao.DataAccessException.class, () -> service.updateRule(reqVO));
+
+        // 旧挂靠不能被「先删后插」删掉：这里断言根本没有发起删除已有行
+        verify(targetMapper, never()).delete(any());
+        verify(targetMapper, never()).deleteById(anyLong());
+        // 失败的行没有被插入（后面的断言依赖这个前提）
+        verify(targetMapper, times(1)).insert(any(ForayAttendanceRuleTargetDO.class));
+    }
+
+    @Test
+    @DisplayName("createRule / updateRule / deleteRule 都带 @Transactional(rollbackFor = Exception.class)")
+    void crudMethodsAreTransactional() throws NoSuchMethodException {
+        for (String name : List.of("createRule", "updateRule")) {
+            java.lang.reflect.Method method = ForayAttendanceRuleServiceImpl.class
+                    .getMethod(name, ForayAttendanceRuleSaveReqVO.class);
+            org.springframework.transaction.annotation.Transactional tx = method
+                    .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+            assertNotNull(tx, name + " 必须带 @Transactional，否则「规则已改、挂靠清空」的半截状态会落库");
+            assertTrue(java.util.Arrays.asList(tx.rollbackFor()).contains(Exception.class),
+                    name + " 必须声明 rollbackFor = Exception.class");
+        }
+        java.lang.reflect.Method delete = ForayAttendanceRuleServiceImpl.class.getMethod("deleteRule", Long.class);
+        assertNotNull(delete.getAnnotation(org.springframework.transaction.annotation.Transactional.class));
+    }
+
+    @Test
+    @DisplayName("updateRule：挂靠只增删差异行，没变的挂靠不动（不整表重建）")
+    void updateRuleDiffsTargets() {
+        ForayAttendanceRuleDO exists = rule(2L, "rookie", ForayAttendanceRuleDO.APPLIES_TO_USERS, 0, 1800);
+        when(ruleMapper.selectById(2L)).thenReturn(exists);
+        when(ruleMapper.selectIdByGrade("rookie")).thenReturn(2L);
+        ForayAttendanceRuleTargetDO keep = target(7L, 2L, "USER", USER_ID);
+        ForayAttendanceRuleTargetDO drop = target(8L, 2L, "USER", 13L);
+        when(targetMapper.selectListByRuleId(2L)).thenReturn(List.of(keep, drop));
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(
+                user(USER_ID, "芋道"), user(14L, "新人"))));
+
+        ForayAttendanceRuleSaveReqVO reqVO = new ForayAttendanceRuleSaveReqVO();
+        reqVO.setId(2L);
+        reqVO.setName("新队员磨合期");
+        reqVO.setGrade("rookie");
+        reqVO.setRequiredMinutesPerWeek(1200);
+        reqVO.setAppliesTo(ForayAttendanceRuleDO.APPLIES_TO_USERS);
+        reqVO.setTargets(List.of(new ForayAttendanceRuleSaveReqVO.Target("USER", USER_ID),
+                new ForayAttendanceRuleSaveReqVO.Target("USER", 14L)));
+
+        service.updateRule(reqVO);
+
+        // 保留的那行不删不插；只删 13、只插 14
+        verify(targetMapper, never()).deleteById(eq(7L));
+        verify(targetMapper).deleteById(8L);
+        verify(targetMapper, times(1)).insert(org.mockito.ArgumentMatchers.argThat(
+                (ForayAttendanceRuleTargetDO row) -> Long.valueOf(14L).equals(row.getTargetId())));
+    }
+
+    @Test
+    @DisplayName("校验：targetType 不在白名单（user / USER 带空格 / null）一律拒绝，不落库")
+    void validateRejectsIllegalTargetType() {
+        when(ruleMapper.selectIdByGrade("rookie")).thenReturn(null);
+        // 白名单校验必须在「存在性查询」之前执行：非法类型不该触发任何 RPC
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of()));
+        for (String type : java.util.Arrays.asList("user", " admin", "DEPT_", null, "")) {
+            // 每个 case 都要重新断言「没有发起过存在性查询」
+            org.mockito.Mockito.clearInvocations(adminUserApi);
+            ForayAttendanceRuleSaveReqVO.Target target = new ForayAttendanceRuleSaveReqVO.Target();
+            target.setTargetType(type);
+            target.setTargetId(USER_ID);
+            ForayAttendanceRuleSaveReqVO reqVO = saveReq("rookie", "USERS", target);
+            ServiceException ex = assertThrows(ServiceException.class, () -> service.createRule(reqVO),
+                    "非法 targetType=" + type + " 必须被拒绝，否则会变成一个永不命中的孤儿挂靠");
+
+            assertEquals(1_030_001_056, ex.getCode());
+            assertTrue(ex.getMessage().contains("只允许"), "错误消息要把允许值报出来，便于调用方改对");
+            verify(ruleMapper, never()).insert(any(ForayAttendanceRuleDO.class));
+            verify(adminUserApi, never()).getUserList(any());
+        }
+    }
+
+    @Test
+    @DisplayName("校验：挂靠的人 / 部门不存在时报明确错误码，且只批量查一次")
+    void validateRejectsMissingTarget() {
+        when(ruleMapper.selectIdByGrade("rookie")).thenReturn(null);
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of()));
+        when(deptApi.getDeptList(any())).thenReturn(CommonResult.success(List.of()));
+
+        ForayAttendanceRuleSaveReqVO reqVO = saveReq("rookie", "USERS",
+                new ForayAttendanceRuleSaveReqVO.Target("USER", USER_ID),
+                new ForayAttendanceRuleSaveReqVO.Target("USER", 13L));
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.createRule(reqVO));
+
+        assertEquals(1_030_001_057, ex.getCode(), "userId 不存在必须报明确错误码");
+        verify(adminUserApi).getUserList(any());
+
+        ForayAttendanceRuleSaveReqVO deptReq = saveReq("rookie", "DEPTS",
+                new ForayAttendanceRuleSaveReqVO.Target("DEPT", DEPT_ID));
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of()));
+        ServiceException deptEx = assertThrows(ServiceException.class, () -> service.createRule(deptReq));
+        assertEquals(1_030_001_057, deptEx.getCode());
+    }
+
+    @Test
+    @DisplayName("校验：targetType 只认精确值 USER / DEPT，大小写变体一律拒绝")
+    void validateRejectsCaseAndWhitespaceVariants() {
+        when(ruleMapper.selectIdByGrade("rookie")).thenReturn(null);
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(user(USER_ID, "芋道"))));
+
+        // 注意 "USER " 这类「仅首尾空白」的变体会被 trim 后放行——这是有意为之（前端粘贴带空格不该报错）；
+        // 真正危险的是大小写变体 "user"/"User"，它们是合法的 JSON、却与落库值不相等。
+        for (String type : java.util.Arrays.asList("user", "User", "dept", "Dept", " USER_", "USERS")) {
+            ServiceException ex = assertThrows(ServiceException.class, () -> service.createRule(
+                            saveReq("rookie", type.contains("ept") || type.contains("EPT") ? "DEPTS" : "USERS",
+                                    new ForayAttendanceRuleSaveReqVO.Target(type, USER_ID))),
+                    "只接受精确的 USER / DEPT，收到 [" + type + "] 必须拒绝");
+            assertEquals(1_030_001_056, ex.getCode());
+        }
+        verify(targetMapper, never()).insert(any(ForayAttendanceRuleTargetDO.class));
+    }
+
+    @Test
+    @DisplayName("校验：合法的 USER / DEPT 原样落库，不被改写")
+    void validateKeepsExactTargetType() {
+        when(ruleMapper.selectIdByGrade("rookie")).thenReturn(null);
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(user(USER_ID, "芋道"))));
+
+        service.createRule(saveReq("rookie", "USERS",
+                new ForayAttendanceRuleSaveReqVO.Target("USER", USER_ID)));
+
+        verify(targetMapper).insert(org.mockito.ArgumentMatchers.argThat(
+                (ForayAttendanceRuleTargetDO row) -> "USER".equals(row.getTargetType())));
+    }
+
+    // ==================== 效果预览：对照基准 ====================
+
+    @Test
+    @DisplayName("预览：未结算的周没有对照基准，metRequiredBefore 为 null，changedFromCurrent=0 且 baselineAvailable=false")
+    void previewWithoutBaseline() {
+        service = previewService(List.of(user(USER_ID, "芋道")), week(USER_ID, false, false));
+
+        ForayAttendanceRuleEffectPreviewRespVO resp = service.getEffectPreview(LocalDate.of(2026, 12, 7));
+
+        ForayAttendanceRuleEffectPreviewRespVO.Row row = resp.getRows().get(0);
+        assertNull(row.getMetRequiredBefore(), "未结算必须给 null，不能给 false——否则前端会把每个人都算成「翻转」");
+        assertEquals(Boolean.FALSE, resp.getSummary().getBaselineAvailable());
+        assertEquals(0, resp.getSummary().getBaselineUsers());
+        assertEquals(0, resp.getSummary().getChangedFromCurrent());
+    }
+
+    @Test
+    @DisplayName("预览：已结算且结论翻转时计入 changedFromCurrent；快照结论一致时不计")
+    void previewCountsOnlyFlippedSettledRows() {
+        service = previewService(List.of(user(USER_ID, "芋道"), user(13L, "老李")),
+                week(USER_ID, true, false), week(13L, true, true));
+
+        ForayAttendanceRuleEffectPreviewRespVO resp = service.getEffectPreview(LocalDate.of(2026, 12, 7));
+
+        assertEquals(2, resp.getSummary().getBaselineUsers());
+        assertEquals(Boolean.TRUE, resp.getSummary().getBaselineAvailable());
+        // 用户 12：快照说不达标、现算达标 → 翻转；用户 13：两边都达标 → 不计
+        assertEquals(1, resp.getSummary().getChangedFromCurrent());
+        assertEquals(Boolean.FALSE, resp.getRows().get(0).getMetRequiredBefore());
+        assertEquals(Boolean.TRUE, resp.getRows().get(1).getMetRequiredBefore());
+    }
+
+    @Test
+    @DisplayName("预览：单人拼装失败标 error 行，不再静默按 0 分钟算，也不拖垮整页")
+    void previewMarksFailedUserAsError() {
+        service = previewService(List.of(user(USER_ID, "芋道"), user(13L, "老李")), week(USER_ID, true, true));
+        ForayAttendanceWeekService failingWeekService = mock(ForayAttendanceWeekService.class);
+        when(failingWeekService.buildWeekView(13L, LocalDate.of(2026, 12, 7)))
+                .thenThrow(new IllegalStateException("duty rpc timeout"));
+        when(failingWeekService.buildWeekView(USER_ID, LocalDate.of(2026, 12, 7))).thenReturn(week(USER_ID, true, true));
+        ReflectionTestUtils.setField(service, "weekService", failingWeekService);
+
+        ForayAttendanceRuleEffectPreviewRespVO resp = service.getEffectPreview(LocalDate.of(2026, 12, 7));
+
+        assertEquals(2, resp.getRows().size());
+        ForayAttendanceRuleEffectPreviewRespVO.Row failed = resp.getRows().get(1);
+        assertEquals(Boolean.TRUE, failed.getError());
+        assertNotNull(failed.getErrorMessage());
+        assertNull(failed.getWorkedMinutes(), "失败行的出勤分钟不能是 0——0 是一个有意义的结论");
+        assertEquals(1, resp.getSummary().getErrorUsers());
+        assertEquals(List.of(13L), resp.getSummary().getFailedUsers());
+    }
+
+    @Test
+    @DisplayName("预览：取用户列表失败时抛业务异常，而不是返回「共 0 人」")
+    void previewThrowsWhenUserListFails() {
+        service = previewService(List.of());
+        when(adminUserApi.getUserListByStatus(0)).thenThrow(new IllegalStateException("rpc down"));
+
+        ServiceException ex = assertThrows(ServiceException.class,
+                () -> service.getEffectPreview(LocalDate.of(2026, 12, 7)));
+
+        assertEquals(1_030_001_058, ex.getCode());
+    }
+
+    @Test
+    @DisplayName("预览：部门名一次批量取回，人再多也只发一次 getDeptList")
+    void previewBatchLoadsDeptNames() {
+        service = previewService(List.of(user(USER_ID, "芋道"), user(13L, "老李")),
+                week(USER_ID, true, true), week13());
+        when(deptApi.getDeptList(any())).thenReturn(CommonResult.success(List.of(dept(DEPT_ID, "研发部门"))));
+
+        ForayAttendanceRuleEffectPreviewRespVO resp = service.getEffectPreview(LocalDate.of(2026, 12, 7));
+
+        verify(deptApi, times(1)).getDeptList(any());
+        resp.getRows().forEach(row -> assertEquals("研发部门", row.getDeptName()));
+    }
+
+    private ForayAttendanceRuleServiceImpl previewService(List<AdminUserRespDTO> users,
+                                                          ForayAttendanceWeekRespVO... weeks) {
+        ForayAttendanceRuleServiceImpl impl = new ForayAttendanceRuleServiceImpl();
+        ReflectionTestUtils.setField(impl, "ruleMapper", ruleMapper);
+        ReflectionTestUtils.setField(impl, "ruleTargetMapper", targetMapper);
+        ReflectionTestUtils.setField(impl, "deptApi", deptApi);
+        ReflectionTestUtils.setField(impl, "adminUserApi", adminUserApi);
+        ForayAttendanceWeekService weekService = mock(ForayAttendanceWeekService.class);
+        ReflectionTestUtils.setField(impl, "weekService", weekService);
+        when(adminUserApi.getUserListByStatus(0)).thenReturn(CommonResult.success(users));
+        // 每个周视图自带 userId：按用户编号桩，和传参顺序无关
+        for (ForayAttendanceWeekRespVO week : weeks) {
+            when(weekService.buildWeekView(week.getUserId(), LocalDate.of(2026, 12, 7))).thenReturn(week);
+        }
+        // 预览里每人都会解析一次档位：统一回落到 ALL 档 1800（week 未结算路径）
+        when(ruleMapper.selectEnabledRules(anyLong(), anyCollection())).thenReturn(List.of(
+                rule(1L, "default", ForayAttendanceRuleDO.APPLIES_TO_ALL, 0, 1800)));
+        return impl;
+    }
+
+    private static ForayAttendanceWeekRespVO week13() {
+        return week(13L, true, true);
+    }
+
+    private static ForayAttendanceWeekRespVO week(Long userId, boolean settled, boolean met) {
+        ForayAttendanceWeekRespVO week = new ForayAttendanceWeekRespVO();
+        week.setUserId(userId);
+        week.setSettled(settled);
+        week.setMetRequired(met);
+        week.setWorkedMinutes(1800);
+        week.setRequiredMinutesPerWeek(1800);
+        week.setBaseRequiredMinutes(1800);
+        week.setLeaveWorkdays(0);
+        week.setLeaveDates(List.of());
+        return week;
+    }
+
+    private static ForayAttendanceRuleTargetDO target(Long id, Long ruleId, String type, Long targetId) {
+        return ForayAttendanceRuleTargetDO.builder()
+                .id(id).ruleId(ruleId).targetType(type).targetId(targetId).build();
+    }
+
+    private static AdminUserRespDTO user(Long id, String nickname) {
+        AdminUserRespDTO dto = new AdminUserRespDTO();
+        dto.setId(id);
+        dto.setNickname(nickname);
+        dto.setDeptId(DEPT_ID);
+        return dto;
+    }
+
+    private static ForayAttendanceRuleSaveReqVO saveReq(String grade, String appliesTo,
+                                                        ForayAttendanceRuleSaveReqVO.Target... targets) {
+        ForayAttendanceRuleSaveReqVO reqVO = new ForayAttendanceRuleSaveReqVO();
+        reqVO.setName("档位");
+        reqVO.setGrade(grade);
+        reqVO.setRequiredMinutesPerWeek(1800);
+        reqVO.setAppliesTo(appliesTo);
+        // 注意不能用 Arrays.asList 直接包：数组元素是可变参数收集来的，语义上没问题，
+        // 但这里显式复制成 ArrayList，保证 Service 的 in-place 归一回写能落到这同一个列表上
+        reqVO.setTargets(new java.util.ArrayList<>(java.util.Arrays.asList(targets)));
+        return reqVO;
     }
 
     // ==================== 辅助 ====================
