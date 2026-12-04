@@ -1,12 +1,12 @@
 # 开源发布审计报告
 
 - 仓库：`foray_oa`
-- 审计对象：`feature/foray-backend` 分支（HEAD `f317257`）合入 `master` 后的首个开源版本 `0.1.0`
+- 审计对象：`feature/foray-backend` 分支合入 `master` 后的首个开源版本 `0.1.0`（发布提交 `2516ef3`，tag `v0.1.0`）
 - 审计时间：2026-12-04
 - 审计范围：清理开发残留、数据脱敏、开源项目标配、规范一致性
-- **结论：可以推送，但推送前必须先轮换已进 git 历史的生产数据库口令**（见「风险清单」R1）
+- **结论：已推送（`master` 与 `v0.1.0`），两个 CI 全绿。唯一遗留的高风险项是生产数据库口令已进 git 历史，已决定在生产部署时手动轮换**（见「风险清单」R1 与 §9）
 
-审计时**未执行** `git push`，也未改写任何既有提交；所有提交仍在本地。
+发布执行于 2026-12-04 完成：合并、打 tag、推送与 CI 全绿的记录见 §9。未改写任何既有提交。
 
 ---
 
@@ -195,27 +195,42 @@ README 里为演示「连其它环境」写的地址是 RFC 5737 文档保留网
 | 上游代码未改 | 与 `yudao-cloud master-jdk17`（`762b253`）逐字节 diff `CodegenEngine.java`、`CodegenEngineMasterSubPackageTest.java` | 完全一致 |
 | 初始化脚本一致性 | `cmp` `sql/mysql/*.sql` 与 `docker/mysql/init/*.sql` | 6 个文件逐字相同 |
 | CI 测试选择器 | 用 `bash -c` 验证 `-Dtest="…**.*Test"` 的 shell 展开 | 与 Maven 实际收到的一致（换用双引号避免 sh 保留单引号） |
+| 后端构建（联网） | 重新准备 Temurin 17.0.21.1 + Maven 3.9.16 后跑 §5.1 的单测命令 | BUILD SUCCESS，surefire 汇总 schedule 116 / attendance 163 / procurement 96 / foray-server 14，共 389 个用例、0 失败 |
+| 后端打包 | `mvn -B -pl foray-server -am -DskipTests package` | BUILD SUCCESS，产出 `foray-server.jar` 204 MB（204,789,561 B），`Start-Class` 为 `cn.iocoder.yudao.server.ForayServerApplication` |
+| 干净克隆复现 | `git clone --depth 1 --branch <发布分支> file://<repo>` 到临时目录，按 README 与 CI 走一遍 | 克隆体 38 MB / 3024 文件；无 `.env`、`target/`、`node_modules` 漏入；敏感串仅剩本报告的指代 |
+| 前端 CI 全流程（克隆体） | `npm ci` → `typecheck` → `lint` → `build` | 依次 exit 0，产物含 `index.html`、`assets/`、`fonts/` |
+| 后端 CI 全流程（克隆体） | `mvn -B -pl foray-server -am -DskipTests package` | exit 0，产出 196 MB jar |
+| GitHub Actions 实跑 | push 后 `Backend CI` / `Frontend CI` | 两个 workflow 均 **success**（后端单测 108 + 163 + 96 全过，打包成功；前端四步全过） |
+| `docker compose config` | 以 `.env.example` 复制出的 `.env` 校验插值 | 通过；compose 需要的 2 个必需变量、`nas` profile 需要的 12 个 `FORAY_*` 变量均有提供，零缺失 |
 
 ### 5.2 Docker 相关验证的局限
 
-本机没有可用的 Docker 守护进程，`docker compose config` / `docker build` **未执行**。
-Docker 相关文件是按现有事实写成的：
+`docker compose config` 已通过（见 §5.1）。但 `docker build` / `docker compose up` **未执行**：
+本机虽有 Docker 29.10.1，当前用户不在 `docker` 组，访问 `/var/run/docker.sock` 被拒
+（`permission denied while trying to connect to the docker API`），也没有免密 sudo。
+因此镜像构建与容器启动仍是未验证项。
 
-- 后端产物路径与 `finalName` 对齐 `foray-server/pom.xml`；
-- 生产 profile `nas` 的 12 个 `FORAY_*` 环境变量与 compose 的 `environment` 段逐一对齐
-  （多出的 `FORAY_XXL_JOB_ENABLED` 在 `application-nas.yaml` 中有定义）；
+已做的静态对齐：
+
+- 后端产物路径与 `finalName` 对齐 `foray-server/pom.xml`，且 §5.1 已实际打出同名 jar；
+- 生产 profile `nas` 的 12 个 `FORAY_*` 环境变量与 compose 的 `environment` 段逐一比对，零缺失；
+- 前端 `dist/` 结构（`index.html` + `assets/` + `fonts/`）与 nginx 配置的 `root`、`try_files`、
+  `location /assets/` 规则一致；
 - MySQL 只挂载基础建表脚本；含 `-- DOWN` 段的增量迁移**未**挂进 initdb，理由写在
   `docker/mysql/init/README.md`。
 
-首次 `docker compose up` 仍需在具备 Docker 的机器上实测一次（见 R4）。
+首次 `docker compose up` 仍需在有 docker 组权限的机器上实测一次（见 R3）。
 
-### 5.3 后端构建未能重新验证
+### 5.3 后端构建已重新验证
 
-审计中为定位上游失败用例，删除了本地的 `.dsh-tmp/` 构建缓存，其中包含离线 JDK 17 与
-Maven 3.9.11 工具链（本机 PATH 上的 `java` 是 11，无法编译本项目）。因此 §5.1 中的后端
-结果来自工具链删除**之前**的实测；`target/foray-server.jar` 也是在清理时一并删除的构建产物。
+审计初期为定位上游失败用例，删除过本地 `.dsh-tmp/`，连带删掉了离线 JDK 17 与 Maven
+工具链。发布前重新准备了 Temurin 17.0.21.1（从清华 Adoptium 镜像取，GitHub 直连在国内网络下
+单线程约 85 KB/s，中断需断点续传）与 Maven 3.9.16，并完成：
 
-这不影响推送，但在 CI 首次运行前，推荐在具备 JDK 17 的机器上复核一次。
+- 单测全绿（389 个用例，见 §5.1）；
+- fat jar 打包成功；
+- 干净克隆后前后端 CI 流程在本地复现成功；
+- 推送到 GitHub 后两个 workflow 实跑成功。
 
 ### 5.4 未在本机执行 README 中的部分命令
 
@@ -223,28 +238,28 @@ Maven 3.9.11 工具链（本机 PATH 上的 `java` 是 11，无法编译本项�
 | --- | --- |
 | `mysql -uroot -p -e "CREATE DATABASE …"` 及后续导入 | 本机没有 MySQL 实例；语句为标准 DDL，字符集与 `sql/mysql/README.md` 的约定一致 |
 | 平台表导入（`ruoyi-vue-pro.sql`） | 本仓库不含该文件，命令中的文件名是 yudao 上游的通行文件名，而非本仓库路径 |
-| `java -jar … --spring.profiles.active=local` | 依赖 JDK 17 与已建库，见 5.3 |
-| `npm ci` / `npm run dev` | `npm run dev` 在本机会因 `fs.inotify` 实例耗尽报 `EMFILE`（已写进 README 的 `CHOKIDAR_USEPOLLING=1` 提示）；`npm ci` 与 `npm run build` 使用同一套 `package-lock.json`，构建曾实测通过 |
-| `docker compose up -d --build` | 本机无 Docker，见 5.2 |
+| `java -jar … --spring.profiles.active=local` | 需要已建好的库与 Redis 实例；jar 本身已构建并校验 `Start-Class`，但未实际起服务 |
+| `npm run dev` | 本机会因 `fs.inotify` 实例耗尽报 `EMFILE`（已写进 README 的 `CHOKIDAR_USEPOLLING=1` 提示）；`npm ci` / `typecheck` / `lint` / `build` 均已实测通过 |
+| `docker compose up -d --build` | 当前用户无 docker 组权限，见 5.2 |
 
 ---
 
 ## 6. 风险清单
 
-### R1（高）生产数据库口令已进 git 历史，公开前必须轮换
+### R1（高）生产数据库口令已进 git 历史 —— 处置：部署时手动轮换
 
 口令出现在 `docs/dev/demand/github-release-prompt.md` 等文档中，自 `1ee512c` 起进入历史。
-只要仓库变成公开（或任何拿到历史的人 clone 即可 `git show`），该口令即视为泄露。
+任何拿到仓库历史的人都能 `git show` 出它。
 
-两个选项，都需用户决策：
+**处置决定（用户，2026-12-04）**：不改写历史，在**生产部署时手动轮换**该口令。
 
-1. **先轮换口令，再推送**（推荐）：改掉数据库账号口令，仓库仍带着旧口令的历史但已失效；
-   同时在 GitHub 对该仓库开启 Secret Scanning。
-2. **推送前重写历史**：用 `git filter-repo --replace-text` 或 `git filter-branch` 抹掉，
-   之后强制推送。**操作不可逆**，会让所有本地 clone 与分支失效，必须全队统一重 clone。
+附带条件与现状：
 
-无论选哪个，`docs/dev/demand/` 下那些文件在**历史**中仍包含内网 IP 与主机名，
-如果也要一并抹除，重写历史是唯一办法。
+- 仓库当前是 **private**，这次推送把 110 个提交与含口令的历史一并推到了 GitHub；
+  一旦仓库转为 public，该口令即视为完全公开；
+- 轮换完成前，**不要把仓库设为 public**；
+- 轮换范围要覆盖所有用过该口令的 MySQL 实例，不只是当前这台；
+- 历史里的内网 IP 与主机名同理（同样不重写历史）。
 
 ### R2（中）后端 CI 不跑全量测试
 
@@ -254,9 +269,10 @@ Maven 3.9.11 工具链（本机 PATH 上的 `java` 是 11，无法编译本项�
 
 ### R3（中）Docker 文件未经实际构建验证
 
-见 5.2。风险点集中在两处：Maven 多阶段构建首次拉依赖耗时较长（缓存层已按 POM 切分），
-以及 `maven:3.9-eclipse-temurin-17` 镜像里是否自带 `settings.xml`（默认应该没有，若你们的
-CI 依赖私有仓库需另加）。
+见 5.2。`docker compose config` 已通过，变量零缺失；但 `docker build` / `docker compose up`
+因当前用户不在 `docker` 组而未能执行。风险点集中在两处：Maven 多阶段构建首次拉依赖耗时
+较长（缓存层已按 POM 切分），以及基础镜像里是否自带 `settings.xml`（默认应该没有，
+若 CI 依赖私有仓库需另加）。
 
 ### R4（低）阈值分级增量迁移需要手动执行
 
@@ -279,10 +295,10 @@ CI 依赖私有仓库需另加）。
 本仓库把 `yudao-framework` / `yudao-module-{system,infra,bpm}` 的代码直接放进仓库（未用
 submodule），与上游 `master-jdk17` 同步需手工比对。`CONTRIBUTING.md` 已写明改上游模块要有理由。
 
-### R8（低）`docs/release-audit.md` 本身不含真实敏感值
+### R8（低）本报告里仍有可辨识的指代
 
-本报告刻意用 `<内网段>`、`192.168.` 前缀、`RyanNAS` 这类**指代**而非具体地址；
-如仍需在公开仓库彻底隐去，「内网 IP 历史命中 10 个提交」这类描述可再模糊一层。
+本报告用 `<内网段>`、`192.168.` 前缀、`RyanNAS`、`admin123` 这类**指代**而非具体地址与口令，
+但内网段前缀与 NAS 主机名仍可被圈内人对应上。仓库若长期保持 public，可再模糊一层。
 
 ---
 
@@ -304,37 +320,37 @@ submodule），与上游 `master-jdk17` 同步需手工比对。`CONTRIBUTING.md
 
 ## 8. 边界与未做的事
 
-- 未 `git push`，未创建 PR，未合并到 `master`（本地 `feature/foray-backend` 合并到 `master`
-  可快进，二者无分叉）。
-- 未改写 git 历史（R1 两个选项留给用户）。
+- 未改写 git 历史（R1 已由用户决定：不改写，部署时手动轮换口令）。
 - 未改动业务代码逻辑；唯一触碰前端代码的是 `vite.config.ts` 的代理默认值与注释、
   `schedule-time.ts` 的注释。
 - 未接入后端代码风格检查（checkstyle / spotless）。现状：根 `pom.xml` 没有任何格式化插件，
   全量格式化会把上游 yudao 的代码一起改动，与「同步上游」冲突；建议后续单独开 PR，
   只对本项目自有模块（`yudao-module-foray-*`、`foray-server`）启用 spotless。
+- 未执行 `docker build` / `docker compose up`（R3）。
+- 未实际启动后端服务（需要已建库的 MySQL 与 Redis）。
 - 审计中发现但不修的问题：无新增代码缺陷；仅记录 §7 的上游测试滞后。
 
 ---
 
-## 9. 推送前建议步骤
+## 9. 实际发布执行记录（2026-12-04）
 
-1. **轮换数据库口令**（R1），并将旧口令从生产环境中下线；
-2. 复核后端构建：在具备 JDK 17 的机器上跑
-   `mvn -B -pl foray-server -am -Dtest="cn.iocoder.yudao.module.foray.**.*Test" -Dsurefire.failIfNoSpecifiedTests=false test`；
-3. 合并到 `master`（可快进）：
+| 步骤 | 命令/操作 | 结果 |
+| --- | --- | --- |
+| 后端单测（联网重跑） | `mvn -B -pl foray-server -am -Dtest="cn.iocoder.yudao.module.foray.**.*Test" -Dsurefire.failIfNoSpecifiedTests=false test` | BUILD SUCCESS，389 个用例 0 失败 |
+| 后端打包 | `mvn -B -pl foray-server -am -DskipTests package` | BUILD SUCCESS，`foray-server.jar` 204 MB |
+| 干净克隆复现 | `git clone --depth 1 --branch feature/foray-backend file://<repo>` 到临时目录后跑前后端质量门 | 前端 4 步、后端打包全部 exit 0 |
+| 合并到 master | `git checkout master && git merge --ff-only feature/foray-backend` | 快进成功，`master` = `2516ef3` |
+| 打 tag | `git tag -a v0.1.0 -m "Foray OA 0.1.0：首个开源版本"` | 已创建 |
+| 推送 | `git push origin master`、`git push origin v0.1.0` | `9ec9241..2516ef3 master -> master`，tag `v0.1.0` 已推送 |
+| GitHub Actions | 推送触发 `Backend CI` / `Frontend CI` | 两个 workflow 均 **success** |
 
-   ```bash
-   git checkout master
-   git merge --ff-only feature/foray-backend
-   ```
+推送后的远程状态：`refs/heads/master` = `2516ef3`，`refs/tags/v0.1.0` → `28b1906`
+（指向 `2516ef3`）。仓库 `RyanZhangK/foray_oa` 当前为 **private**，默认分支 `master`，
+GitHub 已识别 MIT 许可证。
 
-4. 推送并在 GitHub 上确认两个 workflow 变绿：
+### 9.1 仍待人工完成
 
-   ```bash
-   git push origin master
-   ```
-
-5. 仓库设置里补：About 简介与 topics、开启 Secret Scanning、开启 Discussions（可选）；
-6. 在具备 Docker 的机器上实测一次 `cp .env.example .env && docker compose up -d --build`（R3）；
-7. 打 tag 发布首个版本（`git tag -a v0.1.0 -m "Foray OA 0.1.0"`），Release 说明可直接取自
-   `CHANGELOG.md` 的 `[0.1.0]` 段。
+1. **生产部署时轮换数据库口令**（R1），完成前不要把仓库设为 public；
+2. 仓库 Settings 里补 About 简介与 topics；按需开启 Secret Scanning / Discussions；
+3. 有 docker 组权限的机器上实测一次 `cp .env.example .env && docker compose up -d --build`（R3）；
+4. 基于 `v0.1.0` 打一个 GitHub Release，说明直接用 `CHANGELOG.md` 的 `[0.1.0]` 段。
