@@ -201,9 +201,13 @@ foray_oa/
 ├── yudao-module-bpm/              # 上游平台模块：工作流（采购审批用）
 ├── sql/mysql/                     # 建表脚本、增量迁移与脚本约定
 ├── docker/mysql/init/             # compose 首次启动时自动执行的脚本（sql/mysql 的基础建表副本）
+├── docker/foray-ui/               # 前端镜像（仓库根上下文构建）与 nginx 配置
+├── docker/foray-server/           # 后端镜像的预构建 jar 版本（手工发版备用）
 ├── docs/                          # 架构基线、设计说明、规格与接口契约
 ├── Dockerfile                     # 后端镜像（多阶段）
 ├── docker-compose.yml             # MySQL + Redis + server + ui 一键起
+├── docker-compose.nas.yml         # NAS 覆盖层（18080、utf8mb4_bin、Redis 口令、绑定数据卷）
+├── .env.nas.example               # NAS 部署的环境变量样例
 └── pom.xml                        # 根 POM（revision = 2026.11-SNAPSHOT）
 ```
 
@@ -282,3 +286,115 @@ java -jar foray-server/target/foray-server.jar --spring.profiles.active=nas
 ## License
 
 [MIT](LICENSE) © 2026 Foray
+## 部署到 NAS（RyanNAS）
+
+目标主机 `10.126.126.5`（RyanNAS，Debian 12，fnOS），数据库、缓存与后端**全部跑在这台主机**上，
+前端由同一台主机的 nginx 托管。与上面的 `docker-compose.yml` 相比，这里多一层 compose override：
+
+| 项 | 仓库默认 `docker-compose.yml` | NAS 实际用法 |
+| --- | --- | --- |
+| 环境变量 | `.env`（仓库根，`cp .env.example`） | `.env.nas`（同样在仓库根，`cp .env.nas.example`） |
+| 端口 | UI `8080` | UI `18080`（宿主 80/443 归 fnOS 面板，不能占） |
+| MySQL 字符集 | `utf8mb4_unicode_ci` | `utf8mb4_bin`（yudao 平台表按 `utf8mb4_bin` 建的，两边不一致会让菜单名排序/比较漂移） |
+| Redis | 无口令 | 带 `requirepass` |
+| 数据卷 | 命名卷（跟着 compose 项目走，仓库一换目录就丢） | 宿主绑定挂载到 `/vol1/1000/foray-oa/data/` |
+| 对外暴露的库端口 | 绑定 `127.0.0.1:3306` | 不暴露 |
+
+### 0. 目录约定（在 NAS 上）
+
+```text
+/vol1/1000/foray-oa/
+├── env/foray.env         真实口令（= .env.nas，权限 600，不进版本库）
+├── compose/              仓库 docker-compose.yml + docker-compose.nas.yml 的副本
+├── app/                  foray-server-v2.jar（旧 jar 方式留下的，接管后不再使用）
+├── web/dist/             前端静态产物（ui 容器挂载）
+├── logs/                 后端日志（server 容器挂载）
+├── data/mysql/           MySQL 数据卷（必须先于旧容器备份！）
+├── data/redis/           Redis 数据卷
+├── .build-m2/            Maven 本地仓库缓存（可选，加速重建）
+└── backup-*/             接管前的库与 jar 备份
+```
+
+### 1. 准备环境变量
+
+```bash
+cp .env.nas.example .env.nas
+# 改掉里面的 CHANGE-ME；FORAY_MYBATIS_ENCRYPTOR_PASSWORD 一旦写进数据就不能再改
+# 接管已有库的部署直接复用原 env/foray.env，不要新生成口令（新口令对不进旧库里的账号与密文）
+```
+
+### 2. 起库、建账号、导入 SQL
+
+```bash
+docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml up -d mysql redis
+
+# 平台表（yudao 上游，仓库不含）先导入
+docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml exec -T mysql \
+  mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" foray_oa < ruoyi-vue-pro.sql
+
+# Foray 三个业务域
+cd sql/mysql
+for f in foray_schedule.sql foray_attendance.sql foray_procurement.sql \
+         foray_schedule_menu.sql foray_schedule_notify.sql foray_single_tenant_cleanup.sql; do
+  docker exec -i foray-mysql mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" foray_oa < "$f"
+done
+```
+
+> **已用「传统 jar 方式」手工建过库的旧部署不要重复走这一段。** 那套库的 `foray_*` 表已经齐全
+> （其中 `foray_attendance_rule` 带档位列），重复导入 `foray_attendance.sql` 的 `CREATE TABLE IF NOT EXISTS`
+> 不会改已有表，但后续运维容易误判库结构来源。这类部署只需按下面第 3–5 步**接管容器**。
+
+### 3. 重建产物并接管容器
+
+> json-file 日志轮转：本仓库 compose 未配置 `logging`，长期运行会把日志写满分区。
+> `docker-compose.nas.yml` 已给四个服务加 `max-size=50m / max-file=3`；旧容器接管后同样生效。
+> 另外，接管场景里旧的 `foray-nginx` 不在 compose 的容器标签下，`up -d` 不会替换它，
+> 会先撞上 `Bind for 0.0.0.0:18080 failed: port is already allocated`，需要手工 `docker rm -f foray-nginx` 后再 `up -d`。
+
+> 接管旧容器前先备份库：`docker exec foray-mysql mysqldump --default-character-set=utf8mb4 \
+>   -uroot -p"$ROOT_PASSWORD" --routines --triggers --single-transaction foray_oa | gzip > db-backup/foray_oa-$(date +%Y%m%d).sql.gz`，
+> 并保留 `app/foray-server-v2.jar` 与旧 `compose/`，以便回滚。
+
+```bash
+docker rm -f foray-nginx 2>/dev/null || true   # 仅接管旧部署时需要：旧 nginx 不在 compose 标签下，会占着 18080
+docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml up -d --build
+```
+
+`--build` 会以 NAS 上的新 compose 重建 `foray-server` / `foray-ui` 两个容器，**连同接管的旧容器一起替换**：
+旧容器（`eclipse-temurin:21-jre` + `java -jar /app/foray-server-v2.jar` + 宿主挂载）被换成本仓库
+`Dockerfile` 打出的镜像；库与 Redis 容器配置不变，要重启也是在 `up -d` 里原地重建。
+
+### 4. 验证
+
+```bash
+curl -fsS http://127.0.0.1:48080/actuator/health     # {"status":"UP"}
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18080/  # 前端 200
+# 登录接口冒烟：账号 admin / 口令见 README「测试账号」或运维发放
+curl -fsS -X POST http://127.0.0.1:18080/admin-api/system/auth/login \
+  -H 'Content-Type: application/json' -H 'tenant-id: 1' \
+  -d '{"username":"admin","password":"<pass>"}'
+```
+
+访问地址：`http://10.126.126.5:18080/`，后端直连 `http://10.126.126.5:48080/`，
+接口文档 `http://10.126.126.5:18080/doc.html`。
+
+#### 排障：构建阶段的三个已知坑（fnOS 上的 on-site 记录）
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `load metadata ... docker.fnnas.com ... 401 Unauthorized`（`docker/dockerfile` 或基础镜像） | fnOS 给 dockerd 配的 `registry-mirrors`（`docker.fnnas.com`）来自 fnOS 内核模块，**不在** `daemon.json` 里，改不了；它对 BuildKit 的 HEAD 探测返回 401 | ① Dockerfile 不要写 `# syntax=` 指令（本仓库已去掉）；② 先手动 `docker pull` 一遍全部基础镜像（`maven:3.9-eclipse-temurin-17`、`eclipse-temurin:17-jre`、`node:20-alpine`、`nginx:1.27-alpine`、`mysql:8.0`、`redis:7-alpine`），本地有镜像后 build 不再探测 |
+| `void cannot be dereferenced`（`ApiAccessLogFilter`） | 根 `lombok.config` 的 `config.stopBubbling = true` 与 `lombok.accessors.chain = true` 就是靠构建目录层级生效；如果用 `docker run -v <源码>:/build` 这类方式在容器里编译，源码没进镜像层，请确认工作目录是**源码根目录**（含 `lombok.config`） | 正常 `docker compose build` 会把源码与 `lombok.config` 一起 COPY，不受影响；手工编译必须 `-w` 到源码根 |
+| 源码编译在 NAS 上太慢/太占内存 | 4 核 7 GB，maven 编译约 4 分钟 | 用预构建 jar 镜像：先把 `foray-server/target/foray-server.jar` 放进一个只含它的临时目录，再 `docker build -f docker/foray-server/Dockerfile.prebuilt -t foray-oa-server:local <临时目录>` |
+
+> 登录冒烟：`admin` / `admin123`（上游种子账号，**部署后应立即改口令**）。
+> 业务接口前缀是 `/admin-api/foray/...`（如 `/admin-api/foray/schedule/page`），不是按模块名分的前缀。
+
+### 5. 升级
+
+```bash
+git pull
+docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml up -d --build
+```
+
+数据库有增量迁移时（`sql/mysql/*_rule_grades.sql` 这类带 `-- DOWN` 段的文件），先 `head -N` 切出 UP 段再执行，
+**不要**整个文件重定向进 mysql。

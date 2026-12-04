@@ -7,8 +7,11 @@
 .flattened-pom.xml
 **/.flattened-pom.xml
 
-# 前端（后端镜像不需要）
-foray-ui/
+# 前端：后端镜像不需要；前端镜像只按需 COPY foray-ui/package*.json 与源码，
+# 这里排除 node_modules / dist，避免把本机构建产物带进镜像层
+foray-ui/node_modules/
+foray-ui/dist/
+foray-ui/.eslintcache
 
 # 依赖与缓存
 **/node_modules/
