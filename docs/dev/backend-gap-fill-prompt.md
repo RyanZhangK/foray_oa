@@ -18,7 +18,7 @@
 
 **硬约束（违反即返工）**
 
-- 只改 `foray-ui/**`。**不动任何 Java 代码**——后端能力已经齐了，本次一行业务后端都不该变。
+- 改动范围：`foray-ui/**` + **`NoticeController.java` 一处**（1.4 的公共公告端点，已获批准）。除此之外**不动任何 Java 代码**。
 - 不加新依赖。`package.json` 保持不变。
 - 所有新接口封装放 `foray-ui/src/api/` 对应文件里，不在 `.vue` 里手写 `get('/...')`。
 - 中文文案，标点用全角。日期 `YYYY-MM-DD`，金额 `¥` 两位小数。
@@ -47,6 +47,8 @@ reason     String     可选，≤255
 - **跨天提示**：选了 3 天就明确告诉用户「将登记为 3 条日记录」，别让人以为存了一条区间
 
 **验收**：登记一条跨天请假，侧栏对应日期能看到本人记录。
+
+> **已拍板（2026-12-04）：审批流分两期。** 第一期就是这里——直接落库，**不接 BPM**。第二期再单独排期做审批（表加 `process_instance_id`、加 submit 端点、BPM 网关、审批回调监听器、状态机、流程定义），照采购那套 `ProcurementBpmGateway` + `ProcurementProcessStatusListener` 的模式做。本轮**不要**碰这部分。
 
 ---
 
@@ -113,28 +115,67 @@ GET    /foray/procurement/invoice/download?id=
 
 ---
 
-### 1.4 公告正文阅读（新页面）
+### 1.4 公告正文阅读（新页面 + 后端加公共端点）
 
 **现状**：概览页「战队动态」卡片只拉 3 条、**只显示标题、不可点击**。用户看得到有公告，点不开正文。
 
-**后端已有**：`GET /system/notice/page`（yudao 自带，不是本仓模块）。前端 `overview.ts` 已封装 `getNoticePageApi`。注意 `status === 0` 才是已发布。
+**已拍板（2026-12-04）**：公告**全队可见**。因此本轮要**改后端**——新增一个登录即可调用、只返回已发布公告的只读端点。
 
-**这里的坑比前四个都深，先读完再动手**：
+**为什么必须改后端**：`/system/notice/page` 和 `/system/notice/get` 都要求 `system:notice:query`（管理端权限）。普通队员调用会 403，概览页走 `failed('战队动态', reason)` 分支，**公告直接看不见**。给全员配 `system:notice:query` 不可取——那是管理端权限，会连带放开公告的增删改判定。
 
-1. **`/system/notice/get` 是存在的**（`yudao-module-system/.../notice/NoticeController.java`），但 `page` 和 `get` **都要求 `system:notice:query`**——那是管理端权限。普通队员调 `page` 会 403，概览页会走 `failed('战队动态', reason)` 分支，**公告直接看不见**。
-2. **所以 1.4 的第一件事是判断题，不是写页面**：
-   - 如果 PM 接受「公告只给有权限的人看」→ 现状其实只是「少了个正文页」，补 `/notice/:id` 即可，权限照旧
-   - 如果要求「全队都能看公告」→ 需要**后端新增一个只返回 `status=0` 的公共端点**（或给 `view` 权限）。这**超出了「只改 foray-ui」的约束**，必须停下来报告，不要自己去改 Java。
-3. 已知 `my-page` 和 `get-unread-list` 在本后端**不存在**（404，`overview.ts:72-73` 有实测记录），别去试。
-4. 正文是富文本，渲染时**必须做安全处理**。已核实：`package.json` 里**没有 dompurify**，全项目**没有任何 `v-html` 先例**，组件库没有安全封装。所以：
-   - 首选不引入 `v-html`：用 `DOMParser` 解析后按标签白名单重建节点
-   - 如果确实要 `dompurify`，那是新增依赖——**先停下来问**。不加依赖这条优先级高于进度
-   - 无论如何禁止裸 `v-html` 直出
-5. `status === 0` 才是已发布，草稿不能出现在前台
+**后端要做的**（唯一允许改 Java 的模块，只碰这一处）：
 
-**先做的事**：把第 2 条的两个分支写成一句话问 PM/负责人，拿到答复再开工。这个判断决定要不要动后端。
+在 `yudao-module-system/yudao-module-system-server/src/main/java/cn/iocoder/yudao/module/system/controller/admin/notice/NoticeController.java` 里加两个端点，**不加 `@PreAuthorize`**（与 `/system/dept/simple-list` 同款放行方式）：
 
-**验收**：概览点公告能进正文；「查看全部」能翻页（若走公共端点分支，需先确认后端已提供）。
+```java
+@GetMapping("/published-page")
+@Operation(summary = "获得已发布公告分页", description = "全员可见，只返回 status=0 的记录")
+public CommonResult<PageResult<NoticeRespVO>> getPublishedNoticePage(@Valid NoticePageReqVO reqVO) {
+    // 强制覆写 status，忽略入参里传的任何 status，防止草稿泄露
+    // 注意：本仓没有 NoticeStatusEnum，status=0 是沿用 yudao 的硬约定（见前端 NOTICE_STATUS_PUBLISHED）
+    reqVO.setStatus(0);
+    PageResult<NoticeDO> pageResult = noticeService.getNoticePage(reqVO);
+    return success(BeanUtils.toBean(pageResult, NoticeRespVO.class));
+}
+
+@GetMapping("/published-get")
+@Operation(summary = "获得已发布公告详情", description = "全员可见；非已发布状态一律当作不存在")
+public CommonResult<NoticeRespVO> getPublishedNotice(@RequestParam("id") Long id) {
+    NoticeDO notice = noticeService.getNotice(id);
+    if (notice == null || !NoticeStatusEnum.PUBLISHED.getStatus().equals(notice.getStatus())) {
+        // 错误码复用 ErrorCodeConstants.NOTICE_NOT_FOUND（1_002_008_001），不要新造
+        throw exception(NOTICE_NOT_FOUND);
+    }
+    return success(BeanUtils.toBean(notice, NoticeRespVO.class));
+}
+```
+
+已核实的现有条件：
+
+- `NoticeService` 已有 `getNoticePage(NoticePageReqVO)` 和 `getNotice(Long)`；后者**只做 `selectById`，查不到返回 `null`，不抛异常**——所以上面要自己判 null
+- `NoticePageReqVO` 只有 `title` / `status` 两个字段，`status` 是 `Integer` 直传
+- `NoticeRespVO` 有 `id/title/type/content/status/createTime`
+- **本仓没有 `NoticeStatusEnum`**，`status=0` 是沿用 yudao 的硬约定，前端 `overview.ts` 里的 `NOTICE_STATUS_PUBLISHED = 0` 就是它
+- 已有错误码 `NOTICE_NOT_FOUND = new ErrorCode(1_002_008_001, "当前通知公告不存在")`，**直接复用，别新造**
+- 现有 `/get` 端点的写法是 `success(BeanUtils.toBean(notice, NoticeRespVO.class))`，null 会被原样透传，这正是要避免的
+
+**注意**：不要复用 `/page` 加个参数糊过去——它挂着 `@PreAuthorize`，注解是方法级的，绕不开。必须是新方法。
+
+**前端要做的**：
+- `overview.ts` 里把公告源从 `/system/notice/page` 换成 `/system/notice/published-page`，**前端就不再需要按 status 过滤**（后端已强制）
+- 新建 `/notice/:id` 路由页（`views/notice/NoticeDetailView.vue`），走 `/system/notice/published-get`
+- 概览页公告项改为可点击跳转；卡片底部加「查看全部」→ 公告列表页（`/notice`，分页）
+
+**正文渲染的安全要求（硬性）**：
+- 已核实：`package.json` 里**没有 dompurify**，全项目**没有任何 `v-html` 先例**，组件库无安全封装
+- 首选不引入 `v-html`：用 `DOMParser` 解析后按标签白名单重建节点
+- 要装 dompurify 属于新增依赖——**先停下来问**
+- 无论如何禁止裸 `v-html` 直出
+- 已知 `my-page` 和 `get-unread-list` 在本后端不存在（404，`overview.ts:72-73` 有实测），别去试
+
+**后端验收**：用普通成员 token 调 `/system/notice/published-page` 能拿到列表；调 `/published-get?id=<草稿id>` 返回错误而不是草稿内容。
+
+**前端验收**：普通成员在概览能看到公告、点进正文，「查看全部」能翻页。
 
 ---
 
@@ -220,7 +261,8 @@ GET  /system/role/page             POST /system/role/create  PUT /system/role/up
 
 - **审批流**：请假/值日当前都是直接落库，不接 BPM。如果 PM 后来要求走审批，那是独立一轮，别在本轮顺手加。
 - **`/week/settle`、`settlement-log`**：手动结算属于运维动作，前端暂不暴露。
-- **不要改后端**：任何「后端这里应该……」的念头都记进 `docs/dev/frontend-gap-followup.md`，不要动手。**唯一的例外是 1.4 的公告权限分支**——那也要先报告拿到批准才能动，不是默许。
+- **不要改后端**：除了 1.4 那个已批准的公告端点，任何「后端这里应该……」的念头都记进 `docs/dev/frontend-gap-followup.md`，不要动手。
+- **请假审批流不在本轮**：已决定分两期，第一期只做直接落库的登记（1.1）。别顺手加 `process_instance_id`、别加 submit 端点。
 - **不要重构现有页面**：`OverviewView.vue` 已经 1300+ 行，只在必要处加点击跳转，别趁机拆组件。
 
 ---
@@ -228,6 +270,13 @@ GET  /system/role/page             POST /system/role/create  PUT /system/role/up
 ## 3. 交付前自检
 
 ```bash
+# 后端（只改了 NoticeController）
+# 注意：本机 JDK17 与 Maven 已在发布清理时移除，需要先装。
+#   JDK17: 清华镜像 mirrors.tuna.tsinghua.edu.cn/Adoptium
+#   Maven: dlcdn.apache.org（3.9.16）
+mvn -pl yudao-module-system/yudao-module-system-server -am -DskipTests compile
+
+# 前端
 cd foray-ui
 npm run typecheck    # 必须 0 error
 npm run lint         # 必须 0 warning
@@ -240,7 +289,8 @@ npm run build:only   # 必须成功
 - [ ] 权限控制：无权限的入口**不渲染**，不显示为置灰按钮
 - [ ] **用普通成员账号实测一遍**：`/org` 能看到部门树，但看不到用户/部门/角色的维护按钮
 - [ ] 侧栏新图标是真画出来的 SVG，不是兜底的采购箱子
-- [ ] `git diff --stat` 里没有 `*.java`、没有 `package.json`、没有 `package-lock.json`
+- [ ] `git diff --stat` 里的 Java 改动**只有 `NoticeController.java` 一个文件**；没有 `package.json`、没有 `package-lock.json`
+- [ ] 用普通成员账号调过 `/system/notice/published-page`，能出数据（这是 1.4 的核心验收）
 
 ---
 
@@ -251,6 +301,6 @@ git checkout -b feat/frontend-gap-fill
 git commit -m "feat(foray-ui): 补齐请假登记、值日排班、发票管理、公告阅读、日程提醒与组织管理"
 ```
 
-**只推分支，不开 PR、不合 master**——等 review。
+**推分支并开 PR，不要自己合 master**——等 review。
 
-> 踩过的坑：master 有分支保护（strict），且两个 workflow 都有 paths 过滤，只改 `foray-ui/**` 时后端 workflow 会自动跳过，这是正常的，别去改 CI 配置。
+> CI 注意：两个 workflow 都有 paths 过滤器。本轮**同时改了 `NoticeController.java` 和 `foray-ui/**`**，所以**两个 workflow 都会跑**（不同于之前只改前端的情况）。两个都得绿才能合。master 有 strict 分支保护，合并前要先 rebase 到最新。
