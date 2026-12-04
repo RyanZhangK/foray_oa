@@ -132,6 +132,20 @@ public interface ForayAttendanceRuleMapper extends BaseMapperX<ForayAttendanceRu
     }
 
     /**
+     * 按档位键取编号（本租户，含已关闭的规则）。
+     *
+     * <p>档位键是稳定英文标识，语义上必须唯一：两条 {@code default} 会让「这条规则算哪个档」变成
+     * 取决于行序的谜题。这里返回编号而不是 {@code boolean}，是为了让调用方能把「改自己」
+     * 与「和别人撞了」区分开（{@code id} 相等时不算冲突）。
+     */
+    default Long selectIdByGrade(String grade) {
+        ForayAttendanceRuleDO rule = selectOne(new LambdaQueryWrapperX<ForayAttendanceRuleDO>()
+                .eq(ForayAttendanceRuleDO::getGrade, grade)
+                .last("LIMIT 1"));
+        return rule == null ? null : rule.getId();
+    }
+
+    /**
      * 按主键取规则，跨租户（Job 结算时按租户切换上下文后使用）。
      */
     default ForayAttendanceRuleDO selectByIdIgnoreTenant(@Param("id") Long id) {

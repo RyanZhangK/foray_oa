@@ -50,6 +50,14 @@ public interface ForayAttendanceWeekService {
     ForayAttendanceWeekRespVO getMyWeek(LocalDate weekStart);
 
     /**
+     * 拼装某用户某周的视图（最新快照 + 逐日明细 + 请假 + 值日）；没结算过的周返回实时预览且<b>不落库</b>。
+     *
+     * <p>提上接口是为了让「规则效果预览」能直接复用这一条拼装链路：预览必须与周视图同口径，
+     * 否则「预览说会达标、点开周视图说不达标」这种自相矛盾迟早出现。
+     */
+    ForayAttendanceWeekRespVO buildWeekView(Long userId, LocalDate weekStart);
+
+    /**
      * 周结算分页（每人每周默认只看最新版本）。
      *
      * <p>返回的是与 {@link #getMyWeek} 同构的周视图（settled / requiredHours / days / leaveDates / dutyUserIds

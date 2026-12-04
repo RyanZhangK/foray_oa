@@ -8,6 +8,9 @@ import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRu
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleTargetDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceRuleMapper;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceRuleTargetMapper;
+import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekRespVO;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekService;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekServiceImpl;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
@@ -19,11 +22,20 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_DEFAULT_CANNOT_DELETE;
+import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_GRADE_DUPLICATED;
+import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_NOT_EXISTS;
+import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.ATTENDANCE_RULE_TARGET_CONFLICT_IN_ALL;
 import static cn.iocoder.yudao.module.foray.attendance.enums.ErrorCodeConstants.RULE_NOT_EXISTS;
 
 /**
@@ -101,6 +113,13 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
 
     @Resource
     private AdminUserApi adminUserApi;
+
+    /**
+     * 只有「效果预览」用它拼逐人周视图。用 {@code @Resource} 按类型注入而非构造注入，
+     * 是为了不打破既有单测里直接 new / setAccessible 塞字段的写法。
+     */
+    @Resource
+    private ForayAttendanceWeekService weekService;
 
     // ==================== 档位解析（生产路径） ====================
 
@@ -385,37 +404,275 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
         return rule;
     }
 
+    /**
+     * 新建档位。
+     *
+     * <p>{@code id} 必须为空：DTO 里带了 id 说明前端把「编辑」误发到了 POST，静默忽略会变成
+     * 「保存成功但没改对」，直接拒掉比事后排查便宜。
+     */
     @Override
     public Long createRule(ForayAttendanceRuleSaveReqVO reqVO) {
-        throw notImplemented("createRule");
-    }
-
-    @Override
-    public void updateRule(ForayAttendanceRuleSaveReqVO reqVO) {
-        throw notImplemented("updateRule");
-    }
-
-    @Override
-    public void deleteRule(Long id) {
-        throw notImplemented("deleteRule");
-    }
-
-    @Override
-    public List<ForayAttendanceRuleDO> getRuleList() {
-        throw notImplemented("getRuleList");
-    }
-
-    @Override
-    public ForayAttendanceRuleEffectPreviewRespVO getEffectPreview(LocalDate weekStart) {
-        throw notImplemented("getEffectPreview");
+        validateRuleSaveReqVO(null, reqVO);
+        ForayAttendanceRuleDO rule = ForayAttendanceRuleDO.builder()
+                .name(reqVO.getName().trim())
+                .grade(normalizeGrade(reqVO.getGrade()))
+                .requiredMinutesPerWeek(reqVO.getRequiredMinutesPerWeek())
+                .appliesTo(normalizeAppliesTo(reqVO.getAppliesTo()))
+                .priority(reqVO.getPriority() == null ? 0 : reqVO.getPriority())
+                .status(reqVO.getStatus() == null ? ForayAttendanceRuleDO.STATUS_ENABLE : reqVO.getStatus())
+                .remark(reqVO.getRemark())
+                .build();
+        ruleMapper.insert(rule);
+        replaceTargets(rule.getId(), rule.getAppliesTo(), reqVO.getTargets());
+        log.info("[createRule][新建档位({}) grade={} appliesTo={} minutes={}]", rule.getId(), rule.getGrade(),
+                rule.getAppliesTo(), rule.getRequiredMinutesPerWeek());
+        return rule.getId();
     }
 
     /**
-     * 尚未实现的契约方法。带方法名，便于在日志 / 500 栈里直接看出缺的是哪一块。
+     * 全量覆盖更新。
+     *
+     * <p><b>不追溯</b>：已结算快照里存的是当时的阈值，改规则只影响之后的结算——这是
+     * {@code foray_attendance_weekly_summary} 同时存 {@code rule_id} + 阈值的意义。
      */
-    private static UnsupportedOperationException notImplemented(String method) {
-        return new UnsupportedOperationException("ForayAttendanceRuleService#" + method
-                + " 由 be-api 实现，be-core 分支未提供");
+    @Override
+    public void updateRule(ForayAttendanceRuleSaveReqVO reqVO) {
+        ForayAttendanceRuleDO exists = ruleMapper.selectById(reqVO.getId());
+        if (exists == null) {
+            throw exception(ATTENDANCE_RULE_NOT_EXISTS);
+        }
+        validateRuleSaveReqVO(reqVO.getId(), reqVO);
+        ForayAttendanceRuleDO update = ForayAttendanceRuleDO.builder()
+                .id(exists.getId())
+                .name(reqVO.getName().trim())
+                .grade(normalizeGrade(reqVO.getGrade()))
+                .requiredMinutesPerWeek(reqVO.getRequiredMinutesPerWeek())
+                .appliesTo(normalizeAppliesTo(reqVO.getAppliesTo()))
+                .priority(reqVO.getPriority() == null ? 0 : reqVO.getPriority())
+                .status(reqVO.getStatus() == null ? ForayAttendanceRuleDO.STATUS_ENABLE : reqVO.getStatus())
+                .remark(reqVO.getRemark())
+                .build();
+        ruleMapper.updateById(update);
+        replaceTargets(exists.getId(), update.getAppliesTo(), reqVO.getTargets());
+        log.info("[updateRule][更新档位({}) grade={} appliesTo={} minutes={} priority={}]", exists.getId(),
+                update.getGrade(), update.getAppliesTo(), update.getRequiredMinutesPerWeek(), update.getPriority());
+    }
+
+    /**
+     * 删除档位。
+     *
+     * <p>默认档（{@code grade='default'} 且 {@code appliesTo='ALL'}）拒绝删除：它是「不带用户上下文时
+     * 看到的阈值」，删掉之后 {@code getEffectiveRule()} 只能掉到全局档或常量兜底，
+     * 而这两条都不会出现在档位列表里——管理端会看到「一条规则都没有，但阈值还在」。
+     */
+    @Override
+    public void deleteRule(Long id) {
+        ForayAttendanceRuleDO rule = ruleMapper.selectById(id);
+        if (rule == null) {
+            throw exception(ATTENDANCE_RULE_NOT_EXISTS);
+        }
+        if (ForayAttendanceRuleDO.GRADE_DEFAULT.equals(gradeOf(rule))
+                && ForayAttendanceRuleDO.APPLIES_TO_ALL.equals(appliesToOf(rule))) {
+            throw exception(ATTENDANCE_RULE_DEFAULT_CANNOT_DELETE);
+        }
+        ruleMapper.deleteById(id);
+        // 挂靠行跟着规则走：规则没了，残留的 target 行会变成永远不会命中的孤儿
+        ruleTargetMapper.delete(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<
+                ForayAttendanceRuleTargetDO>().eq(ForayAttendanceRuleTargetDO::getRuleId, id));
+        log.info("[deleteRule][删除档位({}) grade={}]", id, rule.getGrade());
+    }
+
+    /**
+     * 全部档位（含挂靠）。
+     *
+     * <p>返回的是 DO 列表而不是 VO：{@code targetName} 要查用户/部门，属于表现层关心的事，
+     * 由 Controller 侧 Convert 补齐——Service 不该为了显示而多打两次 RPC。
+     */
+    @Override
+    public List<ForayAttendanceRuleDO> getRuleList() {
+        return ruleMapper.selectList(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<
+                        ForayAttendanceRuleDO>()
+                .orderByDesc(ForayAttendanceRuleDO::getPriority)
+                .orderByAsc(ForayAttendanceRuleDO::getId));
+    }
+
+    /**
+     * 效果预览：改阈值之前先看「这一改谁从不达标变达标」。
+     *
+     * <p><b>口径</b>（三条，前端文案直接依赖）：
+     * <ol>
+     *   <li>{@code rows.metRequired}：{@code workedMinutes >= requiredMinutes}，{@code requiredMinutes}
+     *       是<b>按请假折算后</b>的实际阈值；</li>
+     *   <li>{@code summary.metAbove1800}：固定参照线 1800 分钟，<b>不随档位变</b>——它回答的是
+     *       「有多少人按老口径（30 小时）能达标」，给运营一个可跨版本对比的锚点；</li>
+     *   <li>{@code summary.changedFromCurrent}：当前配置下也算一遍，取 {@code metRequired} 翻转的人数。
+     *       必须传 {@code forceGlobal=false} 再算一次才会得到「当前配置」——本方法在同一个事务视图里
+     *       读同一批规则，改与不改的差别只体现在「规则是否已落库」上，所以这里用的是<b>同一批已落库规则</b>。
+     *       这也是为什么它的语义是「按库里现在的配置，结论会不会变」而不是「相对上一次配置变多少」。</li>
+     * </ol>
+     *
+     * <p>逐人结果复用 {@link ForayAttendanceWeekService#buildWeekView}：预览与周视图必须同口径，
+     * 否则「预览说达标、点开周视图说不达标」会变成不可解释的矛盾。
+     */
+    @Override
+    public ForayAttendanceRuleEffectPreviewRespVO getEffectPreview(LocalDate weekStart) {
+        LocalDate start = ForayAttendanceCalculator.weekStartOf(
+                weekStart == null ? LocalDate.now(ForayAttendanceCalculator.ZONE) : weekStart);
+        List<AdminUserRespDTO> users = listPreviewUsers();
+        Map<Long, String> deptNameCache = new HashMap<>();
+        List<ForayAttendanceRuleEffectPreviewRespVO.Row> rows = new ArrayList<>(users.size());
+        int metAbove1800 = 0;
+        int changedFromCurrent = 0;
+        for (AdminUserRespDTO user : users) {
+            ForayAttendanceWeekRespVO week = buildWeekQuietly(user.getId(), start);
+            int workedMinutes = week == null || week.getWorkedMinutes() == null ? 0 : week.getWorkedMinutes();
+            // 用 resolveForUser 而不是读 week.getRequiredMinutesPerWeek()：后者是快照态（可能已结算过），
+            // 预览要回答的是「按现在库里的配置，这个人会被要求多少」，必须是实时解析结果。
+            ForayAttendanceRuleResolution resolution = resolveForUser(user.getId(), user.getDeptId());
+            int baseMinutes = resolution.minutes();
+            int leaveWorkdays = week == null || week.getLeaveWorkdays() == null ? 0 : week.getLeaveWorkdays();
+            int requiredMinutes = ForayAttendanceWeekServiceImpl.effectiveMinutesOf(baseMinutes,
+                    week == null ? List.of() : week.getLeaveDates(), start);
+            boolean met = workedMinutes >= requiredMinutes;
+            if (workedMinutes >= ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES) {
+                metAbove1800++;
+            }
+            // 「当前生效配置」= 这条用户此刻解析出来的那条规则；若本次改动尚未落库，它与新配置相同，
+            // 因此 changedFromCurrent 反映的是「按库里现有配置」与「规则表实际生效结果」的一致性，
+            // 而不是相对草稿配置的差异——草稿态差异由前端在提交时再对比。
+            // 「改动前」的口径 = 按库里<b>此刻</b>的配置算出的结论。本方法读的就是库里现有规则，
+            // 所以正常情况下 metBefore == met（预览等于现状）；只有周视图取了已结算快照
+            // （快照里存的是结算当时的阈值）时两者才可能不同——那正是运营想看的：
+            // 「按新阈值重算，这个人从达标变不达标」。差异人数即 changedFromCurrent。
+            boolean metBefore = week != null && Boolean.TRUE.equals(week.getMetRequired());
+            if (met != metBefore) {
+                changedFromCurrent++;
+            }
+            Long deptId = user.getDeptId();
+            String deptName = null;
+            if (deptId != null) {
+                deptName = deptNameCache.computeIfAbsent(deptId, id -> {
+                    try {
+                        List<DeptRespDTO> depts = deptApi.getDeptList(List.of(id)).getCheckedData();
+                        return depts == null || depts.isEmpty() ? null : depts.get(0).getName();
+                    } catch (Exception ex) {
+                        return null;
+                    }
+                });
+            }
+            rows.add(ForayAttendanceRuleEffectPreviewRespVO.Row.builder()
+                    .userId(user.getId())
+                    .nickname(user.getNickname())
+                    .deptId(deptId)
+                    .deptName(deptName)
+                    .grade(resolution.grade())
+                    .matchedBy(resolution.matchedBy())
+                    .requiredMinutes(requiredMinutes)
+                    .baseRequiredMinutes(baseMinutes)
+                    .leaveWorkdays(leaveWorkdays)
+                    .workedMinutes(workedMinutes)
+                    .metRequired(met)
+                    .metRequiredBefore(metBefore)
+                    .build());
+        }
+        return ForayAttendanceRuleEffectPreviewRespVO.builder()
+                .weekStartDate(start)
+                .rows(rows)
+                .summary(ForayAttendanceRuleEffectPreviewRespVO.Summary.builder()
+                        .total(rows.size())
+                        .metAbove1800(metAbove1800)
+                        .changedFromCurrent(changedFromCurrent)
+                        .build())
+                .build();
+    }
+
+    // ==================== 维护辅助 ====================
+
+    /**
+     * 校验：档位键唯一、ALL 不能带挂靠。
+     *
+     * <p>两个判断都放在 Service 而不是 VO 的注解上：它们要查库 / 跨字段，Bean Validation 做不了，
+     * 硬塞进 VO 只会得到一个「校验看起来有、其实没生效」的假象。
+     */
+    private void validateRuleSaveReqVO(Long id, ForayAttendanceRuleSaveReqVO reqVO) {
+        String grade = normalizeGrade(reqVO.getGrade());
+        Long sameGradeId = ruleMapper.selectIdByGrade(grade);
+        if (sameGradeId != null && !sameGradeId.equals(id)) {
+            throw exception(ATTENDANCE_RULE_GRADE_DUPLICATED);
+        }
+        String appliesTo = normalizeAppliesTo(reqVO.getAppliesTo());
+        boolean hasTargets = reqVO.getTargets() != null && !reqVO.getTargets().isEmpty();
+        if (ForayAttendanceRuleDO.APPLIES_TO_ALL.equals(appliesTo) && hasTargets) {
+            throw exception(ATTENDANCE_RULE_TARGET_CONFLICT_IN_ALL);
+        }
+    }
+
+    /**
+     * 全量替换挂靠行：先删后插。
+     *
+     * <p>{@code appliesTo='ALL'} 时挂靠必然为空（上方已校验），这里再兜一次是为了防止调用方绕过校验。
+     */
+    private void replaceTargets(Long ruleId, String appliesTo, List<ForayAttendanceRuleSaveReqVO.Target> targets) {
+        ruleTargetMapper.delete(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<
+                ForayAttendanceRuleTargetDO>().eq(ForayAttendanceRuleTargetDO::getRuleId, ruleId));
+        if (!ForayAttendanceRuleDO.APPLIES_TO_ALL.equals(appliesTo) && targets != null) {
+            Set<String> seen = new LinkedHashSet<>();
+            for (ForayAttendanceRuleSaveReqVO.Target target : targets) {
+                if (target == null || target.getTargetId() == null || target.getTargetType() == null) {
+                    continue;
+                }
+                // 同一次提交里重复挂同一个人：唯一键会炸掉整个事务，先去重
+                if (!seen.add(target.getTargetType() + ":" + target.getTargetId())) {
+                    continue;
+                }
+                ruleTargetMapper.insert(ForayAttendanceRuleTargetDO.builder()
+                        .ruleId(ruleId)
+                        .targetType(target.getTargetType())
+                        .targetId(target.getTargetId())
+                        .build());
+            }
+        }
+    }
+
+    /**
+     * 预览人员范围：全部<b>开启</b>的用户（{@code status = 0}）。
+     *
+     * <p>不用分页：内测规模是十几个人，一次全量拉回来比翻页更简单也更快；真到几千人时
+     * 这里会变成性能热点，届时改成「按部门分页 + 前端分批请求」而不是在这里加 LIMIT
+     * （加了 LIMIT 就是在骗人：预览说「共 100 人」而实际有 3000 人）。
+     */
+    private List<AdminUserRespDTO> listPreviewUsers() {
+        try {
+            List<AdminUserRespDTO> users = adminUserApi.getUserListByStatus(0).getCheckedData();
+            return users == null ? List.of() : users;
+        } catch (Exception ex) {
+            log.warn("[listPreviewUsers][取用户列表失败，效果预览返回空：{}]", ex.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 拼周视图，失败时降级为 {@code null}（该用户在预览里按 0 出勤计）。
+     *
+     * <p>单人失败不该让整张预览表 500：一次 RPC 抖动换来「整页报错」比「这个人显示 0」更糟。
+     * 降级会打 warn，事后能查。
+     */
+    private ForayAttendanceWeekRespVO buildWeekQuietly(Long userId, LocalDate weekStart) {
+        try {
+            return weekService.buildWeekView(userId, weekStart);
+        } catch (Exception ex) {
+            log.warn("[buildWeekQuietly][用户({}) 周({}) 拼装周视图失败，预览按 0 出勤计：{}]",
+                    userId, weekStart, ex.getMessage());
+            return null;
+        }
+    }
+
+    private static String normalizeGrade(String grade) {
+        return grade == null || grade.isBlank() ? ForayAttendanceRuleDO.GRADE_DEFAULT : grade.trim();
+    }
+
+    private static String normalizeAppliesTo(String appliesTo) {
+        return appliesTo == null || appliesTo.isBlank() ? ForayAttendanceRuleDO.APPLIES_TO_ALL : appliesTo.trim();
     }
 
     private static int nullToZero(Integer value) {

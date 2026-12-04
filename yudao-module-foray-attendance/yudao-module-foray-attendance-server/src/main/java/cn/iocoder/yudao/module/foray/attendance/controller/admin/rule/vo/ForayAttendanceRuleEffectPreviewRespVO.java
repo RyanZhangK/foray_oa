@@ -81,6 +81,10 @@ public class ForayAttendanceRuleEffectPreviewRespVO {
                 example = "true")
         private Boolean metRequired;
 
+        @Schema(description = "按当前已落库配置算出的达标结论。与 metRequired 不同即「这一改会翻转的人」；"
+                + "两者相同说明改动尚未生效（预览读到的就是库里现有配置）。", example = "false")
+        private Boolean metRequiredBefore;
+
     }
 
     /**

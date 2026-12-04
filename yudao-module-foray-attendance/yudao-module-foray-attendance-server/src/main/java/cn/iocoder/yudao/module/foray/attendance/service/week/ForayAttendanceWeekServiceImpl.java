@@ -522,6 +522,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
      * <p>没结算过的周也要能看：此时 {@code settled = false}，明细从打卡现算一遍供预览，
      * 但<b>不落库</b>——预览的数字不算结论，避免「看了一眼就有了结论」的错觉。
      */
+    @Override
     public ForayAttendanceWeekRespVO buildWeekView(Long userId, LocalDate weekStart) {
         LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart);
         ForayAttendanceWeeklySummaryDO summary = summaryMapper.selectLatestByUserIdAndWeekStart(userId, start);

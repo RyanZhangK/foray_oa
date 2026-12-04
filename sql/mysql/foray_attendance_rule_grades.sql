@@ -147,15 +147,34 @@ WHERE `remark` LIKE '%严格大于%';
 --    id=1 的默认档由 foray_attendance.sql 负责（并已按新口径改文案），这里只补 2/3/4。
 --    挂靠关系（foray_attendance_rule_target）不在这里造数据：挂谁、挂哪个部门是运营决定，
 --    仓库里硬编码用户 id 只会在别的环境挂错人。请走规则管理接口维护。
+--
+--    【tenant_id 必须写成 1，不能写 0】这条踩过一次：写 0 的档位不属于任何真实租户，
+--    而档位解析的第一级候选集是「本租户 status=0 且命中 ALL/USERS/DEPTS 的规则」
+--    （框架自动拼 tenant_id = 当前租户，当前租户是 1），于是 tenant_id=0 的 USERS/DEPTS 档位
+--    在正常登录态下永远进不了候选集，只有「退全局档」那一步（selectDefaultGlobalRule，
+--    SQL 里写死 tenant_id=0 且 applies_to='ALL'）能读到它们——结果是 manager/long_leave
+--    两条挂靠档位形同不存在。tenant_id=0 只留给「全局兜底 ALL 档」这一个特殊语义。
+--
+--    【long_leave 的 0 分钟已改为 1】契约 @Min(1) 与「0 分钟」互相打架：0 分钟档在管理端
+--    保存即被校验拒掉（能看不能改）。而「长期请假不作考核」这件事本来就不该由 0 阈值表达——
+--    真正的实现是请假折算把阈值折到 0（整周请假 → effectiveMinutesOf 返回 0 → 自动达标）。
+--    所以这里保留档位形态但是最小值 1，语义是「形式上不作考核，实际达标与否由请假折算决定」。
 -- -------------------------------------------------------------------------------------
 INSERT IGNORE INTO `foray_attendance_rule` (`id`, `name`, `required_minutes_per_week`, `grade`, `applies_to`, `priority`,
                                             `status`, `remark`, `creator`, `updater`, `tenant_id`)
 VALUES (2, '新队员', 1800, 'rookie', 'ALL', 0, 0,
-        '新队员磨合期档位：周出勤不少于 30 小时；入队后把新人挂到本档（applies_to 改 USERS 后挂用户）', 'system', 'system', 0),
+        '新队员磨合期档位：周出勤不少于 30 小时；入队后把新人挂到本档（applies_to 改 USERS 后挂用户）', 'system', 'system', 1),
        (3, '管理层', 1500, 'manager', 'USERS', 10, 0,
-        '管理岗档位：周出勤不少于 25 小时；applies_to=USERS，挂靠名单见 foray_attendance_rule_target', 'system', 'system', 0),
-       (4, '长期请假', 0, 'long_leave', 'USERS', 20, 0,
-        '长期请假/外派档位：周出勤要求 0，即不作考核；applies_to=USERS，挂靠名单见 foray_attendance_rule_target', 'system', 'system', 0);
+        '管理岗档位：周出勤不少于 25 小时；applies_to=USERS，挂靠名单见 foray_attendance_rule_target', 'system', 'system', 1),
+       (4, '长期请假', 1, 'long_leave', 'USERS', 20, 0,
+        '长期请假/外派档位：挂上本档的人不作实质考核（阈值取下限 1 分钟，达标与否实际由请假折算决定）', 'system', 'system', 1);
+
+-- 5.1 修正已按旧脚本执行过的库：把租户 0 的示例档位搬到租户 1（幂等）
+--     旧脚本把 2/3/4 写成了 tenant_id=0，导致它们在正常登录态下不参与档位解析。
+--     id=1 是全局默认档，语义正确，不动它。
+UPDATE `foray_attendance_rule` SET `tenant_id` = 1 WHERE `tenant_id` = 0 AND `id` IN (2, 3, 4);
+UPDATE `foray_attendance_rule` SET `required_minutes_per_week` = 1
+WHERE `grade` = 'long_leave' AND `required_minutes_per_week` = 0;
 
 
 -- =====================================================================================

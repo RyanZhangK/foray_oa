@@ -166,17 +166,35 @@ class ForayAttendanceDutyAndRuleServiceTest {
         }
     }
 
-    // 规则 CRUD（createRule / updateRule / deleteRule / getRuleList / getEffectPreview）的实现
-    // 按 api 契约 §5 归 be-api 负责，本分支的 ForayAttendanceRuleServiceImpl 只冻结签名，
-    // 调用即抛 UnsupportedOperationException。对应的「0 分钟不合法」「规则不存在」两条用例
-    // 随实现一起迁到 be-api，这里保留一条断言，防止有人误以为校验已经落地。
+    // 规则 CRUD（createRule / updateRule / deleteRule / getRuleList / getEffectPreview）此前由
+    // be-core 冻结签名、be-api 负责实现，两边都没落地，运行期一律抛 UnsupportedOperationException。
+    // 现已在 ForayAttendanceRuleServiceImpl 中实现，本组用例改为验证真实行为：
+    // 「改不存在的规则」必须显式报「规则不存在」，而不是静默成功或 NPE。
     @Test
-    @DisplayName("规则写入：本分支未实现（归 be-api），必须显式失败而不是静默空实现")
-    void ruleWriteIsNotImplementedInCoreBranch() {
+    @DisplayName("规则写入：更新不存在的档位报 ATTENDANCE_RULE_NOT_EXISTS，不静默成功")
+    void updateRuleRejectsMissingRule() {
+        when(ruleMapper.selectById(99999L)).thenReturn(null);
         cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO reqVO =
                 new cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO();
-        reqVO.setId(1L);
-        reqVO.setRequiredMinutesPerWeek(0);
-        assertThrows(UnsupportedOperationException.class, () -> ruleService().updateRule(reqVO));
+        reqVO.setId(99999L);
+        reqVO.setName("不存在的档位");
+        reqVO.setRequiredMinutesPerWeek(1500);
+        reqVO.setAppliesTo("ALL");
+        cn.iocoder.yudao.framework.common.exception.ServiceException ex =
+                assertThrows(cn.iocoder.yudao.framework.common.exception.ServiceException.class,
+                        () -> ruleService().updateRule(reqVO));
+        assertEquals(1_030_001_052, ex.getCode());
+    }
+
+    @Test
+    @DisplayName("规则删除：默认档（grade=default 且 appliesTo=ALL）拒绝删除")
+    void deleteRuleRejectsDefaultGrade() {
+        when(ruleMapper.selectById(1L)).thenReturn(ForayAttendanceRuleDO.builder()
+                .id(1L).grade("default").appliesTo(ForayAttendanceRuleDO.APPLIES_TO_ALL)
+                .requiredMinutesPerWeek(1800).status(0).build());
+        cn.iocoder.yudao.framework.common.exception.ServiceException ex =
+                assertThrows(cn.iocoder.yudao.framework.common.exception.ServiceException.class,
+                        () -> ruleService().deleteRule(1L));
+        assertEquals(1_030_001_053, ex.getCode());
     }
 }
