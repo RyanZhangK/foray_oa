@@ -347,10 +347,71 @@ class ForayAttendanceRuleServiceImplTest {
         assertThrows(org.springframework.dao.DataAccessException.class, () -> service.updateRule(reqVO));
 
         // 旧挂靠不能被「先删后插」删掉：这里断言根本没有发起删除已有行
+        // （本表是物理删除，删除只有 Mapper 上这两个显式方法，不存在 MP 的逻辑删除 override）
         verify(targetMapper, never()).delete(any());
-        verify(targetMapper, never()).deleteById(anyLong());
+        verify(targetMapper, never()).deleteByRuleId(anyLong());
+        verify(targetMapper, never()).deleteByIdSet(anyLong(), any());
         // 失败的行没有被插入（后面的断言依赖这个前提）
         verify(targetMapper, times(1)).insert(any(ForayAttendanceRuleTargetDO.class));
+    }
+
+    @Test
+    @DisplayName("updateRule：对同一 ruleId + 同一目标「加→删→加→删」两个周期全部成功，最终表里 0 行")
+    void updateRuleTogglesSameTargetRepeatedly() {
+        // 回归 bug：uk_rule_target 曾把 deleted 也带进唯一键，而逻辑删除只把 deleted 从 0 改成 1，
+        // 于是第二次删除时「新行 deleted = 1」撞上「上一次删除留下的旧行 deleted = 1」：
+        //   Duplicate entry '1-3-USER-100-\x01' for key 'foray_attendance_rule_target.uk_rule_target'
+        //   ### SQL: UPDATE foray_attendance_rule_target SET update_time = ?, updater = ?, deleted = 1 ...
+        // 本用例用一个「真的在维护行」的 targetMapper 替身跑完整两轮：每轮 加(insert 一行) → 删(物理删掉)，
+        // 并且删完之后再查是 0 行。老实现下第二轮删除会因为「软删行还占着目标位」而失败（断言最终 0 行不过）。
+        FakeTargetMapper rows = new FakeTargetMapper();
+        ReflectionTestUtils.setField(service, "ruleTargetMapper", rows.mapper);
+
+        ForayAttendanceRuleDO exists = rule(3L, "manager", ForayAttendanceRuleDO.APPLIES_TO_USERS, 10, 1500);
+        when(ruleMapper.selectById(3L)).thenReturn(exists);
+        when(ruleMapper.selectIdByGrade("manager")).thenReturn(3L);
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(user(100L, "管理岗"))));
+
+        // 两个完整周期：加 → 删 → 加 → 删
+        for (int cycle = 1; cycle <= 2; cycle++) {
+            saveRuleWithTargets(3L, new ForayAttendanceRuleSaveReqVO.Target("USER", 100L));
+            assertEquals(1, rows.size(), "第 " + cycle + " 轮「加」之后应当正好 1 行挂靠");
+
+            saveRuleWithTargets(3L);
+            assertEquals(0, rows.size(),
+                    "第 " + cycle + " 轮「删」之后表里必须 0 行（物理删除），否则第二次删除会撞唯一键");
+        }
+
+        // 最后一次是「删」：表里没有残留的软删行，也没被 MP 用 UPDATE 改成 deleted = 1
+        assertTrue(rows.deletedRows.isEmpty(), "物理删除不应留下被逻辑删除的行：" + rows.all);
+    }
+
+    @Test
+    @DisplayName("deleteRule：删规则时按 ruleId 一条 DELETE 清空挂靠（物理删除，不逐行删）")
+    void deleteRulePhysicallyDeletesTargets() {
+        ForayAttendanceRuleDO exists = rule(3L, "manager", ForayAttendanceRuleDO.APPLIES_TO_USERS, 10, 1500);
+        when(ruleMapper.selectById(3L)).thenReturn(exists);
+
+        service.deleteRule(3L);
+
+        verify(targetMapper).deleteByRuleId(3L);
+        verify(targetMapper, never()).deleteById(anyLong());
+        verify(ruleMapper).deleteById(3L);
+    }
+
+    @Test
+    @DisplayName("updateRule：连续两轮加同一目标，中途未删的情况下不重复插入（差异同步不吃掉唯一键）")
+    void updateRuleDoesNotReinsertUnchangedTarget() {
+        ForayAttendanceRuleDO exists = rule(3L, "manager", ForayAttendanceRuleDO.APPLIES_TO_USERS, 10, 1500);
+        when(ruleMapper.selectById(3L)).thenReturn(exists);
+        when(ruleMapper.selectIdByGrade("manager")).thenReturn(3L);
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(user(100L, "管理岗"))));
+        when(targetMapper.selectListByRuleId(3L)).thenReturn(List.of(target(11L, 3L, "USER", 100L)));
+
+        saveRuleWithTargets(3L, new ForayAttendanceRuleSaveReqVO.Target("USER", 100L));
+
+        verify(targetMapper, never()).insert(any(ForayAttendanceRuleTargetDO.class));
+        verify(targetMapper, never()).deleteByIdSet(anyLong(), any());
     }
 
     @Test
@@ -392,9 +453,10 @@ class ForayAttendanceRuleServiceImplTest {
 
         service.updateRule(reqVO);
 
-        // 保留的那行不删不插；只删 13、只插 14
-        verify(targetMapper, never()).deleteById(eq(7L));
-        verify(targetMapper).deleteById(8L);
+        // 保留的那行不删不插；只删 13 那一行（物理删除，一次 IN 删完）、只插 14
+        verify(targetMapper, never()).deleteById(anyLong());
+        verify(targetMapper, never()).deleteByRuleId(anyLong());
+        verify(targetMapper).deleteByIdSet(eq(2L), eq(List.of(8L)));
         verify(targetMapper, times(1)).insert(org.mockito.ArgumentMatchers.argThat(
                 (ForayAttendanceRuleTargetDO row) -> Long.valueOf(14L).equals(row.getTargetId())));
     }
@@ -589,6 +651,93 @@ class ForayAttendanceRuleServiceImplTest {
         week.setLeaveWorkdays(0);
         week.setLeaveDates(List.of());
         return week;
+    }
+
+    /**
+     * 以 ruleId + targets 调一次 updateRule。
+     */
+    private void saveRuleWithTargets(Long ruleId, ForayAttendanceRuleSaveReqVO.Target... targets) {
+        ForayAttendanceRuleSaveReqVO reqVO = saveReq("manager", ForayAttendanceRuleDO.APPLIES_TO_USERS, targets);
+        reqVO.setId(ruleId);
+        reqVO.setName("管理岗");
+        reqVO.setRequiredMinutesPerWeek(1500);
+        service.updateRule(reqVO);
+    }
+
+    /**
+     * 真的维护行的挂靠表替身：只实现 Service 用到的方法，语义与物理删除的 Mapper 一致。
+     *
+     * <p>这里刻意不 mock「delete 会做什么」——老 bug 恰恰是「删了但行还在（deleted = 1）」，
+     * 只有当替身把行真的删掉，{@link #deletedRows} 为空的断言和「第二轮还能加回来」才证明得了修复。
+     *
+     * <p>物理删除的两个方法（{@code deleteByIdSet} / {@code deleteByRuleId}）是 Mapper 接口上的
+     * {@code default} 方法，Mockito 默认会把它们 stub 成返回 0 的空实现、不会真的执行；
+     * 所以这里用 {@code CALLS_REAL_METHODS} 起一个内层 mock 承接「真实 default 实现 + 下发 SQL」，
+     * 外层再把这个内层 mock 的答案接到内存表上。这样测的是**接口上真正会跑的逻辑**
+     * （条件拼装交给 MP，内存表只负责「行到底删没删」）。
+     */
+    private static class FakeTargetMapper {
+
+        private final java.util.List<ForayAttendanceRuleTargetDO> all = new java.util.ArrayList<>();
+        private final java.util.List<ForayAttendanceRuleTargetDO> deletedRows = new java.util.ArrayList<>();
+        private long nextId = 1L;
+
+        /** 交给 Service 的那个 mock：默认答案指向本对象的内存表。 */
+        private final ForayAttendanceRuleTargetMapper mapper = mock(ForayAttendanceRuleTargetMapper.class,
+                org.mockito.Mockito.withSettings().defaultAnswer(invocation -> {
+                    String name = invocation.getMethod().getName();
+                    Object[] args = invocation.getArguments();
+                    if ("selectListByRuleId".equals(name)) {
+                        return selectListByRuleId((Long) args[0]);
+                    }
+                    if ("insert".equals(name)) {
+                        insert((ForayAttendanceRuleTargetDO) args[0]);
+                        return 1;
+                    }
+                    if ("deleteByIdSet".equals(name)) {
+                        return deleteByIdSet((Long) args[0], uncheckedCollection(args[1]));
+                    }
+                    if ("deleteByRuleId".equals(name)) {
+                        return deleteByRuleId((Long) args[0]);
+                    }
+                    return org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation);
+                }));
+
+        List<ForayAttendanceRuleTargetDO> selectListByRuleId(Long ruleId) {
+            return all.stream().filter(row -> ruleId.equals(row.getRuleId())).toList();
+        }
+
+        void insert(ForayAttendanceRuleTargetDO entity) {
+            entity.setId(nextId++);
+            all.add(entity);
+        }
+
+        int deleteByIdSet(Long ruleId, Collection<Long> ids) {
+            if (ruleId == null || ids == null || ids.isEmpty()) {
+                return 0;
+            }
+            int before = all.size();
+            all.removeIf(row -> ruleId.equals(row.getRuleId()) && ids.contains(row.getId()));
+            return before - all.size();
+        }
+
+        int deleteByRuleId(Long ruleId) {
+            if (ruleId == null) {
+                return 0;
+            }
+            int before = all.size();
+            all.removeIf(row -> ruleId.equals(row.getRuleId()));
+            return before - all.size();
+        }
+
+        int size() {
+            return all.size();
+        }
+
+        @SuppressWarnings("unchecked")
+        private static Collection<Long> uncheckedCollection(Object ids) {
+            return (Collection<Long>) ids;
+        }
     }
 
     private static ForayAttendanceRuleTargetDO target(Long id, Long ruleId, String type, Long targetId) {

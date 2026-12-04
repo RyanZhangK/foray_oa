@@ -85,7 +85,12 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_rule`
 -- 2.1 规则档位挂靠（spec §4.2）
 --    applies_to='USERS' 时看 target_type='USER' 的行；'DEPTS' 时看 'DEPT'。
 --    部门按子树匹配（用户 deptId 的任一祖先被挂靠即命中），由服务层展开，不加外键。
---    唯一键带 deleted：逻辑删除的表，唯一键不含 deleted 时「删掉再挂同一个」会撞残留旧行。
+--    【物理删除，唯一键不含 deleted】初版把 deleted 放进了 uk_rule_target，结果同一个目标
+--    「加 → 删 → 加 → 删」到第二次删除时撞键（deleted 只有 0/1，两条删除行必然同键）。
+--    本表是纯关联关系，没有审计价值，改为物理删除；唯一键 (tenant_id, rule_id, target_type,
+--    target_id) 天然成立，删掉就能重新加。列定义保留 deleted 只为兼容滚动发布期间的旧 jar。
+--    存量库的结构修正（删旧索引 → 清 deleted=1 残留行 → 建新索引）见
+--    sql/mysql/foray_attendance_rule_grades.sql 的 2.1 段。
 -- -------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `foray_attendance_rule_target`
 (
@@ -100,13 +105,13 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_rule_target`
     `update_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`     bit(1)      NOT NULL DEFAULT b'0' COMMENT '是否删除',
     PRIMARY KEY (`id`) USING BTREE,
-    UNIQUE INDEX `uk_rule_target` (`tenant_id`, `rule_id`, `target_type`, `target_id`, `deleted`) USING BTREE,
+    UNIQUE INDEX `uk_rule_target` (`tenant_id`, `rule_id`, `target_type`, `target_id`) USING BTREE,
     INDEX `idx_target` (`tenant_id`, `target_type`, `target_id`) USING BTREE,
     INDEX `idx_rule_target_rule` (`tenant_id`, `rule_id`) USING BTREE
 ) ENGINE = InnoDB
   AUTO_INCREMENT = 1
   CHARACTER SET = utf8mb4
-  COLLATE = utf8mb4_unicode_ci COMMENT = '考勤规则档位挂靠';
+  COLLATE = utf8mb4_unicode_ci COMMENT = '考勤规则档位挂靠（物理删除）';
 
 -- -------------------------------------------------------------------------------------
 -- 3. 周结算快照（只追加）

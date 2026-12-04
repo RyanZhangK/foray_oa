@@ -12,18 +12,28 @@ import java.util.List;
  * 考勤规则适用对象 Mapper。
  *
  * <p>只有「按用户取」「按部门集合取」两种读法——取值链路在 Service 里，Mapper 不承载业务判断。
- * 写操作（挂目标 / 换目标）走通用 {@code BaseMapperX}。
+ * 写操作（挂目标 / 换目标）走 {@link BaseMapperX} 的通用方法；删除走下面显式声明的
+ * {@link #deleteByRuleIdSet} / {@link #deleteByIdSet}（物理删除，理由见下）。
+ *
+ * <h3>本表<b>物理删除</b>，没有逻辑删除（bug 回归点，别按直觉改回去）</h3>
+ * <p>{@link ForayAttendanceRuleTargetDO} 刻意不继承 {@code BaseDO}，所以 MP 的 {@code deleteById}
+ * 就是 {@code DELETE FROM}、查询也不会拼 {@code deleted = 0}。原因是「唯一键 + 逻辑删除」在这张表上
+ * 数学上不成立：{@code deleted} 只有 0/1 两个值，唯一键带它就导致同一个目标第二次删除撞键
+ * （{@code Duplicate entry '1-3-USER-100-\x01'}），唯一键不带它又导致软删行占位、删了加不回来。
+ * 本表是纯关联关系，没有审计价值，物理删除是唯一自洽的选择。
+ *
+ * <p>所以这里<b>不要</b>再给 {@link ForayAttendanceRuleTargetDO} 加回 {@code @TableLogic}、
+ * 也不要手写 {@code deleted = ?} 条件：表里的 {@code deleted} 列只是留给滚动发布期间的旧 jar 与回滚，
+ * 应用侧读写一律不管它。
  *
  * <h3>租户语义（sql 侧核对过 NAS 真实库，别按直觉改）</h3>
  * <ul>
  *   <li>本表 {@code tenant_id bigint NOT NULL DEFAULT 1}，而 {@code foray_attendance_rule} 里
  *       id=1 的全局档是 {@code tenant_id = 0}。两张表的 tenant 基数不同，
- *       <b>绝不能用固定值 1 或 0 去过滤</b>：查询由框架的多租户拦截器按当前登录租户自动拼
- *       {@code tenant_id = ?}，本 Mapper 不写任何字面量。跨租户场景（读全局档）必须在调用处
- *       显式 {@code TenantUtils.executeIgnore}，让「忽略租户」这件事在代码里可见而不是隐藏在 SQL 里。</li>
- *   <li>{@code deleted} 是 {@code bit(1) NOT NULL DEFAULT b'0'}。逻辑删除由 MP 按
- *       {@code Boolean deleted} 自动拼条件（框架统一生成），<b>不要手写</b> {@code deleted = 1}
- *       之类的数值比较——bit(1) 与 tinyint 的隐式转换让这种写法在不同库里行为不一致。</li>
+ *       <b>绝不能用固定值 1 或 0 去过滤</b>。本 DO 不继承 {@code TenantBaseDO}（见其类注释），
+ *       框架的多租户拦截器对本表不生效，本 Mapper 也不写任何租户字面量；
+ *       跨租户场景（读全局档）在调用处显式 {@code TenantUtils.executeIgnore}，让「忽略租户」
+ *       这件事在代码里可见。</li>
  * </ul>
  *
  * <p>本表当前<b>0 行</b>（种子刻意不写死用户 id）：空表时两个方法都返回空列表，
@@ -86,6 +96,42 @@ public interface ForayAttendanceRuleTargetMapper extends BaseMapperX<ForayAttend
                 .in(ForayAttendanceRuleTargetDO::getRuleId, ruleIds)
                 .orderByAsc(ForayAttendanceRuleTargetDO::getRuleId)
                 .orderByAsc(ForayAttendanceRuleTargetDO::getId));
+    }
+
+    /**
+     * 物理删除某条规则下的全部挂靠行（规则被删时跟着走）。
+     *
+     * <p>用 {@code DELETE ... WHERE rule_id = ?} 而不是「查出来再逐行 {@code deleteById}」：
+     * 规则可能挂了几百人，一条 SQL 与 N 条 SQL 的差别不只是往返次数，还有事务里持锁的时间。
+     *
+     * @param ruleId 规则编号
+     * @return 实际删除的行数
+     */
+    default int deleteByRuleId(Long ruleId) {
+        if (ruleId == null) {
+            return 0;
+        }
+        return delete(new LambdaQueryWrapperX<ForayAttendanceRuleTargetDO>()
+                .eq(ForayAttendanceRuleTargetDO::getRuleId, ruleId));
+    }
+
+    /**
+     * 物理删除某条规则下的部分挂靠行（保存时差集里的「被移除项」）。
+     *
+     * <p>一次 {@code IN} 删完本轮所有被移除的行，而不是在循环里逐行 {@code deleteById}：
+     * 换一批人时「删掉 20 个、加上 20 个」不该变成 40 次往返。
+     *
+     * @param ruleId 规则编号
+     * @param ids    要删除的挂靠行主键；空集合时直接返回 0（不发 {@code IN ()} 这种非法 SQL）
+     * @return 实际删除的行数
+     */
+    default int deleteByIdSet(Long ruleId, Collection<Long> ids) {
+        if (ruleId == null || ids == null || ids.isEmpty()) {
+            return 0;
+        }
+        return delete(new LambdaQueryWrapperX<ForayAttendanceRuleTargetDO>()
+                .eq(ForayAttendanceRuleTargetDO::getRuleId, ruleId)
+                .in(ForayAttendanceRuleTargetDO::getId, ids));
     }
 
     /**

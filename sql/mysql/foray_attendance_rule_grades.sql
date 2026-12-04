@@ -15,6 +15,8 @@ SET NAMES utf8mb4;
 -- 本次变更：
 --   1) foray_attendance_rule 加三列：grade / applies_to / priority（§4.1）
 --   2) 新表 foray_attendance_rule_target：档位挂靠用户 / 部门（§4.2）
+--      唯一键 uk_rule_target = (tenant_id, rule_id, target_type, target_id)，<b>不含 deleted</b>；
+--      该表改物理删除（见 2.1 与 2.2 的说明）。
 --   3) foray_attendance_weekly_summary 加一列 base_required_minutes_per_week（§3.2）
 --   4) 修正达标口径文案：`>` → `>=`（规则列注释 + id=1 种子 remark）
 --   5) 补示例档位种子：rookie / manager / long_leave（不覆盖 id=1 默认档）
@@ -22,6 +24,10 @@ SET NAMES utf8mb4;
 -- 可重复执行：
 --   MySQL 8.0 不支持 `ADD COLUMN IF NOT EXISTS`，因此每个 DDL 都先查
 --   information_schema 再用 `SET @ddl := IF(...)` + PREPARE 分支执行，已存在时退回 `DO 0`。
+--   注意：`SET @ddl := IF(...)` 一律写成**单行**。分三行写（各参数独占一行）时，
+--   `mysql` 客户端会把 `'DO 0',` 这一行当成语句边界，报
+--   ERROR 1064 ... near ',\n  'DO 0')' —— 实测于 MySQL 8.0.46 官方客户端（NAS 容器内），
+--   换行位置与内容有关，很难靠肉眼发现；单行写法没有这个问题。
 --   脚本可以反复执行，不会报错，也不会产生重复行（种子用 INSERT IGNORE + 唯一键）。
 --
 --   重要：本脚本不要用 `pymysql`/`go-sql-driver` 之类「多语句一次提交」的客户端执行——
@@ -48,9 +54,7 @@ SET @grade_exists := (SELECT COUNT(1)
                       WHERE TABLE_SCHEMA = DATABASE()
                         AND TABLE_NAME = 'foray_attendance_rule'
                         AND COLUMN_NAME = 'grade');
-SET @ddl := IF(@grade_exists = 0,
-               'ALTER TABLE `foray_attendance_rule` ADD COLUMN `grade` varchar(32) NOT NULL DEFAULT ''default'' COMMENT ''档位键：稳定的英文标识，如 default/rookie/manager/long_leave'' AFTER `required_minutes_per_week`',
-               'DO 0');
+SET @ddl := IF(@grade_exists = 0, 'ALTER TABLE `foray_attendance_rule` ADD COLUMN `grade` varchar(32) NOT NULL DEFAULT ''default'' COMMENT ''档位键：稳定的英文标识，如 default/rookie/manager/long_leave'' AFTER `required_minutes_per_week`', 'DO 0');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
@@ -61,9 +65,7 @@ SET @applies_to_exists := (SELECT COUNT(1)
                            WHERE TABLE_SCHEMA = DATABASE()
                              AND TABLE_NAME = 'foray_attendance_rule'
                              AND COLUMN_NAME = 'applies_to');
-SET @ddl := IF(@applies_to_exists = 0,
-               'ALTER TABLE `foray_attendance_rule` ADD COLUMN `applies_to` varchar(16) NOT NULL DEFAULT ''ALL'' COMMENT ''适用范围：ALL 所有人 / USERS 指定用户 / DEPTS 指定部门'' AFTER `grade`',
-               'DO 0');
+SET @ddl := IF(@applies_to_exists = 0, 'ALTER TABLE `foray_attendance_rule` ADD COLUMN `applies_to` varchar(16) NOT NULL DEFAULT ''ALL'' COMMENT ''适用范围：ALL 所有人 / USERS 指定用户 / DEPTS 指定部门'' AFTER `grade`', 'DO 0');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
@@ -74,9 +76,7 @@ SET @priority_exists := (SELECT COUNT(1)
                          WHERE TABLE_SCHEMA = DATABASE()
                            AND TABLE_NAME = 'foray_attendance_rule'
                            AND COLUMN_NAME = 'priority');
-SET @ddl := IF(@priority_exists = 0,
-               'ALTER TABLE `foray_attendance_rule` ADD COLUMN `priority` int NOT NULL DEFAULT 0 COMMENT ''同用户命中多档时优先级，大者优先；同优先级按时长取最大'' AFTER `applies_to`',
-               'DO 0');
+SET @ddl := IF(@priority_exists = 0, 'ALTER TABLE `foray_attendance_rule` ADD COLUMN `priority` int NOT NULL DEFAULT 0 COMMENT ''同用户命中多档时优先级，大者优先；同优先级按时长取最大'' AFTER `applies_to`', 'DO 0');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
@@ -84,8 +84,21 @@ DEALLOCATE PREPARE stmt;
 -- -------------------------------------------------------------------------------------
 -- 2. 新表：档位挂靠（§4.2）
 --    applies_to='USERS' 时只认 target_type='USER'；'DEPTS' 时只认 'DEPT'（应用层保证，不加外键）。
---    唯一键带 deleted：与 foray_attendance_leave 同样的理由——逻辑删除的表，
---    唯一键不含 deleted 时「删掉再挂同一个」会撞残留旧行。
+--    【唯一键不含 deleted，本表物理删除】建表初版把 deleted 放进了唯一键
+--    (tenant_id, rule_id, target_type, target_id, deleted)，以为「软删行不占位」。实际上
+--    MyBatis-Plus 的逻辑删除是 UPDATE ... SET deleted = 1，deleted 只有 0/1 两个值：
+--    同一个目标「加 → 删 → 加 → 删」到第二次删除时，新行也要变成 deleted = 1，
+--    与上一次删除留下的 deleted = 1 旧行撞 uk_rule_target →
+--    `Duplicate entry '1-3-USER-100-\x01' for key 'foray_attendance_rule_target.uk_rule_target'`。
+--    也就是说「同一个挂靠目标只能被删一次」，改来改去第二次就 500。
+--
+--    反过来「唯一键去掉 deleted」同样不成立：软删的行还留在表里，照样占着
+--    (tenant_id, rule_id, target_type, target_id) 这个位置，删了之后就加不回来。
+--
+--    结论：本表是纯关联关系（谁适用哪条档位），没有审计价值，软删在这里既不安全也没意义。
+--    改为物理删除：(tenant_id, rule_id, target_type, target_id) 唯一天然成立，删掉就能重新加。
+--    列定义保留 deleted（NOT NULL DEFAULT b'0'）只为兼容滚动发布期间的旧 jar / 回滚，
+--    应用侧不再写入它。存量库的结构修正见下面 2.1 / 2.2。
 -- -------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `foray_attendance_rule_target`
 (
@@ -100,13 +113,114 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_rule_target`
     `update_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`     bit(1)      NOT NULL DEFAULT b'0' COMMENT '是否删除',
     PRIMARY KEY (`id`) USING BTREE,
-    UNIQUE INDEX `uk_rule_target` (`tenant_id`, `rule_id`, `target_type`, `target_id`, `deleted`) USING BTREE,
+    UNIQUE INDEX `uk_rule_target` (`tenant_id`, `rule_id`, `target_type`, `target_id`) USING BTREE,
     INDEX `idx_target` (`tenant_id`, `target_type`, `target_id`) USING BTREE,
     INDEX `idx_rule_target_rule` (`tenant_id`, `rule_id`) USING BTREE
 ) ENGINE = InnoDB
   AUTO_INCREMENT = 1
   CHARACTER SET = utf8mb4
-  COLLATE = utf8mb4_unicode_ci COMMENT = '考勤规则档位挂靠';
+  COLLATE = utf8mb4_unicode_ci COMMENT = '考勤规则档位挂靠（物理删除）';
+
+-- -------------------------------------------------------------------------------------
+-- 2.1 存量库：uk_rule_target 去掉 deleted
+--     判据（只依赖 information_schema 里的一根索引）：
+--       * @uk_bad = uk_rule_target 里「不属于 4 列」的列数（典型是 deleted，正常值 0）；
+--       * @uk_final_cnt = uk_rule_target 的列数，索引不存在时为 0；
+--       * 迁移完成的判据是 @uk_final_cnt = 4 且 @uk_bad = 0；否则整段 2.1.1~2.1.4 全量跑一遍。
+--     为什么不按「旧索引 5 列」来判断要不要 DROP：2.1.1 一旦成功、2.1.4 之前任何一步失败，
+--     库里留下的就是「索引不存在」，按旧列数判断就会跳过 DROP，最后 2.2 报错而脚本无法自愈。
+--     这里让 2.1 在任意半程状态下都能重跑到正确形态（幂等）。
+--
+--     必须先清掉 deleted = 1 的历史行再建新唯一键：旧逻辑下同一目标可以存在
+--     「1 行 deleted=0 + N 行 deleted=1」，新唯一键不放 deleted，这些行会直接撞键。
+--     这些行是历史逻辑删除留下的垃圾关联，规则表那边另有自己的软删，丢掉不影响任何结论。
+--
+--     顺序：删旧索引 → 删 deleted=1 行 → 去重 → 建新索引。
+--     反过来的代价：旧索引带 deleted，清完之后新索引一定能建起来，确实没必要先删——
+--     但「先 DROP 再清」让 2.1.2 / 2.1.3 不受旧键形态约束，也正好覆盖「索引已经不存在」的半程库。
+--     这一段窗口里表没有唯一键，脚本在发布窗口里几秒跑完。
+-- -------------------------------------------------------------------------------------
+SET @target_tbl_exists := (SELECT COUNT(1)
+                           FROM information_schema.TABLES
+                           WHERE TABLE_SCHEMA = DATABASE()
+                             AND TABLE_NAME = 'foray_attendance_rule_target');
+SET @uk_final_cnt := (SELECT COUNT(1)
+                      FROM information_schema.STATISTICS
+                      WHERE TABLE_SCHEMA = DATABASE()
+                        AND TABLE_NAME = 'foray_attendance_rule_target'
+                        AND INDEX_NAME = 'uk_rule_target');
+SET @uk_bad := (SELECT COUNT(1)
+                FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'foray_attendance_rule_target'
+                  AND INDEX_NAME = 'uk_rule_target'
+                  AND COLUMN_NAME NOT IN ('tenant_id', 'rule_id', 'target_type', 'target_id'));
+-- 表不存在（新库首次建表已被上面的 CREATE 带出正确索引）或索引已经是正确的 4 列 → 整段跳过
+SET @uk_migrated := (@target_tbl_exists = 0) OR (@uk_final_cnt = 4 AND @uk_bad = 0);
+
+-- 2.1.1 删掉旧唯一索引（若存在）
+SET @ddl := IF(@uk_migrated OR @uk_final_cnt = 0, 'DO 0', 'ALTER TABLE `foray_attendance_rule_target` DROP INDEX `uk_rule_target`');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 2.1.2 物理删除历史上被逻辑删除的挂靠行
+--       只在表、列都在时执行；deleted 是 bit(1)，用 b'1' 比较，不做数值隐式转换。
+SET @target_deleted_col_exists := (SELECT COUNT(1)
+                                   FROM information_schema.COLUMNS
+                                   WHERE TABLE_SCHEMA = DATABASE()
+                                     AND TABLE_NAME = 'foray_attendance_rule_target'
+                                     AND COLUMN_NAME = 'deleted');
+SET @ddl := IF(@uk_migrated OR @target_tbl_exists = 0 OR @target_deleted_col_exists = 0, 'DO 0', 'DELETE FROM `foray_attendance_rule_target` WHERE `deleted` = b''1''');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 2.1.3 去重：同一 (tenant_id, rule_id, target_type, target_id) 只留主键最小的那一行
+--       2.1.1 删掉唯一键之后，表在这几秒里是「无键」状态；更重要的是，按 2.1.2 清理之后，
+--       正常库里本来就不会再有重复键——但脚本不能靠「本来不会」来保证唯一索引能建起来。
+--       自连接写法是 MySQL 官方「删除重复行保留最小 id」的标准做法，兼容 8.0 的 ONLY_FULL_GROUP_BY。
+--       只在「进来时唯一键不是正确 4 列」时才需要跑：已经迁移过的库跳过，避免每次重跑都全表自连接。
+--       比较用的是 NULL 安全运算符：target_id 是 NOT NULL，但一旦将来有一列放开 NULL，
+--       普通 = 会让 NULL 行永远不「重复」，去重悄悄失效。
+SET @ddl := IF(@uk_migrated OR @target_tbl_exists = 0, 'DO 0', 'DELETE t1 FROM `foray_attendance_rule_target` t1 INNER JOIN `foray_attendance_rule_target` t2 ON t1.`tenant_id` <=> t2.`tenant_id` AND t1.`rule_id` <=> t2.`rule_id` AND t1.`target_type` <=> t2.`target_type` AND t1.`target_id` <=> t2.`target_id` AND t1.`id` > t2.`id`');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 2.1.4 建新唯一索引（4 列，不含 deleted）
+--       2.1.1 已经把旧索引删掉了，所以这里默认必须 CREATE——重跑时「索引不存在」是常态。
+--       只有整段已经迁完（@uk_migrated）才跳过。
+SET @ddl := IF(@uk_migrated OR @target_tbl_exists = 0, 'DO 0', 'ALTER TABLE `foray_attendance_rule_target` ADD UNIQUE INDEX `uk_rule_target` (`tenant_id`, `rule_id`, `target_type`, `target_id`) USING BTREE');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- -------------------------------------------------------------------------------------
+-- 2.2 存量库：确认 uk_rule_target 就是期望的 4 列（防止 2.1 判据以外的历史形态静默漏掉）
+--     不满足时直接让脚本报错失败，而不是留下一张「看起来迁移过了」的表。
+--     触发失败用「查一张不存在的表」而不是 SIGNAL：MySQL 8.0 禁止 PREPARE 里带 SIGNAL
+--     （ERROR 1295 This command is not supported in the prepared statement protocol yet），
+--     而本脚本所有分支都要走 PREPARE。报错里出现的表名
+--     UK_RULE_TARGET_MUST_BE_4_COLS_WITHOUT_DELETED 就是错误码本身。
+--     说明：这条 SQL 能卡住 2.1 之后仍然带 deleted 的唯一键（正常路径不会发生，
+--     只有手工改过索引、或 2.1.1 之前就存在另一个同名索引的极端情况才会命中）。
+-- -------------------------------------------------------------------------------------
+SET @uk_bad := (SELECT COUNT(1)
+                FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'foray_attendance_rule_target'
+                  AND INDEX_NAME = 'uk_rule_target'
+                  AND COLUMN_NAME NOT IN ('tenant_id', 'rule_id', 'target_type', 'target_id'));
+SET @uk_final_cnt := (SELECT COUNT(1)
+                      FROM information_schema.STATISTICS
+                      WHERE TABLE_SCHEMA = DATABASE()
+                        AND TABLE_NAME = 'foray_attendance_rule_target'
+                        AND INDEX_NAME = 'uk_rule_target');
+SET @ddl := IF(@uk_final_cnt <> 4 OR @uk_bad > 0, 'SELECT 1 FROM `UK_RULE_TARGET_MUST_BE_4_COLS_WITHOUT_DELETED` LIMIT 1', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- -------------------------------------------------------------------------------------
 -- 3. foray_attendance_weekly_summary 加 base_required_minutes_per_week（§3.2）
@@ -120,9 +234,7 @@ SET @base_req_exists := (SELECT COUNT(1)
                          WHERE TABLE_SCHEMA = DATABASE()
                            AND TABLE_NAME = 'foray_attendance_weekly_summary'
                            AND COLUMN_NAME = 'base_required_minutes_per_week');
-SET @ddl := IF(@base_req_exists = 0,
-               'ALTER TABLE `foray_attendance_weekly_summary` ADD COLUMN `base_required_minutes_per_week` int DEFAULT NULL COMMENT ''档位原值（未按请假折算）；NULL 表示历史行，读侧回落 required_minutes_per_week。注意：required_minutes_per_week 是本周实际适用的阈值（已按请假折算），本列只是它的折算前原值，两者不是重复字段'' AFTER `required_minutes_per_week`',
-               'DO 0');
+SET @ddl := IF(@base_req_exists = 0, 'ALTER TABLE `foray_attendance_weekly_summary` ADD COLUMN `base_required_minutes_per_week` int DEFAULT NULL COMMENT ''档位原值（未按请假折算）；NULL 表示历史行，读侧回落 required_minutes_per_week。注意：required_minutes_per_week 是本周实际适用的阈值（已按请假折算），本列只是它的折算前原值，两者不是重复字段'' AFTER `required_minutes_per_week`', 'DO 0');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
@@ -188,6 +300,10 @@ WHERE `grade` = 'long_leave' AND `required_minutes_per_week` = 0;
 --   * 回滚不改 required_minutes_per_week 的列注释文案、不改 id=1 的 remark：
 --     达标口径 `>=` 是业务决策，回滚 SQL 只撤结构，不撤口径。
 --   * ON DELETE 顺序：先删子表再删父表列。
+--   * 「回滚结构」与「撤销 2.1 的索引修正」是两件事：DOWN 只把唯一键恢复成建表初版
+--     （含 deleted）再删表，整体做完表就没了；万一因为某种原因表被保留下来（例如 2.1 之前
+--     手动改过结构、DOWN 只跑了这一段），uk_rule_target 必须先恢复成含 deleted 的形态，
+--     否则旧 jar 的逻辑删除在「删掉再挂同一个」时会撞键——这也是初始反模式。
 -- =====================================================================================
 
 -- DOWN ---------------------------------------------- 1. 删示例档位（一并清掉其挂靠）
@@ -197,19 +313,42 @@ SET @target_tbl_exists := (SELECT COUNT(1)
                            FROM information_schema.TABLES
                            WHERE TABLE_SCHEMA = DATABASE()
                              AND TABLE_NAME = 'foray_attendance_rule_target');
-SET @ddl := IF(@target_tbl_exists > 0,
-               'DELETE FROM `foray_attendance_rule_target` WHERE `rule_id` IN (2, 3, 4)',
-               'DO 0');
+SET @ddl := IF(@target_tbl_exists > 0, 'DELETE FROM `foray_attendance_rule_target` WHERE `rule_id` IN (2, 3, 4)', 'DO 0');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
 DELETE FROM `foray_attendance_rule` WHERE `id` IN (2, 3, 4);
 
--- DOWN ---------------------------------------------- 2. 删挂靠表
+-- DOWN ---------------------------------------------- 2. 恢复 uk_rule_target 为建表初版（含 deleted）
+--   幂等：索引已经是 5 列（带 deleted）或表不存在时什么都不做。
+SET @down_uk_cnt := (SELECT COUNT(1)
+                     FROM information_schema.STATISTICS
+                     WHERE TABLE_SCHEMA = DATABASE()
+                       AND TABLE_NAME = 'foray_attendance_rule_target'
+                       AND INDEX_NAME = 'uk_rule_target');
+SET @down_uk_has_deleted := (SELECT COUNT(1)
+                             FROM information_schema.STATISTICS
+                             WHERE TABLE_SCHEMA = DATABASE()
+                               AND TABLE_NAME = 'foray_attendance_rule_target'
+                               AND INDEX_NAME = 'uk_rule_target'
+                               AND COLUMN_NAME = 'deleted');
+SET @down_need_restore := (@down_uk_cnt > 0 AND @down_uk_cnt <> 5) OR (@down_uk_cnt > 0 AND @down_uk_has_deleted = 0);
+
+SET @ddl := IF(@down_need_restore, 'ALTER TABLE `foray_attendance_rule_target` DROP INDEX `uk_rule_target`', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl := IF(@down_need_restore, 'ALTER TABLE `foray_attendance_rule_target` ADD UNIQUE INDEX `uk_rule_target` (`tenant_id`, `rule_id`, `target_type`, `target_id`, `deleted`) USING BTREE', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- DOWN ---------------------------------------------- 3. 删挂靠表
 DROP TABLE IF EXISTS `foray_attendance_rule_target`;
 
--- DOWN ---------------------------------------------- 3. 规则表去掉三列
+-- DOWN ---------------------------------------------- 4. 规则表去掉三列
 SET @grade_exists := (SELECT COUNT(1)
                       FROM information_schema.COLUMNS
                       WHERE TABLE_SCHEMA = DATABASE()
@@ -240,15 +379,13 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
--- DOWN ---------------------------------------------- 4. 快照表去掉折算原值列
+-- DOWN ---------------------------------------------- 5. 快照表去掉折算原值列
 SET @base_req_exists := (SELECT COUNT(1)
                          FROM information_schema.COLUMNS
                          WHERE TABLE_SCHEMA = DATABASE()
                            AND TABLE_NAME = 'foray_attendance_weekly_summary'
                            AND COLUMN_NAME = 'base_required_minutes_per_week');
-SET @ddl := IF(@base_req_exists > 0,
-               'ALTER TABLE `foray_attendance_weekly_summary` DROP COLUMN `base_required_minutes_per_week`',
-               'DO 0');
+SET @ddl := IF(@base_req_exists > 0, 'ALTER TABLE `foray_attendance_weekly_summary` DROP COLUMN `base_required_minutes_per_week`', 'DO 0');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;

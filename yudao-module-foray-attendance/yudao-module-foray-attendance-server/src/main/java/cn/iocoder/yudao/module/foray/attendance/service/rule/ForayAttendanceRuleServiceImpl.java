@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.foray.attendance.service.rule;
 
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.util.TenantUtils;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleEffectPreviewRespVO;
@@ -23,6 +24,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -488,9 +490,11 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
             throw exception(ATTENDANCE_RULE_DEFAULT_CANNOT_DELETE);
         }
         ruleMapper.deleteById(id);
-        // 挂靠行跟着规则走：规则没了，残留的 target 行会变成永远不会命中的孤儿
-        ruleTargetMapper.delete(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<
-                ForayAttendanceRuleTargetDO>().eq(ForayAttendanceRuleTargetDO::getRuleId, id));
+        // 挂靠行跟着规则走：规则没了，残留的 target 行会变成永远不会命中的孤儿。
+        // 挂靠表是物理删除（见 ForayAttendanceRuleTargetMapper 的类注释），这条 DELETE 是真删，
+        // 不会在表里留下 deleted = 1 的残行——留了的话同一个人再次挂到同名规则上时，
+        // 唯一键 (tenant_id, rule_id, target_type, target_id) 会把新的插入顶掉。
+        ruleTargetMapper.deleteByRuleId(id);
         log.info("[deleteRule][删除档位({}) grade={}]", id, rule.getGrade());
     }
 
@@ -502,8 +506,7 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
      */
     @Override
     public List<ForayAttendanceRuleDO> getRuleList() {
-        return ruleMapper.selectList(new cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX<
-                        ForayAttendanceRuleDO>()
+        return ruleMapper.selectList(new LambdaQueryWrapperX<ForayAttendanceRuleDO>()
                 .orderByDesc(ForayAttendanceRuleDO::getPriority)
                 .orderByAsc(ForayAttendanceRuleDO::getId));
     }
@@ -783,6 +786,14 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
     }
 
     /**
+     * 当前登录人编号（字符串）；未登录（定时任务、单测）时返回 {@code null}，不伪造一个 creator。
+     */
+    private static String loginUserIdOrNull() {
+        Long userId = SecurityFrameworkUtils.getLoginUserId();
+        return userId == null ? null : userId.toString();
+    }
+
+    /**
      * 挂靠行同步：<b>按差异只增删变化的行</b>，不整表重建。
      *
      * <p>为什么不用「先删后插」：
@@ -791,6 +802,11 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
      *   <li>整表重建在并发保存同一条规则时容易撞唯一键，虽然事务能回滚，但会让一次完全没变的保存失败；</li>
      *   <li>只动变化的行，SQL 次数与「改了几条挂靠」成正比，而不是与「这条规则有多少挂靠」成正比。</li>
      * </ol>
+     *
+     * <p><b>删除是物理删除</b>（{@code deleteByIdSet}）：「加 → 删 → 加 → 删」必须能无限次成功。
+     * 这套流程以前走 MP 逻辑删除（{@code UPDATE ... SET deleted = 1}），第二次删除就会撞
+     * 唯一键 {@code uk_rule_target} 里残留的 {@code deleted = 1} 旧行，接口直接 500。
+     * 根因与修法见 {@code ForayAttendanceRuleTargetMapper} 类注释。
      *
      * <p>配合方法级 {@code @Transactional}：insert 失败时删除已经发生也会一起回滚，
      * 不会出现「挂靠清空、规则已改」的中间态。
@@ -809,6 +825,7 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
         }
         List<ForayAttendanceRuleTargetDO> existing = ruleTargetMapper.selectListByRuleId(ruleId);
         Set<String> existingKeys = new LinkedHashSet<>();
+        List<Long> removedIds = new ArrayList<>();
         for (ForayAttendanceRuleTargetDO row : existing) {
             String key = row.getTargetType() == null ? null
                     : row.getTargetType().trim().toUpperCase() + ":" + row.getTargetId();
@@ -817,18 +834,36 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
             }
             existingKeys.add(key);
             if (!desired.contains(key)) {
-                ruleTargetMapper.deleteById(row.getId());
+                removedIds.add(row.getId());
             }
+        }
+        // 被移除的挂靠一次 IN 删完（物理删除，见 Mapper 类注释）：
+        // 换一批人时「删 20 加 20」只该有 1 条 DELETE + N 条 INSERT，而不是 40 次往返。
+        // 没有要删的行就不发 SQL：保存时什么都没删是常态（改个名字、只加人），
+        // 一条 `DELETE ... WHERE rule_id = ? AND id IN ()` 就算 Mapper 兜住了也是白跑一趟，
+        // 更讨嫌的是它会让「本轮没删任何行」这件事在日志和链路追踪里显示成一次失败/空操作。
+        if (!removedIds.isEmpty()) {
+            ruleTargetMapper.deleteByIdSet(ruleId, removedIds);
         }
         for (String key : desired) {
             if (existingKeys.contains(key)) {
                 continue;
             }
             int split = key.indexOf(':');
+            // 审计字段必须在这里显式给：框架的 DefaultDBFieldHandler.insertFill 第一行是
+            // `instanceof BaseDO`，而本 DO 为了物理删除刻意不继承 BaseDO（见其类注释），
+            // 于是 @TableField(fill = ...) 拿到的是 null，落库直接报
+            // Column 'create_time' cannot be null。create_time / update_time 是 NOT NULL。
+            // creator / updater 允许 NULL（未登录场景），只在有登录人时填。
+            LocalDateTime now = LocalDateTime.now();
             ruleTargetMapper.insert(ForayAttendanceRuleTargetDO.builder()
                     .ruleId(ruleId)
                     .targetType(key.substring(0, split))
                     .targetId(Long.valueOf(key.substring(split + 1)))
+                    .createTime(now)
+                    .updateTime(now)
+                    .creator(loginUserIdOrNull())
+                    .updater(loginUserIdOrNull())
                     .build());
         }
     }
