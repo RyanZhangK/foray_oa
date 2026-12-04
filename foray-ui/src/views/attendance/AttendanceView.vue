@@ -4,7 +4,7 @@
  *
  * 一屏回答三个问题：
  *   1. 现在能不能打卡、今天记了多少        → 左上「本周打卡」
- *   2. 这一周逐天记了多少、离 30h 还差多少 → 右「周工时表」（含合计进度条）
+ *   2. 这一周逐天记了多少、离本周要求还差多少 → 右「周工时表」（含合计进度条；要求值来自档位，不在前端写死）
  *   3. 这一周的结论是怎么来的、谁请假谁值日 → 左下「周结算历史」、右侧栏
  *
  * 数据：useMockMode() 打开时（显式 VITE_USE_MOCK=true 的演示构建）直接读 src/mock/attendance.ts；
@@ -47,7 +47,7 @@ import AttendanceWeekTable from './AttendanceWeekTable.vue'
 import AttendanceHistory from './AttendanceHistory.vue'
 import AttendanceSide from './AttendanceSide.vue'
 import AttendancePunchDialog from './AttendancePunchDialog.vue'
-import { isMet, minutesBetween, nextPunchAction, weekProgress, weekMinutes } from './helpers'
+import { isMet, minutesBetween, nextPunchAction, weekGradeNote, weekMinutes, weekProgress } from './helpers'
 
 const { mockMode } = useMockMode()
 const userStore = useUserStore()
@@ -93,10 +93,26 @@ const rangeLabel = computed(() => {
   return `${weekStart.value.getMonth() + 1}月${weekStart.value.getDate()}日 — ${end.getMonth() + 1}月${end.getDate()}日`
 })
 
-/** 还没拿到周数据时按「0 / 门槛」算，给空态和页头共用（门槛取默认 30h） */
+/**
+ * 还没拿到周数据时给空态和页头共用：门槛不编数（required = 0），页面据此显示「—」。
+ * 阈值按档位 + 请假折算，前端猜不出来，猜了就是给用户一条假门槛。
+ */
 const progress = computed(() =>
-  week.value ? weekProgress(week.value) : { minutes: 0, required: 1800, remaining: 1800, ratio: 0, percent: 0 },
+  week.value ? weekProgress(week.value) : { minutes: 0, required: 0, remaining: 0, ratio: 0, percent: 0 },
 )
+/**
+ * 页头里「每周 X 达标」。
+ * 取档位原值（baseRequiredMinutes，请假前的阈值），不取折算后的值 —— 页头说「这周按什么标准」，
+ * 折算后的差额由下面的档位说明交代，两处不打架。0 是合法阈值（长期请假档），照常显示。
+ * 拿不到数（负数 / 非数字 / 接口没给档位字段）时退回中性措辞。
+ */
+const requiredText = computed(() => {
+  if (!week.value) return null
+  const base = typeof week.value.baseRequiredMinutes === 'number' ? week.value.baseRequiredMinutes : progress.value.required
+  return Number.isFinite(base) && base >= 0 ? formatSpan(base) : null
+})
+/** 档位说明：本周要求 X（你属于「Y」档，本周请假 N 天，折算为 Z） */
+const gradeNote = computed(() => weekGradeNote(week.value))
 const met = computed(() => Boolean(week.value) && isMet(week.value!, weekMinutes(week.value!)))
 const isCurrentWeek = computed(() => weekOffset.value === 0)
 
@@ -380,7 +396,11 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
   <div class="page">
     <DsPageHeader
       title="考勤"
-      :description="`每周 ${formatSpan(progress.required)} 达标，按七天分天记录；只签到没签退的那天会标出来。`"
+      :description="
+        requiredText
+          ? `每周 ${requiredText} 达标，按七天分天记录；只签到没签退的那天会标出来。`
+          : '按七天分天记录；只签到没签退的那天会标出来。'
+      "
       :notice="noticeText"
     >
       <template #actions>
@@ -393,7 +413,12 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
         <DsStatusTag :tone="weekStatus.tone" :label="weekStatus.label" />
       </template>
       <template #below>
-        <p class="page__range">{{ rangeLabel }}</p>
+        <div class="page__meta">
+          <p class="page__range">{{ rangeLabel }}</p>
+          <p v-if="gradeNote" class="page__grade">
+            {{ gradeNote }}
+          </p>
+        </div>
       </template>
     </DsPageHeader>
 
@@ -472,7 +497,7 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
             <li>只签到没签退的那天算「未闭合」，时长不计，补上签退才进周合计。</li>
             <li>请假当天不计异常，也不计缺勤。</li>
             <li>
-              周日 23:59 结算，严格大于 {{ formatSpan(progress.required) }} 才算达标；结算之后数字不再变。
+              周日 23:59 结算，达到本周要求（{{ requiredText ?? '按你所在档位' }}）就算达标；结算之后数字不再变。
             </li>
           </ul>
         </section>
@@ -482,12 +507,29 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
 </template>
 
 <style scoped lang="scss">
+.page__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-4);
+  min-width: 0;
+}
+
 .page__range {
   margin: 0;
   font-family: var(--font-mono);
   font-size: var(--font-size-12);
   font-variant-numeric: var(--font-numeric);
   color: var(--color-fg-secondary);
+}
+
+/* 档位说明比日期重一档：它回答的是「这周我到底要干多久」 */
+.page__grade {
+  margin: 0;
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-body);
+  color: var(--color-fg);
+  transition: var(--transition-color);
 }
 
 .attend {

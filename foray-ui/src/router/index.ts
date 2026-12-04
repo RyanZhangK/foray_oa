@@ -38,6 +38,14 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '考勤', nav: 'attendance' },
       },
       {
+        // 档位管理：阈值按人 / 部门分级配置。写权限（读写接口共用）与查询权限由后端校验，
+        // 前端只把查询权限写进 meta，供后续按钮级显隐使用。
+        path: 'attendance/rule',
+        name: 'AttendanceRule',
+        component: () => import('@/views/attendance/rule/RuleListView.vue'),
+        meta: { title: '出勤阈值档位', nav: 'attendance', permission: 'foray:attendance:rule:query' },
+      },
+      {
         path: 'procurement',
         name: 'Procurement',
         component: () => import('@/views/procurement/ProcurementView.vue'),

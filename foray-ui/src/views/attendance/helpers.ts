@@ -5,6 +5,7 @@
  * 分散在三个 <script setup> 里迟早分叉（比如一处按小时、一处按分钟）。
  */
 import type { AttendanceWeekVO, PunchStatus, PunchType } from '@/api/attendance'
+import { RULE_GRADE_LABEL } from '@/api/attendance'
 import { startOfDay, toDate, toISODate, toLocalDateTime } from '@/utils/format'
 
 /** 后端的 BigDecimal（workedHours / requiredHours）在 JSON 里是 number，mock 与日志里可能是 "1.5000" 这种串 */
@@ -61,8 +62,31 @@ export function weekMinutes(week: AttendanceWeekVO): number {
   return Math.max(Math.round(toNumber(week.workedHours) * 60), 0)
 }
 
+/**
+ * 本周要求的分钟数：优先 requiredMinutesPerWeek，其次 requiredHours。
+ *
+ * 不再兜底成 1800：阈值现在按档位 + 请假折算，写死一个数会在「后端没给」时编出一个
+ * 看起来很像真的门槛。确实没有数就返回 0，调用方据此显示「—」，而不是拿假门槛去算达标。
+ */
 export function requiredMinutes(week: AttendanceWeekVO): number {
-  return week.requiredMinutesPerWeek || Math.round(toNumber(week.requiredHours) * 60) || 1800
+  if (typeof week.requiredMinutesPerWeek === 'number') return Math.max(week.requiredMinutesPerWeek, 0)
+  return Math.max(Math.round(toNumber(week.requiredHours) * 60), 0)
+}
+
+/** 档位键 → 中文名；未知键原样显示，不猜（映射表与档位页共用 api 层常量） */
+export function gradeLabel(grade?: string | null): string {
+  if (!grade) return ''
+  return RULE_GRADE_LABEL[grade] ?? grade
+}
+
+/** 分钟 → 「30h」/「24h 30m」；拿不到数时给「—」，不写死默认门槛 */
+export function formatRequiredMinutes(total: number | null | undefined): string {
+  if (total === null || total === undefined || !Number.isFinite(total)) return '—'
+  const safe = Math.max(Math.round(total), 0)
+  const hours = Math.floor(safe / 60)
+  const minutes = safe % 60
+  if (!hours) return `${minutes}m`
+  return minutes ? `${hours}h ${minutes}m` : `${hours}h`
 }
 
 export interface WeekProgress {
@@ -82,10 +106,52 @@ export function weekProgress(week: AttendanceWeekVO): WeekProgress {
   return { minutes, required, remaining, ratio, percent: Math.round(ratio * 100) }
 }
 
-/** 达标口径：后端 metRequired 优先；缺省时按「严格大于」算（backend.md：>30h 才达标） */
+/**
+ * 达标口径：后端 metRequired 优先；缺省时按「达到即达标」（>=）算。
+ *
+ * 与后端 ForayAttendanceCalculator 对齐：阈值会按档位 + 请假折算，算出来的就是「本周该干的活」，
+ * 干满却判未达标用户无法理解。门槛取不到（<=0）时不判未达标。
+ */
 export function isMet(week: AttendanceWeekVO, minutes = weekMinutes(week)): boolean {
   if (typeof week.metRequired === 'boolean') return week.metRequired
-  return minutes > requiredMinutes(week)
+  const required = requiredMinutes(week)
+  if (required <= 0) return true
+  return minutes >= required
+}
+
+/**
+ * 周视图的档位说明（契约 §3）：
+ *   本周要求 30h（你属于「正式队员」档，本周请假 1 天，折算为 24h）
+ *
+ * 「本周要求」说的是档位原值（baseRequiredMinutes），括号里再说请了几天、实际折算到多少 ——
+ * 这样用户既知道自己属于哪档，也知道请假后这周到底要干多久。
+ * 信息不全就只说能确定的部分：没有档位名就只画「本周要求 X」，不编档位。
+ * 返回 null 表示连阈值都拿不到：调用方显示「—」，不猜默认值。
+ */
+export function weekGradeNote(week: AttendanceWeekVO | null): string | null {
+  if (!week) return null
+  const base = typeof week.baseRequiredMinutes === 'number' ? week.baseRequiredMinutes : week.requiredMinutesPerWeek
+  const actual = typeof week.requiredMinutesPerWeek === 'number' ? week.requiredMinutesPerWeek : base
+  if (typeof actual !== 'number') return null
+
+  const leaveDays = typeof week.leaveWorkdays === 'number' ? week.leaveWorkdays : 0
+  const converted = typeof base === 'number' && typeof actual === 'number' && base !== actual
+  const requiredText = formatRequiredMinutes(converted ? base : actual)
+  const leaveText = leaveDays > 0 ? `本周请假 ${leaveDays} 天` : ''
+
+  if (!week.grade) {
+    // 没有档位信息时只陈述事实（本周要求多少），不猜「你属于哪一档」
+    if (!converted) return `本周要求 ${requiredText}`
+    return leaveText
+      ? `本周要求 ${requiredText}（${leaveText}，折算为 ${formatRequiredMinutes(actual)}）`
+      : `本周要求 ${requiredText}（折算为 ${formatRequiredMinutes(actual)}）`
+  }
+
+  const parts = [`你属于「${gradeLabel(week.grade)}」档`]
+  if (leaveText) parts.push(leaveText)
+  // 折算后没有变（例如请假没落在工作日）就不报折算；leaveWorkdays 为 null 时不显示 0 天
+  if (converted) parts.push(`折算为 ${formatRequiredMinutes(actual)}`)
+  return `本周要求 ${requiredText}（${parts.join('，')}）`
 }
 
 /**

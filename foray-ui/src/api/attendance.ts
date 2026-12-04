@@ -10,7 +10,7 @@
  * 数组参数（`LocalDateTime[]`）上的 `@JsonFormat` 不生效、走 ISO 解析，所以 ISO 是唯一两边都安全的口径。
  * 不要用 utils/format.ts 的 toLocalDateTime()（空格格式）拼查询参数。
  */
-import { get, post } from './request'
+import { del, get, post, put } from './request'
 import type { PageResult } from './schedule'
 
 export interface AttendanceDayVO {
@@ -75,8 +75,21 @@ export interface AttendanceWeekVO {
   calculationVersion?: number
   workedHours: number
   workedMinutes?: number
+  /** 已折算的实际阈值（分钟）；请假折算之后的值 */
   requiredMinutesPerWeek?: number
   requiredHours?: number | null
+  /* ── 阈值档位的附加字段（契约 §3）。老后端 / 历史版本里没有这些字段，一律可选； */
+  /*    没有就不猜档位名，只显示「本周要求 X」。 */
+  /** 本周命中档位键：default / rookie / manager / long_leave，未知键原样显示 */
+  grade?: string | null
+  /** 命中依据：`ALL` / `USER:12` / `DEPT:103` */
+  matchedBy?: string | null
+  /** 档位原值（未按请假折算，分钟） */
+  baseRequiredMinutes?: number | null
+  /** 本周落在周一~周五的请假天数 */
+  leaveWorkdays?: number | null
+  /** 命中的档位编号，兜底时为 0 */
+  ruleId?: number | null
   /** 是否达标（整周请假记为达标） */
   metRequired: boolean
   onLeave?: boolean
@@ -252,4 +265,134 @@ export interface DutyCreateReqVO {
 
 export function createDutyApi(data: DutyCreateReqVO) {
   return post<number>('/foray/attendance/duty', data)
+}
+/* ── 考勤阈值档位（foray:attendance:rule） ───────────────────────────────
+ * 契约：docs/dev/threshold-grades-api-contract.md（冻结版，字段名逐字对齐）。
+ * 阈值一律以「分钟」进出：界面上给的是「小时 + 分钟」两个输入框，折算成分钟发给后端，
+ * 不让用户自己算 1800。计算函数见 views/attendance/rule/helpers.ts。
+ * 接口尚未上线时，request.ts 会把「请求地址不存在 / 无权限」原样抛出来；
+ * 页面负责显示错误态 —— 这里不做任何假数据兜底。
+ */
+
+/** 档位键：稳定英文标识。未知键（后端以后新增）原样显示，不猜中文名 */
+export type RuleGrade = string
+/** 适用范围：全部 / 指定人 / 指定部门 */
+export type RuleAppliesTo = 'ALL' | 'USERS' | 'DEPTS'
+/** 挂靠对象类型 */
+export type RuleTargetType = 'USER' | 'DEPT'
+
+/** 档位键 → 中文名（未知键回落到原始值） */
+export const RULE_GRADE_LABEL: Record<string, string> = {
+  default: '默认档',
+  rookie: '新队员',
+  manager: '管理',
+  long_leave: '长期请假',
+}
+
+export const RULE_APPLIES_TO_LABEL: Record<RuleAppliesTo, string> = {
+  ALL: '全部',
+  USERS: '指定人',
+  DEPTS: '指定部门',
+}
+
+/** RuleRespVO.targets 的元素：targetName 由后端查好，前端直接显示，不再二次查人 */
+export interface RuleTargetVO {
+  targetType: RuleTargetType
+  targetId: number
+  /** 仅回显用；保存时不传（传了后端也忽略） */
+  targetName?: string
+}
+
+/** GET /foray/attendance/rule/list 的数组元素 */
+export interface RuleVO {
+  id: number
+  name: string
+  grade: RuleGrade
+  /** 分钟，1 ~ 10080 */
+  requiredMinutesPerWeek: number
+  /** 仅回显用 = 分钟 / 60，保留 4 位小数 */
+  requiredHours: number
+  appliesTo: RuleAppliesTo
+  /** 大者优先 */
+  priority: number
+  /** 0 启用 / 1 停用 */
+  status: number
+  remark?: string | null
+  createTime: string
+  /** appliesTo='ALL' 时为空数组（契约要求，不是 null） */
+  targets: RuleTargetVO[]
+}
+
+/** POST / PUT 的请求体；id 只在 PUT 时填 */
+export interface RuleSaveVO {
+  id?: number
+  name: string
+  grade: RuleGrade
+  requiredMinutesPerWeek: number
+  appliesTo: RuleAppliesTo
+  priority: number
+  status: number
+  remark?: string
+  /** 只传 targetType + targetId；appliesTo='ALL' 时必须为空数组 */
+  targets: Array<Pick<RuleTargetVO, 'targetType' | 'targetId'>>
+}
+
+/** 效果预览的一行（某人在某周按当前档位算出来的结论） */
+export interface EffectPreviewRowVO {
+  userId: number
+  nickname: string
+  deptId?: number | null
+  deptName?: string | null
+  /** 命中档位键 */
+  grade: RuleGrade
+  /** `ALL` / `USER:12` / `DEPT:103` —— 如实反映命中依据 */
+  matchedBy: string
+  /** 折算后的实际阈值 */
+  requiredMinutes: number
+  /** 档位原值（未折算） */
+  baseRequiredMinutes: number
+  /** 本周落在周一~周五的请假天数 */
+  leaveWorkdays: number
+  /** 本周已出勤分钟 */
+  workedMinutes: number
+  metRequired: boolean
+}
+
+/** GET /foray/attendance/rule/effect-preview 的响应 */
+export interface EffectPreviewVO {
+  /** 归一化后的周一（传进来的日期会被归到当周周一） */
+  weekStartDate: string
+  rows: EffectPreviewRowVO[]
+  summary: {
+    /** 参与预览的人数 */
+    total: number
+    /** 出勤分钟 >= 1800 的人数（参照数字，不是「按档位达标的人数」） */
+    metAbove1800: number
+    /** 与当前生效配置相比，metRequired 发生变化的人数 */
+    changedFromCurrent: number
+  }
+}
+
+export function getRuleListApi() {
+  return get<RuleVO[]>('/foray/attendance/rule/list')
+}
+
+/** 新建档位：返回新 id */
+export function createRuleApi(data: RuleSaveVO) {
+  return post<number>('/foray/attendance/rule', data)
+}
+
+/** 修改档位：全量覆盖，targets 传空数组 = 清空挂靠 */
+export function updateRuleApi(data: RuleSaveVO) {
+  return put<boolean>('/foray/attendance/rule', data)
+}
+
+/** 删除档位：grade='default' && appliesTo='ALL' 的档位后端拒绝删除，前端要提前置灰 */
+export function deleteRuleApi(id: number) {
+  return del<boolean>('/foray/attendance/rule', { id })
+}
+
+/** 效果预览：weekStart `yyyy-MM-dd`，不传 = 本周；返回的是归一化到周一的周 */
+export function getRuleEffectPreviewApi(weekStart: string) {
+  return get<EffectPreviewVO>('/foray/attendance/rule/effect-preview', { weekStart })
 }
