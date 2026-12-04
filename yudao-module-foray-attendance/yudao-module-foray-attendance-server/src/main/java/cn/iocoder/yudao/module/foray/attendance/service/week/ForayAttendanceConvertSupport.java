@@ -81,6 +81,10 @@ final class ForayAttendanceConvertSupport {
         respVO.setGrade(resolution.grade());
         respVO.setMatchedBy(resolution.matchedBy());
         respVO.setRuleId(resolution.ruleId());
+        // 口径版本（spec §2）：预览按「当前口径」现算，所以标识就是当前口径；
+        // 已结算的周视图不走这里，读的是快照里落下的那个口径
+        respVO.setCaliber(ForayAttendanceCaliber.currentCode());
+        respVO.setCaliberDesc(ForayAttendanceCaliber.CURRENT.getDesc());
         respVO.setRequiredHours(summary.threshold());
         respVO.setMetRequired(summary.ok());
         respVO.setOnLeave(summary.onLeave());

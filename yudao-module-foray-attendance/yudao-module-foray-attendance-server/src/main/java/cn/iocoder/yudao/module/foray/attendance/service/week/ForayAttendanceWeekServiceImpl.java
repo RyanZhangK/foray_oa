@@ -18,7 +18,7 @@ import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAt
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceDayRowDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceLeaveDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendancePunchDO;
-import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleDO;
+
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceSettlementLogDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceWeeklySummaryDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceDayRowMapper;
@@ -155,6 +155,17 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                 // L1：规则表整行缺失时写 0 哨兵而不是 NULL——快照必须能回答「这条结论用了哪条规则」，
                 // NULL 既不可追溯，也让 rule_id NOT NULL 的约束落空（哨兵值由 resolveForUser 统一给出）
                 .ruleId(resolution.ruleId())
+                // P0-1：命中依据必须是「结算当时的结论」，随快照一起落库。
+                // 不现查规则推断：挂靠关系一调整，上周「为什么用这档」的答案就没了；
+                // 现查还会随改配置篡改历史（规格 §2：结论不可追溯篡改）。
+                // 它不进幂等指纹——指纹命中复用旧版本时，本列也沿用旧版本，因为结论没变。
+                .matchedBy(resolution.matchedBy())
+                // P1-3：结算当时的档位键，同样落库。规则后来改名/改档，历史行仍显示当时的档位；
+                // 加列之前的历史行为 NULL，读侧如实返回 null（「未记录」），不回落成 'default'。
+                .grade(resolution.grade())
+                // P1-2：口径版本。口径属于结论的一部分（同一份打卡在 > 与 >= 下结论可能不同），
+                // 所以跟着结算一起写死；本版本起一律 'gte'，迁移时给历史行打过 'gt'。
+                .caliber(ForayAttendanceCaliber.currentCode())
                 // 两列语义不同，都要写：
                 // base = 档位原值（未折算），required = 本周实际适用（已按请假折算）。
                 // 只存折算后的值，就没法回答「这周本来该干多少」，也没法区分「档位变了」和「请了假」
@@ -495,6 +506,9 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         // 阈值分级新增字段（契约 §3）：档位原值与折后天数并列给出，
         // 前端才能解释「为什么本周要求是 24 小时而不是 30 小时」
         respVO.setBaseRequiredMinutes(baseMinutesOf(summary));
+        // P1-2：口径文案由标识推导，批量路径（week/page、week/versions）同样要成对给出，
+        // 否则单个周视图有文案、版本列表没有——同一字段两个口径，前端只能二选一地信
+        respVO.setCaliberDesc(ForayAttendanceCaliber.descOf(summary.getCaliber()));
         respVO.setLeaveWorkdays(leaveWorkdaysOf(leaveDates, summary.getWeekStartDate()));
         respVO.setLeaveDates(leaveDates);
         if (!dayRows.isEmpty()) {
@@ -540,13 +554,19 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                             : summary.getRequiredMinutesPerWeek()));
             // 旧版本没有 base 列 → 回落 requiredMinutesPerWeek（见 baseMinutesOf）
             respVO.setBaseRequiredMinutes(baseMinutesOf(summary));
-            // 档位三件套（契约 §3）：快照里存的是「当时按哪条规则结算的」，必须原样回填。
+            // 档位三件套（契约 §3）：快照里存的是「当时按哪条规则/哪一环结算的」，必须原样回填。
             // 不能用 resolveForUser 现算——那会把今天改过的档位套到历史快照上，
             // 用户就会看到「上周明明按 25 小时结算，界面却写 30 小时」。
-            // 快照只存了 rule_id（没存档位键），反查一次规则名字；规则被删也不影响展示。
+            // P0-1 / P1-3：matchedBy / grade 已随结算落进快照，这里<b>不再反查规则</b>：
+            //   - 反查只能回答「这条规则现在适用于谁 / 现在叫什么档」，答不了「那周为什么命中这档」；
+            //   - 规则被改名/删除时反查会把历史显示跟着改掉，还会把「未记录」伪装成「默认档」。
+            // 快照里为 NULL（加列之前结出来的历史行）就如实返回 null，由前端显示「未记录」。
             respVO.setRuleId(summary.getRuleId());
-            ForayAttendanceRuleDO rule = ruleService.getRule(summary.getRuleId());
-            respVO.setGrade(rule == null ? ForayAttendanceRuleDO.GRADE_DEFAULT : rule.getGrade());
+            respVO.setMatchedBy(summary.getMatchedBy());
+            respVO.setGrade(summary.getGrade());
+            // P1-2：口径标识及其文案成对出现；历史行未记录口径时两个都返回 null
+            respVO.setCaliber(summary.getCaliber());
+            respVO.setCaliberDesc(ForayAttendanceCaliber.descOf(summary.getCaliber()));
         }
         // 请假日期：快照视图与预览视图必须同口径，否则同一字段在「已结算/未结算」下语义不同
         List<LocalDate> leaveDates = new ArrayList<>();

@@ -67,6 +67,36 @@ public class ForayAttendanceWeeklySummaryDO extends TenantBaseDO {
      */
     private Long ruleId;
     /**
+     * 命中依据：{@code 'ALL'} / {@code 'USER:12'} / {@code 'DEPT:103'} / {@code 'GLOBAL'} / {@code 'FALLBACK'}。
+     *
+     * <p><b>必须是结算当时写下来的结论，不能现查规则推断</b>：挂靠关系随时会被调整，今天把某人从
+     * {@code DEPTS} 档挪到 {@code USERS} 档，上周的快照仍应回答「那周是因为挂在部门 103 下才用这档」。
+     * 现查只能回答「这条规则<em>现在</em>适用于谁」，还会随改配置篡改历史
+     * （规格 §2：结论不可追溯篡改）。
+     *
+     * <p><b>不进幂等指纹</b>（见 {@code ForayAttendanceWeeklySummaryMapper#selectByFingerprint}）：
+     * 它只影响可解释性，进了指纹会让「改一次挂靠」给全公司凭空多出一版快照。
+     * 指纹命中复用旧版本时，本列也沿用旧版本——结论没变，解释也没变。
+     *
+     * <p>加列之前的历史行该列为 {@code NULL}。
+     */
+    private String matchedBy;
+    /**
+     * 结算当时的档位键（{@code foray_attendance_rule.grade}，如 {@code default} / {@code rookie}）。
+     *
+     * <p>同样是快照而非外键关联：规则后来改名/改档，历史行仍如实显示当时的档位键。
+     * 加列之前的历史行该列为 {@code NULL}——读侧如实返回 {@code null}（「当时是哪档」未记录），
+     * <b>不回落成 {@code 'default'}</b>：把「不知道」显示成「默认档」比不显示更糟。
+     */
+    private String grade;
+    /**
+     * 达标判定口径：{@code 'gte'}（当前，大于等于）/ {@code 'gt'}（已废弃，严格大于）。
+     *
+     * <p>由 {@code sql/mysql/foray_attendance_rule_grades.sql} 3.3 段打标：加列之前就已存在的行一律
+     * {@code 'gt'}，之后的结算一律 {@code 'gte'}。取值为 {@code NULL} 表示「未记录」，读侧不猜。
+     */
+    private String caliber;
+    /**
      * 档位给出的<b>原始</b>阈值（分钟，未按请假折算）——即 {@code foray_attendance_rule.required_minutes_per_week} 的原值。
      *
      * <p><b>与 {@link #requiredMinutesPerWeek} 语义不同，不可互换：</b>

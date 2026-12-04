@@ -453,7 +453,11 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateRule(ForayAttendanceRuleSaveReqVO reqVO) {
-        ForayAttendanceRuleDO exists = ruleMapper.selectById(reqVO.getId());
+        // P1-1：先锁住规则行再读挂靠（见 ForayAttendanceRuleMapper#selectByIdForUpdate 的说明）。
+        // replaceTargets 是「先查后写」：不锁的话两个并发请求都读到「目标不存在」就都 INSERT，
+        // 后提交的撞 uk_rule_target，接口直接 500。事务只保证原子性，不保证这种竞态。
+        // 锁粒度是单条规则：不同规则的并发互不影响。
+        ForayAttendanceRuleDO exists = ruleMapper.selectByIdForUpdate(reqVO.getId());
         if (exists == null) {
             throw exception(ATTENDANCE_RULE_NOT_EXISTS);
         }
@@ -484,7 +488,8 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteRule(Long id) {
-        ForayAttendanceRuleDO rule = ruleMapper.selectById(id);
+        // 与 updateRule 共用同一把行锁：删除会连带删挂靠行，不能让并发的「改挂靠」读到半途状态
+        ForayAttendanceRuleDO rule = ruleMapper.selectByIdForUpdate(id);
         if (rule == null) {
             throw exception(ATTENDANCE_RULE_NOT_EXISTS);
         }
@@ -813,6 +818,11 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
      *
      * <p>配合方法级 {@code @Transactional}：insert 失败时删除已经发生也会一起回滚，
      * 不会出现「挂靠清空、规则已改」的中间态。
+     *
+     * <p><b>并发安全靠调用方的行锁，不靠这里</b>：差分增删只解决了「内容没变的重复保存」，
+     * 解决不了「两个请求同时判断不存在、同时 INSERT」——后者需要 {@code updateRule} 开头那条
+     * {@code SELECT ... FOR UPDATE} 把同一条规则的写入串行化（P1-1）。本方法是 private，
+     * 只能从 {@code updateRule} / {@code createRule} 进来，两处都在事务内且规则行已被锁。
      *
      * <p>{@code appliesTo='ALL'} 时挂靠必然为空（上方已校验），这里再兜一次是为了防止调用方绕过校验。
      */

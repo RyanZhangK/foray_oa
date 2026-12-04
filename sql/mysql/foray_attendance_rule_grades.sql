@@ -240,6 +240,67 @@ EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
 -- -------------------------------------------------------------------------------------
+-- 3.3 foray_attendance_weekly_summary 加 matched_by / grade / caliber
+--    三列都是「结算当时的结论」，不是可以现查出来的信息：
+--      matched_by = 命中依据 ALL / USER:12 / DEPT:103 / GLOBAL / FALLBACK（P0-1）
+--      grade      = 结算当时的档位键，如 default / rookie（P1-3）
+--      caliber    = 达标判定口径 gte（大于等于）/ gt（严格大于，已废弃）（P1-2）
+--    为什么必须落库而不是反查规则：挂靠关系会被调整、规则会被改名，反查只能回答
+--    「这条规则现在适用于谁 / 现在叫什么档」，答不了「那周为什么命中这档」，
+--    还会让历史显示跟着改配置变化，违反 spec §2「结论不可追溯篡改」。
+--
+--    三列都不进幂等指纹（ForayAttendanceWeeklySummaryMapper#selectByFingerprint 仍只比
+--    rule_id / base_required_minutes_per_week / required_minutes_per_week / punch_fingerprint）：
+--    它们只影响可解释性，进了指纹会让「改一次挂靠」给全公司凭空多出一版快照。
+--
+--    caliber 的历史打标（3.3.2）：加列前就已存在、且口径未记录的行一律标 'gt'。
+--    判据是「这行是什么时候结出来的」而不是「现在是什么口径」——本次上线前的结算都按
+--    `>`（严格大于）判定，不回填历史结论，所以只标口径、不动 met_required。
+--    切分方式用「加列这一刻的最大 id」而不是 create_time：id 是自增的，max(id) 一定是
+--    迁移前写入的最后一行，不受时区/手工改 create_time 影响。这段本身也幂等——
+--    第一次跑之后就没有 caliber IS NULL 且 id <= @cut 的行了。
+--
+--    三个 ALTER 拆开写而不是合成一条：中途失败时已完成的部分在下一次重跑时会被
+--    information_schema 判断跳过，不会出现「一条 ALTER 里第二列已存在 → 整条失败」。
+-- -------------------------------------------------------------------------------------
+SET @matched_by_exists := (SELECT COUNT(1)
+                           FROM information_schema.COLUMNS
+                           WHERE TABLE_SCHEMA = DATABASE()
+                             AND TABLE_NAME = 'foray_attendance_weekly_summary'
+                             AND COLUMN_NAME = 'matched_by');
+SET @ddl := IF(@matched_by_exists = 0, 'ALTER TABLE `foray_attendance_weekly_summary` ADD COLUMN `matched_by` varchar(32) DEFAULT NULL COMMENT ''命中依据：ALL / USER:12 / DEPT:103 / GLOBAL / FALLBACK，结算当时写死；NULL 表示加列前的历史行（未记录）'' AFTER `rule_id`', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @grade_col_exists := (SELECT COUNT(1)
+                          FROM information_schema.COLUMNS
+                          WHERE TABLE_SCHEMA = DATABASE()
+                            AND TABLE_NAME = 'foray_attendance_weekly_summary'
+                            AND COLUMN_NAME = 'grade');
+SET @ddl := IF(@grade_col_exists = 0, 'ALTER TABLE `foray_attendance_weekly_summary` ADD COLUMN `grade` varchar(32) DEFAULT NULL COMMENT ''结算当时的档位键（规则改名不影响历史）；NULL 表示加列前的历史行，读侧如实返回 null 而不是 default'' AFTER `matched_by`', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @caliber_exists := (SELECT COUNT(1)
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'foray_attendance_weekly_summary'
+                          AND COLUMN_NAME = 'caliber');
+SET @ddl := IF(@caliber_exists = 0, 'ALTER TABLE `foray_attendance_weekly_summary` ADD COLUMN `caliber` varchar(16) DEFAULT NULL COMMENT ''达标判定口径：gte=大于等于（当前）/ gt=严格大于（已废弃）；NULL 表示未记录'' AFTER `grade`', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 3.3.2 历史行打标：加列之前就存在的行按旧口径 `>` 结出来
+SET @caliber_cut := (SELECT IFNULL(MAX(`id`), 0) FROM `foray_attendance_weekly_summary`);
+UPDATE `foray_attendance_weekly_summary`
+SET `caliber` = 'gt'
+WHERE `caliber` IS NULL
+  AND `id` <= @caliber_cut;
+
+-- -------------------------------------------------------------------------------------
 -- 4. 修正达标口径文案：`>` → `>=`
 --    4.1 规则表列注释（存量库里的旧注释是「周出勤要求（分钟），严格大于才达标」）
 --    4.2 id=1 种子 remark（旧文案「默认周出勤要求：严格大于 30 小时」）
@@ -250,9 +311,13 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
-UPDATE `foray_attendance_rule`
-SET `remark` = REPLACE(`remark`, '严格大于', '不少于')
-WHERE `remark` LIKE '%严格大于%';
+--    第二段也包进 PREPARE 执行：`mysql -e "<整份脚本>"` 与 `mysql < 脚本` 两种喂法
+--    都依赖客户端自己切分语句，裸 UPDATE 与前后 `SET @ddl := IF(...)` 混在一起时
+--    容易被按错的分号切开（文件头记录过 `'DO 0',` 处切错的实测）；形状与其余段落一致最稳。
+SET @ddl := 'UPDATE `foray_attendance_rule` SET `remark` = REPLACE(`remark`, ''严格大于'', ''不少于'') WHERE `remark` LIKE ''%严格大于%''';
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- -------------------------------------------------------------------------------------
 -- 5. 种子档位（只补示例，不覆盖 id=1）
@@ -386,6 +451,40 @@ SET @base_req_exists := (SELECT COUNT(1)
                            AND TABLE_NAME = 'foray_attendance_weekly_summary'
                            AND COLUMN_NAME = 'base_required_minutes_per_week');
 SET @ddl := IF(@base_req_exists > 0, 'ALTER TABLE `foray_attendance_weekly_summary` DROP COLUMN `base_required_minutes_per_week`', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- DOWN ---------------------------------------------- 6. 快照表去掉 matched_by / grade / caliber（对应 UP 3.3）
+--   顺序与 UP 相反，逐列判断存在性，可重复执行。
+--     matched_by 反过来不加（删掉就是丢解释），grade / caliber 同理：回滚只撤结构，
+--     历史快照里的 met_required 结论不会被改写。
+SET @caliber_exists := (SELECT COUNT(1)
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME = 'foray_attendance_weekly_summary'
+                          AND COLUMN_NAME = 'caliber');
+SET @ddl := IF(@caliber_exists > 0, 'ALTER TABLE `foray_attendance_weekly_summary` DROP COLUMN `caliber`', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @grade_col_exists := (SELECT COUNT(1)
+                          FROM information_schema.COLUMNS
+                          WHERE TABLE_SCHEMA = DATABASE()
+                            AND TABLE_NAME = 'foray_attendance_weekly_summary'
+                            AND COLUMN_NAME = 'grade');
+SET @ddl := IF(@grade_col_exists > 0, 'ALTER TABLE `foray_attendance_weekly_summary` DROP COLUMN `grade`', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @matched_by_exists := (SELECT COUNT(1)
+                           FROM information_schema.COLUMNS
+                           WHERE TABLE_SCHEMA = DATABASE()
+                             AND TABLE_NAME = 'foray_attendance_weekly_summary'
+                             AND COLUMN_NAME = 'matched_by');
+SET @ddl := IF(@matched_by_exists > 0, 'ALTER TABLE `foray_attendance_weekly_summary` DROP COLUMN `matched_by`', 'DO 0');
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;

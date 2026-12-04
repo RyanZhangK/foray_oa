@@ -57,8 +57,15 @@ public class ForayAttendanceWeekRespVO {
     @Schema(description = "本周命中的档位键", example = "default")
     private String grade;
 
-    @Schema(description = "命中依据：ALL / USER:12 / DEPT:103", example = "ALL")
+    @Schema(description = "命中依据：ALL / USER:12 / DEPT:103（历史行未记录时为 null）", example = "ALL")
     private String matchedBy;
+
+    @Schema(description = "达标判定口径：gte（大于等于，当前）/ gt（严格大于，已废弃）；未记录时为 null",
+            example = "gte")
+    private String caliber;
+
+    @Schema(description = "口径的展示文案（与 caliber 成对出现；未记录时为 null）", example = "大于等于")
+    private String caliberDesc;
 
     @Schema(description = "档位原值（未按请假折算，分钟）", example = "1800")
     private Integer baseRequiredMinutes;

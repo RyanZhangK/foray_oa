@@ -4,7 +4,7 @@ import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceRuleDO;
 import org.apache.ibatis.annotations.Mapper;
-
+import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 import java.util.Collection;
@@ -144,5 +144,26 @@ public interface ForayAttendanceRuleMapper extends BaseMapperX<ForayAttendanceRu
                 .last("LIMIT 1"));
         return rule == null ? null : rule.getId();
     }
+
+    /**
+     * 取一行规则并<b>加行锁</b>（{@code SELECT ... FOR UPDATE}），用于「改规则 + 同步挂靠」的串行化。
+     *
+     * <p>为什么需要它：{@code replaceTargets} 是「读现有挂靠 → 算差异 → 删旧的、插新的」，
+     * 两个请求在各自事务里都读到「目标不存在」，就都会 INSERT，后提交的那个撞唯一键
+     * {@code uk_rule_target}，接口返回 500。事务的 {@code READ COMMITTED}（本项目的默认级别）
+     * 只保证原子性，不保证这种「先查后写」的串行化。
+     *
+     * <p>锁的是<b>规则行</b>而不是挂靠表：粒度是「同一条规则」，不同规则之间并发互不影响；
+     * 而所有会改这条规则挂靠的路径（{@code updateRule} / {@code deleteRule}）都会先经过这一行，
+     * 所以它能覆盖到全部写入方。项目里没有 MySQL 驱动（走达梦/OpenGauss 等），
+     * MP 的 {@code forUpdate()} 会拼出方言不一致的 SQL，这里直接写显式 SQL。
+     *
+     * <p>调用方必须已经在事务里（行锁在事务提交 / 回滚时释放）。
+     *
+     * @param id 规则编号
+     * @return 规则行；不存在时为 {@code null}
+     */
+    @Select("SELECT * FROM foray_attendance_rule WHERE id = #{id} AND deleted = 0 FOR UPDATE")
+    ForayAttendanceRuleDO selectByIdForUpdate(@Param("id") Long id);
 
 }

@@ -82,8 +82,12 @@ export interface AttendanceWeekVO {
   /*    没有就不猜档位名，只显示「本周要求 X」。 */
   /** 本周命中档位键：default / rookie / manager / long_leave，未知键原样显示 */
   grade?: string | null
-  /** 命中依据：`ALL` / `USER:12` / `DEPT:103` */
+  /** 命中依据：`ALL` / `USER:12` / `DEPT:103`；迁移前的历史行为 null（未记录，不猜） */
   matchedBy?: string | null
+  /** 达标判定口径：`gte`（大于等于，当前）/ `gt`（严格大于，已废弃）；未记录为 null */
+  caliber?: string | null
+  /** 口径的展示文案，与 caliber 成对出现（`大于等于` / `严格大于（已废弃）`）；未记录为 null */
+  caliberDesc?: string | null
   /** 档位原值（未按请假折算，分钟） */
   baseRequiredMinutes?: number | null
   /** 本周落在周一~周五的请假天数 */

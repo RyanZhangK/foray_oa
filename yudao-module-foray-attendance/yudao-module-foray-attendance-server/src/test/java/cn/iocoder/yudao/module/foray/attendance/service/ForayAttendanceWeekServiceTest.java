@@ -518,6 +518,91 @@ class ForayAttendanceWeekServiceTest {
     }
 
     @Test
+    @DisplayName("P0-1 回归：结算后 /week/my 的 matchedBy 必须非空且等于结算时的命中依据")
+    void myWeekReturnsMatchedByAfterSettle() {
+        // 终审原始证据：GET /week/my?weekStart=2026-12-01 返回 matchedBy=null。
+        // 根因是 getMyWeek 先 settle 再 buildWeekView，永远走已结算分支，
+        // 而该分支只反查了 grade、没回填 matchedBy。这里从「落库」到「读回」整条链路断言一遍。
+        when(ruleService.resolveForUser(USER_ID))
+                .thenReturn(new ForayAttendanceRuleResolution(1800, 3L, "manager", "DEPT:103"));
+        when(punchMapper.selectListByUserIdAndTimeRange(eq(USER_ID), any(), any())).thenReturn(thirtyHours(MONDAY));
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+        ForayAttendanceWeeklySummaryMapper db = mock(ForayAttendanceWeeklySummaryMapper.class);
+        List<ForayAttendanceWeeklySummaryDO> versions = new ArrayList<>();
+        AtomicLong versionIds = new AtomicLong(7100);
+        when(db.selectLatestByUserIdAndWeekStart(eq(USER_ID), eq(MONDAY))).thenAnswer(invocation ->
+                versions.isEmpty() ? null : versions.get(versions.size() - 1));
+        when(db.selectByFingerprint(eq(USER_ID), eq(MONDAY), anyLong(), any(), anyInt(), any())).thenAnswer(invocation -> {
+            if (versions.isEmpty()) {
+                return null;
+            }
+            ForayAttendanceWeeklySummaryDO latest = versions.get(versions.size() - 1);
+            String fingerprint = invocation.getArgument(5, String.class);
+            return fingerprint.equals(latest.getPunchFingerprint()) ? latest : null;
+        });
+        when(db.insert(any(ForayAttendanceWeeklySummaryDO.class))).thenAnswer(invocation -> {
+            ForayAttendanceWeeklySummaryDO record = invocation.getArgument(0);
+            record.setId(versionIds.incrementAndGet());
+            versions.add(record);
+            return 1;
+        });
+        when(db.selectListByUserIdAndWeekStart(eq(USER_ID), eq(MONDAY)))
+                .thenAnswer(invocation -> new ArrayList<>(versions));
+        when(dayRowMapper.selectListBySummaryId(anyLong())).thenReturn(List.of());
+        ReflectionTestUtils.setField(weekService, "summaryMapper", db);
+
+        ForayAttendanceWeekRespVO respVO;
+        try (org.mockito.MockedStatic<SecurityFrameworkUtils> security =
+                     org.mockito.Mockito.mockStatic(SecurityFrameworkUtils.class)) {
+            security.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(USER_ID);
+            respVO = weekService.getMyWeek(MONDAY);
+        }
+
+        assertEquals(1, versions.size(), "先结算落一版");
+        // 落库侧：命中依据、档位键、口径都必须写进快照（而不是只存在于内存里的 resolution）
+        ForayAttendanceWeeklySummaryDO stored = versions.get(0);
+        assertEquals("DEPT:103", stored.getMatchedBy(), "matched_by 必须落库");
+        assertEquals("manager", stored.getGrade(), "grade 必须落库");
+        assertEquals("gte", stored.getCaliber(), "新结算一律写当前口径");
+        // 读侧：已结算分支必须把这些值原样回填
+        assertTrue(respVO.getSettled());
+        assertNotNull(respVO.getMatchedBy(), "P0-1：已结算分支的 matchedBy 不能是 null");
+        assertEquals("DEPT:103", respVO.getMatchedBy());
+        assertEquals("manager", respVO.getGrade());
+        assertEquals("gte", respVO.getCaliber());
+        assertEquals("大于等于", respVO.getCaliberDesc());
+        assertEquals(3L, respVO.getRuleId());
+    }
+
+    @Test
+    @DisplayName("P1-2/P1-3 回归：加列前的历史快照（grade/matchedBy/caliber 全 null）如实返回 null")
+    void myWeekKeepsNullsForLegacySnapshot() {
+        // 模拟迁移前就存在、且没有被迁移打标的历史行：不能因为规则表里 id=1 叫 default
+        // 就把这行显示成「默认档」，也不能凭空给出「大于等于」口径
+        ForayAttendanceWeeklySummaryDO legacy = ForayAttendanceWeeklySummaryDO.builder()
+                .id(900L).userId(USER_ID).weekStartDate(MONDAY).weekEndDate(MONDAY.plusDays(6))
+                .calculationVersion(1).ruleId(1L).baseRequiredMinutesPerWeek(1800)
+                .requiredMinutesPerWeek(1800).workedMinutes(0).workedHours(BigDecimal.ZERO)
+                .anomalyMinutes(0).anomalyDays(0).leaveDays(0).onLeave(false)
+                .metRequired(false).punchFingerprint("legacy").settlementSource(1).build();
+        when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(legacy);
+        when(dayRowMapper.selectListBySummaryId(900L)).thenReturn(List.of());
+        when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
+        // 规则表里 id=1 是 default 档——读侧不许拿它来填历史
+        when(ruleService.getRule(1L)).thenReturn(ForayAttendanceRuleDO.builder()
+                .id(1L).grade("default").appliesTo("ALL").requiredMinutesPerWeek(1800).build());
+
+        ForayAttendanceWeekRespVO respVO = weekService.buildWeekView(USER_ID, MONDAY);
+
+        assertEquals(1L, respVO.getRuleId());
+        assertNull(respVO.getGrade());
+        assertNull(respVO.getMatchedBy());
+        assertNull(respVO.getCaliber());
+        assertNull(respVO.getCaliberDesc());
+        verify(ruleService, never()).getRule(anyLong());
+    }
+
+    @Test
     @DisplayName("H3 结算失败时降级为只读预览（settled=false），绝不落库")
     void myWeekFallsBackToPreviewWhenSettleFails() {
         // 让 settle 抛错、但预览还能跑：settle 里读规则时失败（第一次调用），预览随后能读到规则
@@ -628,29 +713,32 @@ class ForayAttendanceWeekServiceTest {
     // ==================== M6：快照分支回填 onLeave ====================
 
     @Test
-    @DisplayName("快照视图回填档位三件套：ruleId / grade 不能再是 null")
+    @DisplayName("快照视图回填档位三件套：ruleId / grade / matchedBy 全部取自快照，不反查规则")
     void snapshotViewFillsGradeFields() {
         ForayAttendanceWeeklySummaryDO summary = ForayAttendanceWeeklySummaryDO.builder()
                 .id(889L).userId(USER_ID).weekStartDate(MONDAY).weekEndDate(MONDAY.plusDays(6))
                 .calculationVersion(1).ruleId(3L).requiredMinutesPerWeek(1500).workedMinutes(0)
                 .workedHours(BigDecimal.ZERO).anomalyMinutes(0).anomalyDays(0).leaveDays(0).onLeave(false)
-                .metRequired(false).punchFingerprint("fixture-grade").settlementSource(1).build();
+                .metRequired(false).punchFingerprint("fixture-grade").settlementSource(1)
+                .grade("manager").matchedBy("DEPT:103").caliber("gte").build();
         when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(summary);
         when(dayRowMapper.selectListBySummaryId(889L)).thenReturn(List.of());
         when(leaveMapper.selectListByUserIdAndDateRange(eq(USER_ID), any(), any())).thenReturn(List.of());
-        // 快照只存了 rule_id，档位键要反查规则行
-        when(ruleService.getRule(3L)).thenReturn(ForayAttendanceRuleDO.builder()
-                .id(3L).grade("manager").appliesTo("USERS").requiredMinutesPerWeek(1500).build());
 
         ForayAttendanceWeekRespVO respVO = weekService.buildWeekView(USER_ID, MONDAY);
 
         assertTrue(respVO.getSettled());
         assertEquals(3L, respVO.getRuleId(), "快照的 ruleId 必须回填");
-        assertEquals("manager", respVO.getGrade(), "档位键必须由 ruleId 反查，不能是 null");
+        assertEquals("manager", respVO.getGrade(), "档位键必须取自快照");
+        assertEquals("DEPT:103", respVO.getMatchedBy(), "命中依据必须取自快照，不能是 null");
+        assertEquals("gte", respVO.getCaliber());
+        assertEquals("大于等于", respVO.getCaliberDesc());
+        // P1-3：读侧不得再反查规则——规则改名不能让历史跟着变
+        verify(ruleService, never()).getRule(anyLong());
     }
 
     @Test
-    @DisplayName("快照视图：规则已被删掉时档位键回落 default，不抛异常")
+    @DisplayName("快照视图：规则已被删掉也不影响展示，历史行 grade/matchedBy 如实返回 null（不伪装成 default）")
     void snapshotViewFallsBackWhenRuleDeleted() {
         ForayAttendanceWeeklySummaryDO summary = ForayAttendanceWeeklySummaryDO.builder()
                 .id(890L).userId(USER_ID).weekStartDate(MONDAY).weekEndDate(MONDAY.plusDays(6))
@@ -665,7 +753,12 @@ class ForayAttendanceWeekServiceTest {
         ForayAttendanceWeekRespVO respVO = weekService.buildWeekView(USER_ID, MONDAY);
 
         assertEquals(99L, respVO.getRuleId());
-        assertEquals(ForayAttendanceRuleDO.GRADE_DEFAULT, respVO.getGrade());
+        // 「不知道当时是哪档」比「假装它是默认档」诚实：NULL 就是 NULL
+        assertNull(respVO.getGrade(), "加列前的历史行 grade 为 null，不能回落成 default");
+        assertNull(respVO.getMatchedBy(), "历史行没有命中依据，不能凭空造一个");
+        assertNull(respVO.getCaliber());
+        assertNull(respVO.getCaliberDesc());
+        verify(ruleService, never()).getRule(anyLong());
     }
 
     @Test
@@ -785,6 +878,30 @@ class ForayAttendanceWeekServiceTest {
         // 没有明细的版本不能被预览数据冒充（预览会读打卡）
         assertNull(versions.get(0).getDays());
         verify(punchMapper, never()).selectListByUserIdAndTimeRange(anyLong(), any(), any());
+    }
+
+    @Test
+    @DisplayName("P1-2 回归：批量路径（week/versions、week/page）也要给出 caliberDesc，与单周视图同口径")
+    void weekVersionsCarryCaliberDesc() {
+        ForayAttendanceWeeklySummaryDO legacy = summaryRow(921L, USER_ID, MONDAY, 1, 1800, 1800, "legacy");
+        legacy.setCaliber("gt");
+        ForayAttendanceWeeklySummaryDO current = summaryRow(920L, USER_ID, MONDAY, 2, 1800, 1800, "current");
+        current.setCaliber("gte");
+        // 未记录口径的行：两个字段都必须是 null，不能硬补一个
+        ForayAttendanceWeeklySummaryDO unknown = summaryRow(922L, USER_ID, MONDAY, 0, 1800, 1800, "unknown");
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY))
+                .thenReturn(List.of(current, legacy, unknown));
+        when(dayRowMapper.selectListBySummaryIds(any())).thenReturn(List.of());
+        when(dutyService.getDutyUserIdsOfDay(any())).thenReturn(List.of());
+
+        List<ForayAttendanceWeekRespVO> versions = weekService.getWeekVersions(USER_ID, MONDAY);
+
+        assertEquals("gte", versions.get(0).getCaliber());
+        assertEquals("大于等于", versions.get(0).getCaliberDesc(), "批量路径漏了 caliberDesc 就等于两个口径");
+        assertEquals("gt", versions.get(1).getCaliber());
+        assertEquals("严格大于（已废弃）", versions.get(1).getCaliberDesc());
+        assertNull(versions.get(2).getCaliber());
+        assertNull(versions.get(2).getCaliberDesc());
     }
 
     @Test

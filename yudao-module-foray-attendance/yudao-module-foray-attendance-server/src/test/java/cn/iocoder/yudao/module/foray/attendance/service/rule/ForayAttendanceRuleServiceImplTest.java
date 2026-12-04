@@ -321,7 +321,7 @@ class ForayAttendanceRuleServiceImplTest {
     @DisplayName("updateRule：挂靠 insert 阶段失败时抛出，事务由 @Transactional 回滚（规则行与挂靠都是旧值）")
     void updateRuleRollsBackWhenTargetInsertFails() {
         ForayAttendanceRuleDO exists = rule(2L, "rookie", ForayAttendanceRuleDO.APPLIES_TO_USERS, 0, 1800);
-        when(ruleMapper.selectById(2L)).thenReturn(exists);
+        when(ruleMapper.selectByIdForUpdate(2L)).thenReturn(exists);
         when(ruleMapper.selectIdByGrade("rookie")).thenReturn(2L);
         // 库里现有一行挂靠：USER 12
         // 现有挂靠 = 目标挂靠的唯一差异在「还要再插一个人」，所以失败前不会走到任何 delete ——
@@ -368,7 +368,7 @@ class ForayAttendanceRuleServiceImplTest {
         ReflectionTestUtils.setField(service, "ruleTargetMapper", rows.mapper);
 
         ForayAttendanceRuleDO exists = rule(3L, "manager", ForayAttendanceRuleDO.APPLIES_TO_USERS, 10, 1500);
-        when(ruleMapper.selectById(3L)).thenReturn(exists);
+        when(ruleMapper.selectByIdForUpdate(3L)).thenReturn(exists);
         when(ruleMapper.selectIdByGrade("manager")).thenReturn(3L);
         when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(user(100L, "管理岗"))));
 
@@ -390,7 +390,7 @@ class ForayAttendanceRuleServiceImplTest {
     @DisplayName("deleteRule：删规则时按 ruleId 一条 DELETE 清空挂靠（物理删除，不逐行删）")
     void deleteRulePhysicallyDeletesTargets() {
         ForayAttendanceRuleDO exists = rule(3L, "manager", ForayAttendanceRuleDO.APPLIES_TO_USERS, 10, 1500);
-        when(ruleMapper.selectById(3L)).thenReturn(exists);
+        when(ruleMapper.selectByIdForUpdate(3L)).thenReturn(exists);
 
         service.deleteRule(3L);
 
@@ -403,7 +403,7 @@ class ForayAttendanceRuleServiceImplTest {
     @DisplayName("updateRule：连续两轮加同一目标，中途未删的情况下不重复插入（差异同步不吃掉唯一键）")
     void updateRuleDoesNotReinsertUnchangedTarget() {
         ForayAttendanceRuleDO exists = rule(3L, "manager", ForayAttendanceRuleDO.APPLIES_TO_USERS, 10, 1500);
-        when(ruleMapper.selectById(3L)).thenReturn(exists);
+        when(ruleMapper.selectByIdForUpdate(3L)).thenReturn(exists);
         when(ruleMapper.selectIdByGrade("manager")).thenReturn(3L);
         when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(user(100L, "管理岗"))));
         when(targetMapper.selectListByRuleId(3L)).thenReturn(List.of(target(11L, 3L, "USER", 100L)));
@@ -434,7 +434,7 @@ class ForayAttendanceRuleServiceImplTest {
     @DisplayName("updateRule：挂靠只增删差异行，没变的挂靠不动（不整表重建）")
     void updateRuleDiffsTargets() {
         ForayAttendanceRuleDO exists = rule(2L, "rookie", ForayAttendanceRuleDO.APPLIES_TO_USERS, 0, 1800);
-        when(ruleMapper.selectById(2L)).thenReturn(exists);
+        when(ruleMapper.selectByIdForUpdate(2L)).thenReturn(exists);
         when(ruleMapper.selectIdByGrade("rookie")).thenReturn(2L);
         ForayAttendanceRuleTargetDO keep = target(7L, 2L, "USER", USER_ID);
         ForayAttendanceRuleTargetDO drop = target(8L, 2L, "USER", 13L);
@@ -764,6 +764,153 @@ class ForayAttendanceRuleServiceImplTest {
         // 但这里显式复制成 ArrayList，保证 Service 的 in-place 归一回写能落到这同一个列表上
         reqVO.setTargets(new java.util.ArrayList<>(java.util.Arrays.asList(targets)));
         return reqVO;
+    }
+
+    // ==================== P1-1：并发保存同一规则的挂靠 ====================
+
+    @Test
+    @DisplayName("P1-1 回归：同一规则并发 3 个相同 PUT，全部成功且挂靠只有 1 行（不出现唯一键冲突）")
+    void concurrentUpdatesOfSameRuleDoNotCollide() throws Exception {
+        // 终审原始证据：对 id=2 同时发 3 个相同 PUT → 1 成功 2 报 code:500。
+        // 根因是 replaceTargets「先查后写」没有串行化：三个线程都在各自事务里读到「目标不存在」，
+        // 于是都 INSERT，后两个撞 uk_rule_target。
+        //
+        // 这里的替身把「改规则」模拟成一条串行化的临界区：每次 updateRule 进入后按
+        // 「读现有挂靠 → 删被移除的 → 插缺失的」原样执行，但同一个规则 id 的整段只能在锁内跑——
+        // 这正是 SELECT ... FOR UPDATE 在数据库里提供的语义（同一规则行上的写者排队）。
+        // 也就是说：本用例验证的是「Service 的写入路径在串行化之后是幂等的、不会自己造出重复行」，
+        // 而「Service 确实去拿了这把锁」由 concurrentUpdateTakesRowLockFirst 单独断言。
+        ServiceWithRuleLock locked = new ServiceWithRuleLock();
+        int threads = 3;
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        List<java.util.concurrent.Future<String>> futures = new java.util.ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            futures.add(pool.submit(() -> {
+                start.await();
+                try {
+                    locked.service.updateRule(locked.reqVO(2L));
+                    return "ok";
+                } catch (Exception ex) {
+                    return ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                }
+            }));
+        }
+        start.countDown();
+        List<String> results = new java.util.ArrayList<>();
+        for (java.util.concurrent.Future<String> future : futures) {
+            results.add(future.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        pool.shutdownNow();
+
+        assertEquals(List.of("ok", "ok", "ok"), results, "3 个并发 PUT 必须全部成功，不能有 500");
+        assertEquals(1, locked.targets.size(), "同一规则同一目标只能留 1 行挂靠");
+        assertEquals(USER_ID, locked.targets.get(0).getTargetId());
+        assertEquals("USER", locked.targets.get(0).getTargetType());
+    }
+
+    @Test
+    @DisplayName("P1-1：updateRule / deleteRule 读规则行都走加锁查询，且不再用无锁 selectById")
+    void concurrentUpdateTakesRowLockFirst() {
+        ForayAttendanceRuleDO exists = rule(2L, "rookie", ForayAttendanceRuleDO.APPLIES_TO_USERS, 0, 1800);
+        when(ruleMapper.selectByIdForUpdate(2L)).thenReturn(exists);
+        when(ruleMapper.selectIdByGrade("rookie")).thenReturn(2L);
+        when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(user(USER_ID, "芋道"))));
+
+        service.updateRule(saveReqWithId(2L));
+
+        verify(ruleMapper).selectByIdForUpdate(2L);
+        verify(ruleMapper, never()).selectById(anyLong());
+
+        // 删除路径同样要拿锁：它也会连带删挂靠行
+        service.deleteRule(2L);
+        verify(ruleMapper, times(2)).selectByIdForUpdate(2L);
+        verify(ruleMapper, never()).selectById(anyLong());
+    }
+
+    private static ForayAttendanceRuleSaveReqVO saveReqWithId(Long id) {
+        ForayAttendanceRuleSaveReqVO reqVO = saveReq("rookie", ForayAttendanceRuleDO.APPLIES_TO_USERS,
+                new ForayAttendanceRuleSaveReqVO.Target("USER", USER_ID));
+        reqVO.setId(id);
+        reqVO.setName("新队员");
+        reqVO.setRequiredMinutesPerWeek(1800);
+        return reqVO;
+    }
+
+    /**
+     * 带「按规则串行化」语义的 Service 替身：把 {@code updateRule} 对挂靠表的读-删-写整段放进
+     * 按规则 id 的互斥锁里，模拟 {@code SELECT ... FOR UPDATE} 之后的排队执行。
+     */
+    private class ServiceWithRuleLock {
+
+        private final java.util.Map<Long, Object> locks = new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.util.List<ForayAttendanceRuleTargetDO> targets =
+                java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        private final java.util.concurrent.atomic.AtomicLong ids =
+                new java.util.concurrent.atomic.AtomicLong(1L);
+
+        private final ForayAttendanceRuleServiceImpl service;
+
+        ServiceWithRuleLock() {
+            for (ForayAttendanceRuleDO rule : List.of(
+                    rule(2L, "rookie", ForayAttendanceRuleDO.APPLIES_TO_USERS, 0, 1800))) {
+                when(ruleMapper.selectByIdForUpdate(rule.getId())).thenReturn(rule);
+            }
+            when(ruleMapper.selectIdByGrade("rookie")).thenReturn(2L);
+            // 校验阶段会确认挂靠的用户真存在（否则 validateRuleSaveReqVO 抛「用户不存在」）
+            when(adminUserApi.getUserList(any())).thenReturn(CommonResult.success(List.of(user(USER_ID, "芋道"))));
+            when(targetMapper.selectListByRuleId(anyLong())).thenAnswer(invocation -> {
+                Long ruleId = invocation.getArgument(0);
+                synchronized (targets) {
+                    return targets.stream().filter(row -> ruleId.equals(row.getRuleId())).toList();
+                }
+            });
+            when(targetMapper.insert(any(ForayAttendanceRuleTargetDO.class))).thenAnswer(invocation -> {
+                ForayAttendanceRuleTargetDO row = invocation.getArgument(0);
+                row.setId(ids.getAndIncrement());
+                synchronized (targets) {
+                    // 真实库在这一步会撞 uk_rule_target：并发跑到底就会在这里炸
+                    for (ForayAttendanceRuleTargetDO existing : targets) {
+                        if (existing.getRuleId().equals(row.getRuleId())
+                                && existing.getTargetType().equals(row.getTargetType())
+                                && existing.getTargetId().equals(row.getTargetId())) {
+                            throw new org.springframework.dao.DuplicateKeyException(
+                                    "Duplicate entry for key 'uk_rule_target'");
+                        }
+                    }
+                    targets.add(row);
+                }
+                return 1;
+            });
+            when(targetMapper.deleteByIdSet(anyLong(), any())).thenAnswer(invocation -> {
+                Long ruleId = invocation.getArgument(0);
+                Collection<Long> idsToRemove = invocation.getArgument(1);
+                synchronized (targets) {
+                    int before = targets.size();
+                    targets.removeIf(row -> ruleId.equals(row.getRuleId()) && idsToRemove.contains(row.getId()));
+                    return before - targets.size();
+                }
+            });
+            // 包一层：同一规则 id 的 updateRule 排队执行（= 行锁的效果）
+            ForayAttendanceRuleServiceImpl delegate = new ForayAttendanceRuleServiceImpl() {
+                @Override
+                public void updateRule(ForayAttendanceRuleSaveReqVO reqVO) {
+                    Object lock = locks.computeIfAbsent(reqVO.getId(), k -> new Object());
+                    synchronized (lock) {
+                        super.updateRule(reqVO);
+                    }
+                }
+            };
+            ReflectionTestUtils.setField(delegate, "ruleMapper", ruleMapper);
+            ReflectionTestUtils.setField(delegate, "ruleTargetMapper", targetMapper);
+            ReflectionTestUtils.setField(delegate, "deptApi", deptApi);
+            ReflectionTestUtils.setField(delegate, "adminUserApi", adminUserApi);
+            this.service = delegate;
+        }
+
+        ForayAttendanceRuleSaveReqVO reqVO(Long ruleId) {
+            return saveReqWithId(ruleId);
+        }
     }
 
     // ==================== 辅助 ====================

@@ -173,7 +173,7 @@ class ForayAttendanceDutyAndRuleServiceTest {
     @Test
     @DisplayName("规则写入：更新不存在的档位报 ATTENDANCE_RULE_NOT_EXISTS，不静默成功")
     void updateRuleRejectsMissingRule() {
-        when(ruleMapper.selectById(99999L)).thenReturn(null);
+        when(ruleMapper.selectByIdForUpdate(99999L)).thenReturn(null);
         cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO reqVO =
                 new cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO();
         reqVO.setId(99999L);
@@ -189,7 +189,7 @@ class ForayAttendanceDutyAndRuleServiceTest {
     @Test
     @DisplayName("规则删除：默认档（grade=default 且 appliesTo=ALL）拒绝删除")
     void deleteRuleRejectsDefaultGrade() {
-        when(ruleMapper.selectById(1L)).thenReturn(ForayAttendanceRuleDO.builder()
+        when(ruleMapper.selectByIdForUpdate(1L)).thenReturn(ForayAttendanceRuleDO.builder()
                 .id(1L).grade("default").appliesTo(ForayAttendanceRuleDO.APPLIES_TO_ALL)
                 .requiredMinutesPerWeek(1800).status(0).build());
         cn.iocoder.yudao.framework.common.exception.ServiceException ex =
