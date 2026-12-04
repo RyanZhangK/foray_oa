@@ -46,8 +46,28 @@ public class ForayAttendanceWeekRespVO {
     @Schema(description = "本周有效分钟数", example = "1950")
     private Integer workedMinutes;
 
-    @Schema(description = "本周出勤要求（分钟，结算时规则快照）", example = "1800")
+    @Schema(description = "本周出勤要求（分钟，结算时规则快照；请假折算后的实际阈值）", example = "1440")
     private Integer requiredMinutesPerWeek;
+
+    /**
+     * 以下 5 个字段是「阈值分级」新增的（契约 §3），既有字段语义不变：
+     * {@code requiredMinutesPerWeek} 仍是<b>折算后的实际阈值</b>，{@code baseRequiredMinutes} 与它并列，是档位原值。
+     */
+
+    @Schema(description = "本周命中的档位键", example = "default")
+    private String grade;
+
+    @Schema(description = "命中依据：ALL / USER:12 / DEPT:103", example = "ALL")
+    private String matchedBy;
+
+    @Schema(description = "档位原值（未按请假折算，分钟）", example = "1800")
+    private Integer baseRequiredMinutes;
+
+    @Schema(description = "本周工作日（周一~周五）请假天数", example = "1")
+    private Integer leaveWorkdays;
+
+    @Schema(description = "命中的规则编号，兜底时为 0", example = "1")
+    private Long ruleId;
 
     @Schema(description = "本周出勤要求（小时）", example = "30.0000")
     private BigDecimal requiredHours;

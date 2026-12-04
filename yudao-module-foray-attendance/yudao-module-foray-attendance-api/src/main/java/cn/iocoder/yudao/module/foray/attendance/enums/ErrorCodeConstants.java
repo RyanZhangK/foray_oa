@@ -39,6 +39,12 @@ public interface ErrorCodeConstants {
 
     ErrorCode RULE_NOT_EXISTS = new ErrorCode(1_030_001_050, "考勤规则不存在");
     ErrorCode RULE_REQUIRED_MINUTES_INVALID = new ErrorCode(1_030_001_051, "周出勤要求必须大于 0 分钟");
+    // 阈值分级（契约 §4）：沿用规则子段（050 起）顺延，051 已被占用，从 052 续号，避开 DUTY=100 / WEEK=200 子段
+    ErrorCode ATTENDANCE_RULE_NOT_EXISTS = new ErrorCode(1_030_001_052, "考勤规则不存在");
+    ErrorCode ATTENDANCE_RULE_DEFAULT_CANNOT_DELETE = new ErrorCode(1_030_001_053, "默认档位不允许删除");
+    ErrorCode ATTENDANCE_RULE_TARGET_CONFLICT_IN_ALL = new ErrorCode(1_030_001_054,
+            "适用范围为「全部」时不允许挂靠具体人员或部门");
+    ErrorCode ATTENDANCE_RULE_GRADE_DUPLICATED = new ErrorCode(1_030_001_055, "档位键已存在");
 
     ErrorCode WEEK_START_INVALID = new ErrorCode(1_030_001_200, "考勤周起点不正确");
     ErrorCode WEEK_SUMMARY_NOT_EXISTS = new ErrorCode(1_030_001_201, "周结算记录不存在");
