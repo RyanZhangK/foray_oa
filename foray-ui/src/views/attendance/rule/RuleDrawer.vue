@@ -14,13 +14,7 @@
  */
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import type {
-  RuleAppliesTo,
-  RuleSaveVO,
-  RuleTargetType,
-  RuleTargetVO,
-  RuleVO,
-} from '@/api/attendance'
+import type { RuleAppliesTo, RuleSaveVO, RuleTargetType, RuleTargetVO, RuleVO } from '@/api/attendance'
 import { createRuleApi, updateRuleApi } from '@/api/attendance'
 import { getDeptSimpleListApi, type DeptSimpleVO } from '@/api/dept'
 import { getUserSimpleListApi, type UserSimpleVO } from '@/api/user'
@@ -46,6 +40,11 @@ const emit = defineEmits<{
   saved: [id: number | null]
 }>()
 
+/**
+ * 阈值两段输入。**允许为 null**：el-input-number 被清空时就是 null，这里如实保留 null，
+ * 不在输入阶段把它抹平成 0 —— 抹平会让「我清空了小时框」变成「我要 0 小时」，而用户多半是
+ * 想改个数字。null 在 validate() 里被拦下并给出明确提示，不走到 joinMinutes。
+ */
 interface FormState {
   name: string
   grade: string
@@ -57,6 +56,9 @@ interface FormState {
   remark: string
   targetIds: number[]
 }
+
+/** 档位键上限与后端 ForayAttendanceRuleSaveReqVO.grade 的 @Size(max = 32) / 建表 varchar(32) 一致 */
+const GRADE_MAX_LENGTH = 32
 
 function emptyForm(): FormState {
   return {
@@ -190,6 +192,11 @@ function onScopeChange() {
 
 /* ── 阈值：两段输入 → 分钟，旁边实时复述 ─────────────────────────────── */
 
+/**
+ * 两个框是否都填了数（清空 ≠ 0）。只认 number：null / undefined / NaN 一律算「没填」。
+ * 这是唯一一处能判断「用户清空了框」的地方，validate() 与回显文案都读它。
+ */
+const thresholdFilled = computed(() => Number.isFinite(form.hours) && Number.isFinite(form.minutes))
 const totalMinutes = computed(() => joinMinutes(form.hours, form.minutes))
 const thresholdTooLong = computed(() => totalMinutes.value > RULE_MINUTES_MAX)
 const thresholdTooShort = computed(() => totalMinutes.value < RULE_MINUTES_MIN)
@@ -201,19 +208,24 @@ const gradeTaken = computed(() => isGradeTaken(props.rules, form.grade, props.ru
 
 function validate(): boolean {
   fieldErrors.name = form.name.trim() ? '' : '给这个档取个名字，比如「新队员磨合期」。'
-  fieldErrors.grade =
-    !form.grade.trim()
-      ? '填一个稳定的英文键，比如 rookie。'
+  fieldErrors.grade = !form.grade.trim()
+    ? '填一个稳定的英文键，比如 rookie。'
+    : form.grade.trim().length > GRADE_MAX_LENGTH
+      ? `档位键最多 ${GRADE_MAX_LENGTH} 个字符，现在有 ${form.grade.trim().length} 个。`
       : /\s/.test(form.grade) || form.grade !== form.grade.toLowerCase()
         ? '键只用小写字母、数字和下划线，不能带空格。'
         : gradeTaken.value
           ? '这个键已经被别的档占用了，换一个。'
           : ''
-  fieldErrors.threshold = thresholdTooShort.value
-    ? '阈值至少 1 分钟。'
-    : thresholdTooLong.value
-      ? '阈值最多 168 小时（10080 分钟），也就是一整周。'
-      : ''
+  // 顺序要紧：先判「框被清空」，再判范围。清空时 totalMinutes 是 0，若不先拦，
+  // 用户会看到「阈值至少 1 分钟」——可他的意图是「我还没填」，提示词对不上动作。
+  fieldErrors.threshold = !thresholdFilled.value
+    ? '小时和分钟都要填；清空后请重新输入（要 0 就直接写 0，不用留空）。'
+    : thresholdTooShort.value
+      ? '阈值至少 1 分钟。'
+      : thresholdTooLong.value
+        ? '阈值最多 168 小时（10080 分钟），也就是一整周。'
+        : ''
   fieldErrors.targets =
     form.appliesTo === 'USERS' && !form.targetIds.length
       ? '选至少一个人，否则这个档不会对任何人生效。'
@@ -240,8 +252,11 @@ function buildPayload(): RuleSaveVO {
     status: form.status,
     targets,
   }
-  const remark = form.remark.trim()
-  if (remark) payload.remark = remark
+  // 备注：**永远显式带这个键**，不能用 `if (remark) payload.remark = remark`。
+  // 那种写法下「用户主动清空备注」会让键消失，而 PUT 是全量覆盖、后端把 reqVO.getRemark()
+  // 原样写进 DO —— null 会被 MyBatis-Plus 的 NOT_NULL 策略跳过，结果是旧备注原封不动留在库里，
+  // 用户以为清掉了。这里把空值统一成 null 显式提交，语义 = 「这条档位没有备注」。
+  payload.remark = form.remark.trim() || null
   if (isEdit.value && props.rule) payload.id = props.rule.id
   return payload
 }
@@ -306,7 +321,7 @@ const initialTargets = computed<RuleTargetVO[]>(() => props.rule?.targets ?? [])
         <div>
           <h2 class="form__title">{{ isEdit ? '编辑档位' : '新建档位' }}</h2>
           <p class="form__desc">
-            改完先回预览面板看这一周的结论，确认没有人的达标结果被你改反了，再保存。
+            保存前先回预览面板核对这一周的阈值与结论 —— 预览读的是库里现有配置，你填的改动保存后才生效。
           </p>
         </div>
         <button type="button" class="form__close" aria-label="关闭" @click="close">×</button>
@@ -321,9 +336,11 @@ const initialTargets = computed<RuleTargetVO[]>(() => props.rule?.targets ?? [])
 
         <label class="field">
           <span class="field__label">档位键</span>
-          <el-input v-model="form.grade" placeholder="比如：rookie" />
+          <!-- maxlength 在输入层就挡住超长，validate() 里的长度判断兜住粘贴 / 程序回填 -->
+          <el-input v-model="form.grade" :maxlength="GRADE_MAX_LENGTH" placeholder="比如：rookie" />
           <span class="field__hint">
-            稳定英文标识，存下来后不随名称改。默认档固定是 <code>default</code>，它必须覆盖全部人员。
+            稳定英文标识，存下来后不随名称改，最多 {{ GRADE_MAX_LENGTH }} 个字符。默认档固定是
+            <code>default</code>，它必须覆盖全部人员。
           </span>
           <span v-if="fieldErrors.grade" class="field__error" role="alert">{{ fieldErrors.grade }}</span>
         </label>
@@ -338,6 +355,7 @@ const initialTargets = computed<RuleTargetVO[]>(() => props.rule?.targets ?? [])
                 :max="168"
                 :step="1"
                 controls-position="right"
+                placeholder="必填"
                 aria-label="小时"
               />
               <span class="threshold__unit">小时</span>
@@ -349,16 +367,23 @@ const initialTargets = computed<RuleTargetVO[]>(() => props.rule?.targets ?? [])
                 :max="59"
                 :step="10"
                 controls-position="right"
+                placeholder="必填"
                 aria-label="分钟"
               />
               <span class="threshold__unit">分钟</span>
             </label>
           </div>
-          <p class="threshold__echo" :class="{ 'is-invalid': thresholdTooShort || thresholdTooLong }">
+          <!-- 清空后的回显不能写「= 0 分钟」：那正好就是被审查抓到的误导 -->
+          <p v-if="!thresholdFilled" class="threshold__echo threshold__echo--notice is-invalid" role="alert">
+            请把小时和分钟都填上（要 0 就写 0）。留空不会被当成 0 提交。
+          </p>
+          <p v-else class="threshold__echo" :class="{ 'is-invalid': thresholdTooShort || thresholdTooLong }">
             = {{ totalMinutes }} 分钟 · 每周 {{ formatRequiredMinutes(totalMinutes) }}
           </p>
           <span class="field__hint">填小时和分钟就够了，分钟数不用你换算。</span>
-          <span v-if="fieldErrors.threshold" class="field__error" role="alert">{{ fieldErrors.threshold }}</span>
+          <span v-if="fieldErrors.threshold" class="field__error" role="alert">{{
+            fieldErrors.threshold
+          }}</span>
         </fieldset>
 
         <fieldset class="field field--group">
@@ -415,12 +440,16 @@ const initialTargets = computed<RuleTargetVO[]>(() => props.rule?.targets ?? [])
                 <el-option v-for="dept in deptOptions" :key="dept.id" :label="dept.path" :value="dept.id" />
               </el-select>
             </div>
-            <span v-if="fieldErrors.targets" class="field__error" role="alert">{{ fieldErrors.targets }}</span>
+            <span v-if="fieldErrors.targets" class="field__error" role="alert">{{
+              fieldErrors.targets
+            }}</span>
             <ul v-if="selectedTargetNames.length" class="targets" aria-label="已选的挂靠对象">
               <li v-for="(name, index) in selectedTargetNames" :key="`${index}-${name}`">{{ name }}</li>
             </ul>
             <p v-if="!selectedTargetNames.length && initialTargets.length && isEdit" class="field__hint">
-              当前挂着 {{ initialTargets.length }} 个对象（{{ initialTargets.map((t) => t.targetName ?? t.targetId).join('、') }}），
+              当前挂着 {{ initialTargets.length }} 个对象（{{
+                initialTargets.map((t) => t.targetName ?? t.targetId).join('、')
+              }}），
               但它们的编号不在这次取到的名单里。保存会按上面已选框整体重写挂靠，直接保存会把这些挂靠清掉。
             </p>
           </template>
@@ -429,7 +458,13 @@ const initialTargets = computed<RuleTargetVO[]>(() => props.rule?.targets ?? [])
         <div class="row">
           <label class="field">
             <span class="field__label">优先级</span>
-            <el-input-number v-model="form.priority" :min="0" :max="9999" :step="1" controls-position="right" />
+            <el-input-number
+              v-model="form.priority"
+              :min="0"
+              :max="9999"
+              :step="1"
+              controls-position="right"
+            />
             <span class="field__hint">数字大的先算。同一个人命中多个档时，只按优先级最高的那个。</span>
           </label>
           <label class="field">
@@ -592,6 +627,13 @@ const initialTargets = computed<RuleTargetVO[]>(() => props.rule?.targets ?? [])
 
 .threshold__echo.is-invalid {
   color: var(--color-on-surface-fault);
+}
+
+/* 「清空了框」这条提示是一句话，不是数值回显：退出等宽数字，按正文错的排法走，
+   否则中文句子会被等宽字体的行长和字宽拖得像一行代码 */
+.threshold__echo--notice {
+  font-family: var(--font-sans);
+  line-height: var(--line-height-body);
 }
 
 .scope {

@@ -2,25 +2,39 @@
 /**
  * 效果预览面板 —— 改阈值之前先看见后果
  *
- * 队长最先要回答的问题是「我调到 28 小时以后，谁会因此变成不达标」。
  * 这里把后端算好的 rows 摊开，按两级高亮区分两种「不一样」：
  *
- *   主高亮（橙，行首竖条 + 名字变色）：结论会变的行 —— metRequired 与「当前生效配置」算出来的不同。
+ *   主高亮（行首竖条 + 名字变色）：结论会和已结算快照不同的行。
  *   次高亮（弱一档，只染阈值那一格）：本周阈值被请假折算过的行（requiredMinutes ≠ baseRequiredMinutes）。
  *
- * 两者的数据来源不同，不能混：
- *   - 「结论变没变」逐行没有字段，只能由后端在 summary.changedFromCurrent 里给总数（契约 §2.3），
- *     且它比的是「保存后的配置 vs 当前生效配置」。所以主高亮只在「改完并重载」之后才逐行出现，
- *     判断依据是后端在行的 metRequired 上给出的结论 + 这一行的当前结论对照；
- *   - 「是否被折算」是行内数据，随时可判。
- *   口径拿不到时（例如后端还没提供逐行对照字段），面板不猜：主高亮留空，
- *   并在底部说明「逐行差异以保存后的重载为准」，不拿折算当「结论会变」。
+ * 【对比基准的语义 —— 这块以前是被误导得最狠的地方，别再退回去】
+ *
+ *   - 预览行的 metRequired 是「按库里**现在**的档位配置算出来的结论」；
+ *   - metRequiredBefore 是「这一周**已经结算**的那份快照里的结论」（没有快照就是 null，不是 false）；
+ *   - baselineAvailable 回答的是「这一周有没有可比的快照」。
+ *
+ *   所以这一屏比较的是「现配置 vs 已结算快照」，**不是**「改前 vs 改后」。预览接口读的就是
+ *   库里现有配置，你还没保存，它根本不知道你要把阈值改成什么 —— 旧文案（「改完保存后重载就能看到
+ *   翻转」）承诺的能力后端从来没有提供过，已删。
+ *
+ *   没有基准时必须说「本周尚无结算基准，无法对比」，**绝不能**显示成「0 人会变」：
+ *   前者是「不知道」，后者是「确定没人变」，把未知渲染成 0 就是这次审查点名的误导。
+ *
+ *   baselineAvailable 优先信后端的布尔值（包括 false）；后端未提供该字段（老版本接口）时按
+ *   「这一周有没有一条 metRequiredBefore 是布尔值」兜底推导，同样不会把缺失当成「没有变化」。
+ *   逐行计数、筛选数字、行内标记三处都从 baselineAvailable 一路派生，不再用 changedCount > 0 反推。
  *
  * 数据只来自 GET /rule/effect-preview；接口没上线 / 没权限 / 结构不对时明确报错，不拿样例行顶。
  * baseRequiredMinutes 在历史快照里普遍为 NULL，所有比较都先判类型，不产生 NaN。
  */
 import { computed, onMounted, ref } from 'vue'
-import { DsBentoCard, DsEmptyState, DsSegmentedControl, DsStatusTag, type SegmentOption } from '@/components/ds'
+import {
+  DsBentoCard,
+  DsEmptyState,
+  DsSegmentedControl,
+  DsStatusTag,
+  type SegmentOption,
+} from '@/components/ds'
 import { getRuleEffectPreviewApi, type EffectPreviewRowVO, type EffectPreviewVO } from '@/api/attendance'
 import { ApiError } from '@/api/request'
 import { formatRequiredMinutes, formatWorkedMinutes, gradeLabel, thisWeekStartIso } from './helpers'
@@ -71,18 +85,22 @@ function friendlyError(error: unknown): string {
   const message = error instanceof Error && error.message ? error.message : ''
   if (error instanceof ApiError) {
     if (error.status === 404 || error.code === 404 || error.status === 501) return NOT_DEPLOYED
-    if (error.code === 403 || error.status === 403) return '当前账号没有查看效果预览的权限，找管理员开通 foray:attendance:rule:query。'
+    if (error.code === 403 || error.status === 403)
+      return '当前账号没有查看效果预览的权限，找管理员开通 foray:attendance:rule:query。'
   }
   return message || '请求没有完成，稍后再试。'
 }
 
 function onViewChange(value: string | number) {
+  if (value === 'changed' && !showDiff.value) return
   viewMode.value = value === 'changed' || value === 'adjusted' ? value : 'all'
 }
 
 function switchWeek(value: string | number) {
   if (String(value) === weekStart.value) return
   weekStart.value = String(value)
+  // 切周时「结论会变」这个视图可能不再可用（新的一周没有基准），统一退回「全部」
+  viewMode.value = 'all'
   void load()
 }
 
@@ -101,16 +119,21 @@ function isAdjusted(row: EffectPreviewRowVO): boolean {
 }
 
 /**
- * 主高亮：「结论会因此改变」。
+ * 主高亮：「现配置的结论和已结算快照不同」。
  *
- * 契约 §2.3 的 rows 字段里没有「当前生效配置下的结论」这一列，changedFromCurrent 又只是个总数，
- * 所以逐行差集在契约层面拿不到。这里认后端若额外给了逐行对照就用它（向后兼容、只读不请求），
- * 否则一律为 false —— 宁可不亮，也不能把「请了假」误标成「结论会变」。
+ * 逐行判断只用后端给的 metRequiredBefore：null / undefined（该周没结算、或老接口没有这个字段）
+ * 一律**不算变**——「不知道」不能被渲染成「没变」或「变了」中的任何一个结论。
+ * 真正的「没有基准」由 baselineAvailable 在面板层级统一说明，不靠逐行为 false 来表达。
  */
 function conclusionChanged(row: EffectPreviewRowVO): boolean {
-  const extra = row as EffectPreviewRowVO & { metRequiredBefore?: unknown }
-  if (typeof extra.metRequiredBefore === 'boolean') return extra.metRequiredBefore !== row.metRequired
-  return false
+  const before = row.metRequiredBefore
+  if (typeof before !== 'boolean') return false
+  return before !== row.metRequired
+}
+
+/** 这一行是否给出了快照结论（用来在行内标「无快照」，而不是默默按「没变」处理） */
+function hasBaseline(row: EffectPreviewRowVO): boolean {
+  return typeof row.metRequiredBefore === 'boolean'
 }
 
 type Facing = 'ok' | 'short' | 'shortLeave'
@@ -119,6 +142,8 @@ interface PreparedRow extends EffectPreviewRowVO {
   facing: Facing
   adjusted: boolean
   changed: boolean
+  /** 这一行有没有快照结论可对照 */
+  compared: boolean
 }
 
 const preparedRows = computed<PreparedRow[]>(() => {
@@ -126,7 +151,14 @@ const preparedRows = computed<PreparedRow[]>(() => {
   return rows.map((row) => {
     const leave = typeof row.leaveWorkdays === 'number' ? row.leaveWorkdays : 0
     const facing: Facing = row.metRequired ? 'ok' : leave > 0 ? 'shortLeave' : 'short'
-    return { ...row, leaveWorkdays: leave, facing, adjusted: isAdjusted(row), changed: conclusionChanged(row) }
+    return {
+      ...row,
+      leaveWorkdays: leave,
+      facing,
+      adjusted: isAdjusted(row),
+      changed: conclusionChanged(row),
+      compared: hasBaseline(row),
+    }
   })
 })
 
@@ -157,10 +189,58 @@ const visibleRows = computed(() => {
 const shortCount = computed(() => preparedRows.value.filter((row) => !row.metRequired).length)
 const adjustedCount = computed(() => preparedRows.value.filter((row) => row.adjusted).length)
 const changedCount = computed(() => preparedRows.value.filter((row) => row.changed).length)
-/** 后端是否给了逐行对照：没给时「结论会变」只存在于 summary 的总数里 */
-const rowDiffAvailable = computed(() => changedCount.value > 0)
 
 const summary = computed(() => preview.value?.summary ?? null)
+
+/**
+ * 这一周有没有对照基准（已结算快照）。
+ *
+ * 唯一来源：后端 summary.baselineAvailable。后端还没上线这个字段时（老版本接口）才回落到
+ * 「有没有任何一行的 metRequiredBefore 是布尔值」——那同样是在问「后端有没有给出快照结论」，
+ * 而不是「有没有人变」。旧代码用 `changedCount > 0` 推断「有没有对照字段」，
+ * 在「有基准、但恰好没人变」时会把整个维度判成不可用，正是审查 P1-2 指出的错误。
+ *
+ * 另外：summary.baselineAvailable === false 时，即便某行带了 metRequiredBefore（后端口径不一致），
+ * 也以 summary 的口径为准 —— 总账与明细打架时，页面信后端明确声明的那个布尔值。
+ */
+const baselineAvailable = computed<boolean>(() => {
+  const explicit = summary.value?.baselineAvailable
+  if (typeof explicit === 'boolean') return explicit
+  return preparedRows.value.some((row) => row.compared)
+})
+
+/** 有基准才谈「结论会变」：两种视图（筛选、计数、排序、文案）都从这里开关 */
+const showDiff = computed(() => baselineAvailable.value)
+
+/** 后端给的总数；没有基准时为 null —— 不是 0 */
+const changedFromCurrent = computed<number | null>(() => {
+  const value = summary.value?.changedFromCurrent
+  if (!baselineAvailable.value) return null
+  return typeof value === 'number' && Number.isFinite(value) ? value : changedCount.value
+})
+
+/**
+ * 筛选按钮。没有基准时「结论会变」这一项**不出现**（而不是显示 0）：
+ * 一个写着「结论会变 0」的按钮就是在说「确定没人会变」，可我们并不知道。
+ */
+const viewOptions = computed<SegmentOption[]>(() => {
+  const options: SegmentOption[] = [{ label: `全部 ${preparedRows.value.length}`, value: 'all' }]
+  if (showDiff.value) options.push({ label: `结论会变 ${changedCount.value}`, value: 'changed' })
+  options.push({ label: `已折算 ${adjustedCount.value}`, value: 'adjusted' })
+  return options
+})
+
+const emptyTitle = computed(() => {
+  if (viewMode.value === 'changed') return '没有人的结论会和结算快照不同。'
+  return '这一周没有需要展示的人。'
+})
+
+const emptyDescription = computed(() => {
+  if (viewMode.value === 'changed') {
+    return '这一周有结算快照，按现配置重算的结论与快照一致。改档位不会影响已结算的周。'
+  }
+  return '换到「全部」看完整名单，或选另一周。'
+})
 
 function facingOf(row: PreparedRow): { tone: 'ok' | 'attention'; label: string } {
   if (row.metRequired) return { tone: 'ok', label: '达标' }
@@ -189,7 +269,7 @@ function weekRangeLabel(weekStartDate: string | undefined, iso: string): string 
   <DsBentoCard
     title="效果预览"
     padding="sm"
-    description="按当前档位算这一周每个人的阈值与结论。改阈值前先在这里看清谁会被改反。"
+    description="按当前档位算这一周每个人的阈值与结论；若这一周已结算，再和快照结论对比一次。"
   >
     <template #actions>
       <DsSegmentedControl
@@ -213,27 +293,29 @@ function weekRangeLabel(weekStartDate: string | undefined, iso: string): string 
           <p class="preview__range">
             {{ weekRangeLabel(preview.weekStartDate, weekStart) }}
           </p>
+          <!-- 「结论会变」这一档没有基准时置灰并写明原因：数字不显示，避免被读成「0 人会变」 -->
           <DsSegmentedControl
             :model-value="viewMode"
-            :options="[
-              { label: `全部 ${preparedRows.length}`, value: 'all' },
-              { label: `结论会变 ${changedCount}`, value: 'changed' },
-              { label: `已折算 ${adjustedCount}`, value: 'adjusted' },
-            ]"
+            :options="viewOptions"
             aria-label="显示哪些行"
             @update:model-value="onViewChange"
           />
         </div>
 
+        <!-- 没有结算基准：在列表上方明说，不留给用户去猜「为什么没有橙色标记」 -->
+        <div v-if="!showDiff" class="preview__nobaseline" role="status">
+          <p class="preview__nobaseline-title">本周尚无结算基准，无法对比。</p>
+          <p class="preview__nobaseline-text">
+            这里的结论是按库里现在的档位配置算的；要判断「会不会变」，得先有这一周的结算快照作对照。
+            等这一周结算后再回来，或在「周结算历史」里看已结算的周。
+          </p>
+        </div>
+
         <DsEmptyState
           v-if="!visibleRows.length"
           variant="inline"
-          :title="viewMode === 'changed' ? '没有人的结论会变。' : '这一周没有需要展示的人。'"
-          :description="
-            viewMode === 'changed'
-              ? '按当前保存的配置，逐行结论和现在一致。改完档位保存后回到这里再看一次。'
-              : '换到「全部」看完整名单，或选另一周。'
-          "
+          :title="emptyTitle"
+          :description="emptyDescription"
         />
 
         <ul v-else class="rows" role="list">
@@ -241,14 +323,19 @@ function weekRangeLabel(weekStartDate: string | undefined, iso: string): string 
             v-for="row in visibleRows"
             :key="row.userId"
             class="rows__item"
-            :class="{ 'is-short': !row.metRequired, 'is-changed': row.changed, 'is-adjusted': row.adjusted && !row.changed }"
+            :class="{
+              'is-short': !row.metRequired,
+              'is-changed': row.changed,
+              'is-adjusted': row.adjusted && !row.changed,
+            }"
           >
             <div class="rows__who">
               <span class="rows__name">{{ row.nickname }}</span>
               <span class="rows__meta">
                 {{ gradeLabel(row.grade) }} · {{ matchedLabel(row.matchedBy) }}
                 <template v-if="row.deptName"> · {{ row.deptName }}</template>
-                <span v-if="row.changed" class="rows__flag">结论会变</span>
+                <span v-if="row.changed" class="rows__flag">与快照不同</span>
+                <span v-else-if="showDiff && !row.compared" class="rows__flag rows__flag--muted">无快照</span>
               </span>
             </div>
             <div class="rows__nums">
@@ -278,23 +365,31 @@ function weekRangeLabel(weekStartDate: string | undefined, iso: string): string 
 
     <template v-if="summary && !errorMessage" #footer>
       <div class="summary">
-          <p class="summary__line">
-            共 <strong class="sf-num">{{ summary.total }}</strong> 人，
-            <strong class="sf-num">{{ summary.metAbove1800 }}</strong> 人出勤已满 30 小时；
-            按当前档位，<strong class="sf-num">{{ shortCount }}</strong> 人还差工时，其中
-            <strong class="sf-num">{{ adjustedCount }}</strong> 人本周被请假折算过阈值；
-            <strong class="sf-num" :class="{ 'is-changed': summary.changedFromCurrent > 0 }">
-              {{ summary.changedFromCurrent }}
-            </strong>
-            人的结论会和当前生效配置不同。
-          </p>
-          <p class="summary__note">
-            「30 小时」是固定参照线（出勤 ≥ 1800 分钟），不是按档位达标的人数。
-            <template v-if="!rowDiffAvailable">
-              当前接口只给出「结论会变」的总人数，没有逐行对照，所以列表里还没有橙色「结论会变」标记；
-              改完并保存、重新打开这一页后，新的结论就会成为对照基准。
-            </template>
-          </p>
+        <p class="summary__line">
+          共 <span class="sf-num">{{ summary.total }}</span> 人，
+          <span class="sf-num">{{ summary.metAbove1800 }}</span> 人出勤已满 30 小时； 按当前档位，<span
+            class="sf-num"
+            >{{ shortCount }}</span
+          >
+          人还差工时，其中 <span class="sf-num">{{ adjustedCount }}</span> 人本周被请假折算过阈值。
+        </p>
+        <!-- 有基准才报数字；没有基准时明说「无法对比」，不留一个 0 在那里被误读 -->
+        <p v-if="showDiff" class="summary__line">
+          与本周已结算快照相比，有
+          <strong class="sf-num" :class="{ 'is-changed': (changedFromCurrent ?? 0) > 0 }">{{
+            changedFromCurrent
+          }}</strong>
+          人的结论会不同（其中 <span class="sf-num">{{ changedCount }}</span> 人可在列表里直接看到）。
+          快照存的是结算当时的阈值，改档位不会改写已结算的周。
+        </p>
+        <p v-else class="summary__line summary__line--muted">
+          本周<b>尚无结算基准</b>，无法对比「结论会不会变」—— 不是 0 人，是还没有可比的对象。
+        </p>
+        <p class="summary__note">
+          「30 小时」是固定参照线（出勤 ≥ 1800 分钟），不是按档位达标的人数。本面板反映的是<b
+            >现配置 vs 已结算快照</b
+          >；你没保存的阈值改动不在其中，改完保存后再回来核对。
+        </p>
       </div>
     </template>
   </DsBentoCard>
@@ -475,13 +570,66 @@ function weekRangeLabel(weekStartDate: string | undefined, iso: string): string 
   color: var(--color-fg);
 }
 
-.summary__line strong {
-  font-weight: var(--font-weight-semi);
+/* 汇总句里的数字都带 .sf-num（等宽 tabular），这里只补颜色；
+   唯一的强调点是「与快照不同」的人数，用 strong + is-changed 拉开一档 */
+.summary__line .sf-num {
   color: var(--color-fg);
+}
+
+.summary__line strong.sf-num {
+  font-weight: var(--font-weight-semi);
 }
 
 .summary__line strong.is-changed {
   color: var(--color-on-surface-attention);
+}
+
+/* 「无法对比」是一句说明而不是告警：压低对比度，不让它抢走「谁还差工时」这个主结论 */
+.summary__line--muted {
+  color: var(--color-fg-secondary);
+}
+
+.summary__line--muted b {
+  color: var(--color-fg);
+  font-weight: var(--font-weight-medium);
+}
+
+/* 没有结算基准时的面板级提示：与错误态同构但用中性色 —— 这不是失败，是数据还没到时候 */
+.preview__nobaseline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+
+.preview__nobaseline-title {
+  margin: 0;
+  font-size: var(--font-size-12);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-fg);
+}
+
+.preview__nobaseline-text {
+  margin: 0;
+  max-width: var(--measure);
+  font-size: var(--font-size-11);
+  line-height: var(--line-height-body);
+  color: var(--color-fg-secondary);
+}
+
+/* 「无快照」标记比「与快照不同」弱一档：它表示这一行没参与对比，不是结论变了 */
+.rows__flag--muted {
+  color: var(--color-fg-secondary);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-line);
+}
+
+.summary__note b {
+  color: var(--color-fg);
+  font-weight: var(--font-weight-medium);
 }
 
 .summary__note {

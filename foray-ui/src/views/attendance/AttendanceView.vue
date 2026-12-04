@@ -13,11 +13,18 @@
  * 补卡：周表点某天 / 点「补卡」都开同一个 AttendancePunchDialog（新增补录走 /punch，更正走 /punch/{id}/correction）。
  * 布局：宽屏两列（主栏 + 288px 侧栏），<1280 一列，断点由 JS 算（scoped 媒体查询在本工程里不稳定）。
  *
- * 规则落点：数值一律 SF Mono tabular；时长「Xh Ym」（formatSpan）；状态色只出现在结论上。
+ * 规则落点：数值一律 SF Mono tabular；**时长**「Xh Ym」（formatSpan）；**阈值**「X 小时 Y 分钟」
+ * （helpers.formatRequiredMinutes，与档位说明同一口径）；状态色只出现在结论上。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { DsEmptyState, DsPageHeader, DsSegmentedControl, DsStatusTag, type SegmentOption } from '@/components/ds'
+import {
+  DsEmptyState,
+  DsPageHeader,
+  DsSegmentedControl,
+  DsStatusTag,
+  type SegmentOption,
+} from '@/components/ds'
 import {
   getDutyOfDayApi,
   getMyLeavePageApi,
@@ -47,7 +54,15 @@ import AttendanceWeekTable from './AttendanceWeekTable.vue'
 import AttendanceHistory from './AttendanceHistory.vue'
 import AttendanceSide from './AttendanceSide.vue'
 import AttendancePunchDialog from './AttendancePunchDialog.vue'
-import { isMet, minutesBetween, nextPunchAction, weekGradeNote, weekMinutes, weekProgress } from './helpers'
+import {
+  formatRequiredMinutes,
+  isMet,
+  minutesBetween,
+  nextPunchAction,
+  weekGradeNote,
+  weekMinutes,
+  weekProgress,
+} from './helpers'
 
 const { mockMode } = useMockMode()
 const userStore = useUserStore()
@@ -101,15 +116,23 @@ const progress = computed(() =>
   week.value ? weekProgress(week.value) : { minutes: 0, required: 0, remaining: 0, ratio: 0, percent: 0 },
 )
 /**
- * 页头里「每周 X 达标」。
+ * 页头里「每周 X 应出勤」。
  * 取档位原值（baseRequiredMinutes，请假前的阈值），不取折算后的值 —— 页头说「这周按什么标准」，
  * 折算后的差额由下面的档位说明交代，两处不打架。0 是合法阈值（长期请假档），照常显示。
  * 拿不到数（负数 / 非数字 / 接口没给档位字段）时退回中性措辞。
+ *
+ * 单位口径：页头这行与紧挨着的 gradeNote（「本周要求 X（你属于「Y」档……）」）说的都是**阈值**，
+ * 必须同一种写法 —— 旧代码这里用 formatSpan 出「30h 0m」、下一行出「30 小时」，同一屏两种单位。
+ * 所以改成 weekGradeNote 用的那个 formatRequiredMinutes（「X 小时 Y 分钟」）。
+ * window 越大越要一致：页头下方的「还差 Xh Ym」是**工作时长**，那是 formatSpan 的地盘，两者不该混。
  */
 const requiredText = computed(() => {
   if (!week.value) return null
-  const base = typeof week.value.baseRequiredMinutes === 'number' ? week.value.baseRequiredMinutes : progress.value.required
-  return Number.isFinite(base) && base >= 0 ? formatSpan(base) : null
+  const base =
+    typeof week.value.baseRequiredMinutes === 'number'
+      ? week.value.baseRequiredMinutes
+      : progress.value.required
+  return Number.isFinite(base) && base >= 0 ? formatRequiredMinutes(base) : null
 })
 /** 档位说明：本周要求 X（你属于「Y」档，本周请假 N 天，折算为 Z） */
 const gradeNote = computed(() => weekGradeNote(week.value))
@@ -232,10 +255,7 @@ async function loadPunches() {
     const page = await getMyPunchPageApi({
       pageNo: 1,
       pageSize: 50,
-      punchTime: [
-        `${weekStartIso.value}T00:00:00`,
-        `${toISODate(addDays(weekStart.value, 6))}T23:59:59`,
-      ],
+      punchTime: [`${weekStartIso.value}T00:00:00`, `${toISODate(addDays(weekStart.value, 6))}T23:59:59`],
     })
     if (seq !== punchSeq) return
     punches.value = page.list ?? []
@@ -398,7 +418,7 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
       title="考勤"
       :description="
         requiredText
-          ? `每周 ${requiredText} 达标，按七天分天记录；只签到没签退的那天会标出来。`
+          ? `每周应出勤 ${requiredText}，按七天分天记录；只签到没签退的那天会标出来。`
           : '按七天分天记录；只签到没签退的那天会标出来。'
       "
       :notice="noticeText"
@@ -497,7 +517,9 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
             <li>只签到没签退的那天算「未闭合」，时长不计，补上签退才进周合计。</li>
             <li>请假当天不计异常，也不计缺勤。</li>
             <li>
-              周日 23:59 结算，达到本周要求（{{ requiredText ?? '按你所在档位' }}）就算达标；结算之后数字不再变。
+              周日 23:59 结算，出勤达到本周要求（{{
+                requiredText ?? '按你所在档位'
+              }}）就算达标；结算之后数字不再变。
             </li>
           </ul>
         </section>

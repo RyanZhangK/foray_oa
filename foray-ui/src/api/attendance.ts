@@ -323,7 +323,15 @@ export interface RuleVO {
   targets: RuleTargetVO[]
 }
 
-/** POST / PUT 的请求体；id 只在 PUT 时填 */
+/**
+ * POST / PUT 的请求体；id 只在 PUT 时填。
+ *
+ * `remark` 用 `string | null` 与 `RuleVO.remark` 对齐：PUT 是全量覆盖，后端 `updateRule`
+ * 直接把 `reqVO.getRemark()` 写进 DO，而 MyBatis-Plus 默认的 NOT_NULL 更新策略会**跳过 null 字段**——
+ * 也就是说「省略 remark」并不会把备注清空，只会让库里那句旧备注悄悄留着。
+ * 「清空备注」只能靠显式传 `null` 表达（空串也能落库，但 null 与 RuleVO 的「没有备注」语义一致），
+ * 所以调用方不能因为值是 falsy 就把这个键丢掉，见 RuleDrawer.buildPayload。
+ */
 export interface RuleSaveVO {
   id?: number
   name: string
@@ -332,7 +340,7 @@ export interface RuleSaveVO {
   appliesTo: RuleAppliesTo
   priority: number
   status: number
-  remark?: string
+  remark?: string | null
   /** 只传 targetType + targetId；appliesTo='ALL' 时必须为空数组 */
   targets: Array<Pick<RuleTargetVO, 'targetType' | 'targetId'>>
 }
@@ -355,7 +363,14 @@ export interface EffectPreviewRowVO {
   leaveWorkdays: number
   /** 本周已出勤分钟 */
   workedMinutes: number
+  /** 按库里**现在**的档位配置（含请假折算）算出来的结论 */
   metRequired: boolean
+  /**
+   * 这一周**已结算快照**里的结论，用来和 metRequired 对照。
+   * **未结算时为 null —— 不是 false**（false 表示快照里「未达标」，与「没有快照」是两回事）。
+   * 后端字段仍在调整中（可能改名），前端所有读取都做了类型收窄，字段缺席时按「无快照」处理。
+   */
+  metRequiredBefore?: boolean | null
 }
 
 /** GET /foray/attendance/rule/effect-preview 的响应 */
@@ -368,8 +383,20 @@ export interface EffectPreviewVO {
     total: number
     /** 出勤分钟 >= 1800 的人数（参照数字，不是「按档位达标的人数」） */
     metAbove1800: number
-    /** 与当前生效配置相比，metRequired 发生变化的人数 */
+    /**
+     * 「现配置结论」与「已结算快照结论」不同的人数。
+     * **不含「改前 vs 改后」的语义**：预览接口读的就是库里现有配置，它并不知道用户还没保存的改动。
+     * 没有对照基准时这个数字没有意义，页面据此不渲染它（见 baselineAvailable）。
+     */
     changedFromCurrent: number
+    /**
+     * 这一周有没有对照基准（已结算快照）。
+     *
+     * 后端正在补这个字段（并行进行）。**在前端看来它的缺席本身就是信息**：
+     * 老版本接口不返回它 → 页面回落到「逐行 metRequiredBefore 是否为布尔值」推导，并且
+     * 绝不用 `changedFromCurrent > 0` 反推「有没有基准」——那会把「有基准、只是没人变」误判成没有基准。
+     */
+    baselineAvailable?: boolean
   }
 }
 

@@ -3,7 +3,7 @@
  * 档位列表 —— 页面主体
  *
  * 三件事按「先看、再看后果、最后才改」的顺序排：
- *   1. 预览面板放最上面：改任何档之前，先看清这一周谁达标、谁会被改反；
+ *   1. 预览面板放最上面：按现配置看清这一周谁达标，已结算的周再和快照对一次；
  *   2. 表格：阈值一律带单位（30 小时 30 分钟），不把 1800 这种分钟数甩给用户；
  *   3. 默认档覆盖全部人员，删不掉 —— 按钮一开始就是灰的，悬停说明原因，不让用户点了才知道。
  */
@@ -16,6 +16,7 @@ import RuleEffectPreview from './RuleEffectPreview.vue'
 import RuleDrawer from './RuleDrawer.vue'
 import {
   formatRequiredMinutes,
+  gradeLabel,
   isUndeletable,
   ruleStatusLabel,
   targetSummary,
@@ -85,8 +86,9 @@ function onSaved() {
 async function remove(rule: RuleVO) {
   if (isUndeletable(rule) || deletingId.value !== null) return
   try {
+    // 档位用中文名（gradeLabel），同时把键放在括号里：中文名认人，键认库，两者都在才不至于删错
     await ElMessageBox.confirm(
-      `删除「${rule.name}」（${rule.grade}）？挂在它上面的人会回落到下一个命中的档；如果没人接得住，就回到后端的兜底阈值。`,
+      `删除「${rule.name}」（${gradeLabel(rule.grade)} · ${rule.grade}）？挂在它上面的人会回落到下一个命中的档；如果没人接得住，就回到后端的兜底阈值。`,
       '删除档位',
       { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
     )
@@ -119,7 +121,7 @@ onMounted(() => {
     <DsPageHeader
       title="出勤阈值档位"
       description="同一家公司里，新人和老队员的要求可以不一样。每个档给一个每周阈值和一批适用对象，系统按优先级挑出每个人该按哪个档算。"
-      notice="调整阈值请先看下方「效果预览」：它按当前档位算这一周每个人的结论，改之前就能看见谁会被改反。"
+      notice="「效果预览」按当前档位算这一周每个人的结论；这一周已结算时，还会标出与结算快照不同的那些人。"
     >
       <template #actions>
         <el-button :loading="loading" @click="load">刷新</el-button>
@@ -156,7 +158,9 @@ onMounted(() => {
         v-else-if="!visibleRules.length"
         :title="rules.length ? '这个状态下没有档位。' : '还没有配置任何档位。'"
         :description="
-          rules.length ? '换一个筛选，或者新建一个档。' : '所有人先按后端的兜底阈值算。建第一个档，把要求写到系统里。'
+          rules.length
+            ? '换一个筛选，或者新建一个档。'
+            : '所有人先按后端的兜底阈值算。建第一个档，把要求写到系统里。'
         "
         action-text="新建档位"
         @action="openCreate"
@@ -165,7 +169,11 @@ onMounted(() => {
       <div v-else class="table-wrap">
         <table class="rule-table">
           <caption>
-            共 {{ visibleRules.length }} 个档位。选「全部人员」的档位不挂靠具体对象。
+            共
+            {{
+              visibleRules.length
+            }}
+            个档位。选「全部人员」的档位不挂靠具体对象。
           </caption>
           <thead>
             <tr>
@@ -183,9 +191,17 @@ onMounted(() => {
             <tr v-for="rule in visibleRules" :key="rule.id" :class="{ 'is-inactive': rule.status !== 0 }">
               <td>
                 <span class="rule-table__name">{{ rule.name }}</span>
-                <span v-if="rule.remark" class="rule-table__remark" :title="rule.remark">{{ rule.remark }}</span>
+                <span v-if="rule.remark" class="rule-table__remark" :title="rule.remark">{{
+                  rule.remark
+                }}</span>
               </td>
-              <td><code class="rule-table__grade">{{ rule.grade }}</code></td>
+              <!-- 列表页与预览页读同一个 gradeLabel：中文名认人，原键认库。未知键由 gradeLabel 原样回落，不猜 -->
+              <td>
+                <span class="rule-table__grade-label">{{ gradeLabel(rule.grade) }}</span>
+                <code v-if="gradeLabel(rule.grade) !== rule.grade" class="rule-table__grade">{{
+                  rule.grade
+                }}</code>
+              </td>
               <td class="is-num">
                 <span class="sf-num">{{ formatRequiredMinutes(rule.requiredMinutesPerWeek) }}</span>
               </td>
@@ -196,7 +212,9 @@ onMounted(() => {
                   {{ rule.targets?.length ?? 0 }} {{ rule.appliesTo === 'USERS' ? '人' : '个部门' }}
                 </template>
               </td>
-              <td class="is-num"><span class="sf-num">{{ rule.priority }}</span></td>
+              <td class="is-num">
+                <span class="sf-num">{{ rule.priority }}</span>
+              </td>
               <td><DsStatusTag :tone="statusTone(rule)" :label="ruleStatusLabel(rule.status)" /></td>
               <td class="is-actions">
                 <el-button size="small" text @click="openEdit(rule)">编辑</el-button>
@@ -348,7 +366,14 @@ onMounted(() => {
   color: var(--color-fg-secondary);
 }
 
+.rule-table__grade-label {
+  display: block;
+  color: var(--color-fg);
+}
+
 .rule-table__grade {
+  display: block;
+  margin-top: 2px;
   font-family: var(--font-mono);
   font-size: var(--font-size-11);
   color: var(--color-fg-secondary);
