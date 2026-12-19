@@ -100,6 +100,8 @@ CREATE TABLE IF NOT EXISTS `bpm_oa_leave` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='OA 请假申请';
 
+-- 注意：form_fields/simple_model 原为 varchar(5000/10000)，utf8mb4 下整行最大字节超过 MySQL 65535 限制
+-- （ERROR 1118: Row size too large），因此使用 text（大字段行外存储），语义不变。
 CREATE TABLE IF NOT EXISTS `bpm_process_definition_info` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `process_definition_id` varchar(64) NOT NULL,
@@ -111,10 +113,10 @@ CREATE TABLE IF NOT EXISTS `bpm_process_definition_info` (
   `form_type` tinyint DEFAULT NULL,
   `form_id` bigint DEFAULT NULL,
   `form_conf` varchar(1000) DEFAULT NULL,
-  `form_fields` varchar(5000) DEFAULT NULL,
+  `form_fields` text DEFAULT NULL,
   `form_custom_create_path` varchar(255) DEFAULT NULL,
   `form_custom_view_path` varchar(255) DEFAULT NULL,
-  `simple_model` varchar(10000) DEFAULT NULL,
+  `simple_model` text DEFAULT NULL,
   `visible` bit(1) NOT NULL DEFAULT b'1',
   `sort` bigint DEFAULT NULL,
   `start_user_ids` varchar(255) DEFAULT NULL,

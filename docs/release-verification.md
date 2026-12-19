@@ -7,7 +7,8 @@
 - 状态：**待证（隔离构建待重跑）**。截至 2026-12-19，本机 `docker compose config -q` 通过（基础模板与 NAS 覆盖层）；
   Docker 构建/启动/恢复演练未在本机执行（无 Docker daemon 权限）。Actions run `50467423686`（`88c93bf`）已跑到
   「后端镜像干净构建（验收命令）」并失败：Dockerfile 构建阶段未把根 `lombok.config` 拷入容器，`accessors.chain=true`
-  失效导致链式 setter 编译报错（`void cannot be dereferenced`）。已修复 Dockerfile 并待 Captain 重推验证分支重跑；
+  失效导致链式 setter 编译报错（`void cannot be dereferenced`）。已修复 Dockerfile；重跑 run `50480830333`（`a187032`）已通过镜像构建与 Compose 健康检查，
+  演练因 `01-yudao-bpm-schema.sql` 的 `ERROR 1118 Row size too large` 失败（已改为 text），待再次重推重跑；
   历史 run 不替代本次。
 
 ## 1. 自动验证入口
@@ -132,10 +133,10 @@
 | shell 脚本语法 | 通过 | `bash -n docker/fetch-platform-schema.sh docker/verify/release-drill.sh` |
 | init 副本一致性 | 通过 | 六个 `foray_*.sql` 与 `sql/mysql/` `cmp` 无差异（2026-12-19） |
 | 脱敏 | 通过（仓库当前树） | `.env.nas.example` 无真实地址/主机名/路径；README 用 `<NAS_HOST>`/`<server-host>`/`/path/to/foray-oa` 占位；见 `security-baseline-checklist.md` B4/B5 |
-| Docker 镜像构建 | **待证（失败已修，待重跑）** | 本机 Docker daemon 权限被拒（`permission denied while trying to connect to the docker API`）；Actions run `50467423686` 在 step「后端镜像干净构建（验收命令）」失败，原因是 Dockerfile 漏拷根 `lombok.config`；已补 `COPY lombok.config ./`，待重跑 |
-| Compose 栈启动/健康检查 | **待证** | 需 Actions 隔离 run 成功 |
-| 备份恢复/迁移/失败回滚 | **待证（隔离环境）** | 脚本已就绪；需 Actions 隔离 run 的 `recovery-drill.log` 与 `container-health.txt` |
-| GitHub Actions 实跑 | **待证（已跑一次失败）** | run `50467423686`（`88c93bf`）失败于后端镜像构建；修复后需 Captain 重推验证分支触发，历史 run 不替代本次 |
+| Docker 镜像构建 | **通过（Actions 隔离）** | run `50480830333`（`a187032`）step「后端镜像干净构建（验收命令）」、版本标签构建与前端镜像构建均成功；本机 Docker daemon 权限仍被拒 |
+| Compose 栈启动/健康检查 | **通过（Actions 隔离）** | run `50480830333` 临时 Compose 项目 4 容器均 `healthy`，见 `container-health.txt`/`compose-ps.txt` |
+| 备份恢复/迁移/失败回滚 | **待证（隔离环境）** | run `50480830333` 演练失败于 BPM 自动部署校验（`01-yudao-bpm-schema.sql` 行宽 `ERROR 1118`，后续 foray 表未建）；已改 text，待重跑 |
+| GitHub Actions 实跑 | **待证（构建/健康已过，演练失败已修）** | run `50480830333` 构建与 Compose 健康通过，演练失败；修复 `01-yudao-bpm-schema.sql` 后待重推重跑 |
 | OA-01/02 环境核验（轮换/HTTPS） | **待核** | 见 `security-baseline-checklist.md`；需另行授权在目标环境执行 |
 
 ### 4.1 脱敏扫描（2026-12-19，当前工作树）
@@ -160,8 +161,15 @@ grep -nE '([0-9]{1,3}\.){3}[0-9]{1,3}|/home/|/Users/|/volume[0-9]?/' $FILES | gr
 - 结果：`failure`。step 8 后端测试、step 9 前端构建成功；step 10「后端镜像干净构建（验收命令）」失败：
   `ApiAccessLogFilter.java:[120,17] void cannot be dereferenced` 等编译错误，根因是容器内缺少根 `lombok.config`
   （`lombok.accessors.chain=true` 未生效）。
-- 修复：`Dockerfile` 在 POM 缓存层 `COPY pom.xml ./` 后增加 `COPY lombok.config ./`（随本提交），未改业务代码；
-  根目录无 `.mvn` 等其它需额外 COPY 的构建配置。修复后待重推验证分支重跑，成功前本文件所有容器/DB 项保持`待证`。
+- 修复：`Dockerfile` 在 POM 缓存层 `COPY pom.xml ./` 后增加 `COPY lombok.config ./`，未改业务代码；
+  根目录无 `.mvn` 等其它需额外 COPY 的构建配置。
+- run `50480830333`（head `a187032`，`verify/issue-5`）：后端镜像干净构建、版本标签构建、前端镜像、compose 校验/启动全部成功，
+  4 个容器 `healthy`；隔离构建与健康检查取得证据。演练失败在 `release-drill.sh` 的 BPM 自动部署校验：
+  MySQL 初始化在 `01-yudao-bpm-schema.sql:103` 报 `ERROR 1118 (42000) Row size too large`（`bpm_process_definition_info`
+  的 `varchar(5000/10000)` 在 utf8mb4 下整行超过 65535 字节），导致 `bpm_process_definition_info` 及后续 `foray_*.sql`
+  未建表；server 日志 `Table 'foray_oa.bpm_process_definition_info' doesn't exist`、`foray_schedule_reminder` 不存在。
+- 修复：`docker/mysql/init/01-yudao-bpm-schema.sql` 将 `form_fields`、`simple_model` 改为 `text`（语义不变，大字段行外存储），
+  并在 `docker/mysql/init/README.md` 记录原因；待重新推送 verify 分支重跑恢复/迁移/失败回滚演练。
 
 **发布门禁结论：未通过（待证）**。本文件不把静态配置、脚本存在或历史成功记录当作运行证据。
 补证条件：Captain 将本分支推送到 `verify/**` / `verify-*`（或手动触发 `release-verify`），在 Actions 的隔离环境取得

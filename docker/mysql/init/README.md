@@ -12,6 +12,7 @@
    缺失时 `foray_*` 的菜单/模板种子会因找不到 `system_menu` 等表而失败。
 2. `01-yudao-bpm-schema.sql` —— Foray 采购审批所需的最小 BPM 兼容表（流程定义/实例、任务、表单、
    监听器、用户组、分类、OA 请假）。**不是完整 BPM 模块**；需要完整 BPM 能力时改用上游官方建表脚本。
+   `bpm_process_definition_info.form_fields` / `simple_model` 使用 `text` 而非 `varchar(5000/10000)`：utf8mb4 下整行字节超过 MySQL 65535 限制会导致初始化在 `ERROR 1118` 中止，后续 `foray_*.sql` 不会执行。
 3. `foray_attendance.sql` → `foray_procurement.sql` → `foray_schedule.sql`
    → `foray_schedule_menu.sql` → `foray_schedule_notify.sql` → `foray_single_tenant_cleanup.sql`
    —— 本仓库三个业务域的建表与种子。
