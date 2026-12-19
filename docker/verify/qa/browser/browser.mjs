@@ -380,8 +380,10 @@ async function scenarioOverview() {
   eq('概览在途列表只请求一次', pageReqs.length, 1)
   const statsReqs = statsRequests()
   eq('概览采购统计只请求一次（一次聚合）', statsReqs.length, 1)
-  const todoReqs = todoRequests()
-  eq('概览待办只请求一次', todoReqs.length, 1)
+  const allTodo = todoRequests()
+  const todoReqs = allTodo.filter(r => searchParamsOf(r.url).has('processDefinitionKey'))
+  eq('概览另查本人全部待办一次', allTodo.length - todoReqs.length, 1)
+  eq('概览采购待办只请求一次', todoReqs.length, 1)
   if (pageReqs[0]) {
     const q = searchParamsOf(pageReqs[0].url)
     eq('在途列表 pageNo=1', q.get('pageNo'), '1')
@@ -435,11 +437,13 @@ async function scenarioOverview() {
     eq('采购卡 footer 与未显示条数一致', procurement.footer, hidden > 0 ? `还有 ${hidden} 张，去采购看` : '')
   }
 
-  /* 待办卡（本周，默认范围） */
+  eq('待办范围默认为今天', (await readCard('todo')).checked, ['今天'])
+  await clickSegment('待办范围', '本周')
+  await page.waitSettled({ quietMs: 400 })
   const todoCard = await readCard('todo')
   truthy('本周待办卡片存在', todoCard)
   if (todoCard) {
-    eq('待办范围默认为本周', todoCard.checked, ['本周'])
+    eq('待办范围切换到本周', todoCard.checked, ['本周'])
     eq('待办卡 meta = 本周未完成数', todoCard.meta, oracle.todoMetaText(buckets.weekItems))
     const top = buckets.weekItems.slice(0, oracle.TODO_LIMIT.week)
     if (top.length) {
@@ -1020,7 +1024,7 @@ async function scenarioFaults() {
     eq('采购卡失败空态动作=重试', proc.emptyAction, '重试')
     const todo = await readCard('todo')
     eq('待办卡失败 meta 不冒充 0', todo.meta, '— 个未完成')
-    eq('待办卡失败空态标题', todo.emptyTitle, '本周待办暂未取到。')
+    eq('待办卡失败空态标题', todo.emptyTitle, '今天待办暂未取到。')
     eq('待办卡失败空态描述含后端原文', todo.emptyDesc, '日程接口挂了（没取到不等于没有待办）')
     eq('待办卡失败空态动作=重试', todo.emptyAction, '重试')
     const reminder = await readCard('reminder')
@@ -1037,7 +1041,7 @@ async function scenarioFaults() {
     eq('采购卡重试后行 = 在途前 4 条', procOk.rows.map((r) => r.no), inFlight.list.slice(0, 4).map((r) => r.applicationNo))
     eq('采购卡重试后空态消失', procOk.emptyTitle, '')
     await page.click('[data-card="todo"] .empty__action')
-    await page.waitFor(`(document.querySelector('[data-card="todo"] .empty__title')?.textContent || '').trim() !== '本周待办暂未取到。'`, { label: '待办卡重试恢复' })
+    await page.waitFor(`(document.querySelector('[data-card="todo"] .empty__title')?.textContent || '').trim() !== '今天待办暂未取到。'`, { label: '待办卡重试恢复' })
     await page.click('[data-card="reminder"] .empty__action')
     await page.waitFor(`(document.querySelector('[data-card="reminder"] .empty__title')?.textContent || '').trim() !== '最近提醒暂未取到。'`, { label: '提醒卡重试恢复' })
     await page.waitSettled({ quietMs: 500 })
@@ -1050,7 +1054,7 @@ async function scenarioFaults() {
     })
     const b2 = oracle.expectedScheduleBuckets(raw2, now2)
     const todoCard = await readCard('todo')
-    eq('待办卡重试后 meta = 本周未完成数', todoCard.meta, oracle.todoMetaText(b2.weekItems))
+    eq('待办卡重试后 meta = 今日未完成数', todoCard.meta, oracle.todoMetaText(b2.todayItems))
     eq('待办卡重试后空态消失', todoCard.emptyTitle, '')
     const remCard = await readCard('reminder')
     eq('提醒卡重试后行 = 全部未来前 2 条', remCard.rows.map((r) => r.title), b2.futureItems.slice(0, 2).map((i) => i.name))
@@ -1151,6 +1155,40 @@ async function scenarioFaults() {
 }
 
 /* ── 主流程 ───────────────────────────────────────────────────────────── */
+async function scenarioWorkbench() {
+  net.clear()
+  clearRequests()
+  const token = await loginAs(USERS.dept)
+  const button = `Array.from(document.querySelectorAll('button')).find(b => /^今日签[到退]$/.test(b.textContent.trim()))`
+  await page.waitFor(`!!(${button})`, { label: 'qa9002 今日打卡可用' })
+  const text = await page.eval(`(${button}).textContent.trim()`)
+  await page.clickText('button', text)
+  await page.waitFor(`document.querySelector('.el-message-box')?.textContent.includes('确认${text.slice(2)}？')`, { label: '明确确认动作' })
+  await shot('oa08-confirm.png')
+  await page.click('.el-message-box__btns button:not(.el-button--primary)')
+  await page.waitSettled({ quietMs: 500 })
+  const posts = () => reqs('/foray/attendance/punch').filter(r => r.method === 'POST').length
+  eq('取消不发打卡请求', posts(), 0)
+  await page.clickText('button', text)
+  await page.waitFor(`!!document.querySelector('.el-message-box__btns .el-button--primary')`, { label: '再次确认' })
+  await page.click('.el-message-box__btns .el-button--primary')
+  await page.waitSettled({ quietMs: 800 })
+  eq('确认仅发一次', posts(), 1)
+  const monday = oracle.toLocalDateTime(oracle.startOfWeek(new Date())).slice(0, 10)
+  clearRequests()
+  await page.clickText('a', '看本周缺口')
+  await page.waitFor(`location.pathname === '/attendance' && new URLSearchParams(location.search).get('weekStart') === '${monday}'`, { label: '落到本周考勤' })
+  await page.waitSettled({ quietMs: 500 })
+  check('周缺口按对应周查接口', reqs('/attendance/week/my').some(r => searchParamsOf(r.url).get('weekStart') === monday))
+  await page.goto('/overview')
+  const todos = await api.getData('/bpm/task/todo-page', token, { pageNo: 1, pageSize: 10 })
+  truthy('qa9002 有在途任务', todos.list.length)
+  await page.waitFor(`!!document.querySelector('a[href="/approvals?box=todo"]')`, { label: '我的待办入口' })
+  await page.click('a[href="/approvals?box=todo"]')
+  await page.waitFor(`location.pathname === '/approvals' && new URLSearchParams(location.search).get('box') === 'todo' && Array.from(document.querySelectorAll('[data-task-id]')).some(el => el.dataset.taskId === ${JSON.stringify(String(todos.list[0].id))})`, { label: '本人待办列表含真实任务' })
+  await shot('oa08-todo.png')
+}
+
 async function main() {
   mkdirSync(SHOTS_DIR, { recursive: true })
   log(`[browser] 开始：UI=${UI_URL} API=${API_URL} 证据目录=${EVIDENCE_DIR} Node=${process.version}`)
@@ -1190,6 +1228,7 @@ async function main() {
     await scenario('roles', '五身份实登与可见范围', scenarioRoles)
     await scenario('faults', '概览/采购失败态与重试清错', scenarioFaults)
 
+    if (process.env.OA_QA === 'true') await scenario('oa08', '工作台打卡与回跳', scenarioWorkbench)
     if (failedCount() === 0) log('\n====================================\nALL CHECKS PASSED')
     else log(`\n====================================\nFAILED CHECKS: ${failedCount()}`)
   } catch (error) {
@@ -1243,7 +1282,7 @@ function writeReports(exitCode) {
   lines.push(`- 环境：UI=${UI_URL}，API=${API_URL}，Node=${process.version}`)
   lines.push(`- 结果：${exitCode === 0 ? '通过' : exitCode === 2 ? '环境未就绪（未执行断言）' : '有断言失败'} · 通过 ${summary.passed} / 失败 ${summary.failed} / 共 ${summary.total}`)
   if (envError) lines.push(`- 环境错误：${envError}`)
-  lines.push('- 数据：全部为 QA 合成夹具；故障/乱序由 CDP 拦截请求模拟，浏览器脚本本身只读、未改库、未建身份。qa9002 的真实采购待办由 QA 前置 `prepare_browser.py` 预置（提交夹具单 30001 进审批中，见 QA 运行记录）。')
+  lines.push('- 数据：全部为 QA 合成夹具；故障/乱序由 CDP 拦截请求模拟，OA-08 在旧只读场景后确认一次打卡。qa9002 的真实采购待办由 QA 前置 `prepare_browser.py` 预置（提交夹具单 30001 进审批中，见 QA 运行记录）。')
   lines.push('')
   if (scenarios.length === 0) {
     lines.push('> 未执行任何场景（环境未就绪或致命错误），见 console.log。')

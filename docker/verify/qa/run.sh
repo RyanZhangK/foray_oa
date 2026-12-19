@@ -185,6 +185,13 @@ else
   log "第一阶段 API/DB 存在失败（exit=$API_RC）；ready 标志已就绪，继续收集浏览器诊断（最终仍将失败）"
 fi
 
+oa_api() {
+  TZ=Asia/Shanghai QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" python3 "$ROOT_DIR/docker/verify/qa/api/$1.py" "${@:2}"
+}
+if [[ ${GITHUB_REF_NAME:-} == verify/issue-6-* ]]; then
+  export OA_QA=true
+  oa_api oa08 before
+fi
 log "第二阶段：浏览器页面验收（$BROWSER_RUNNER）"
 set +e
 QA_EVIDENCE_DIR="$EVIDENCE_DIR/browser" \
@@ -205,4 +212,7 @@ if [ "$API_RC" -ne 0 ] || [ "$BROWSER_RC" -ne 0 ]; then
   fail "QA 未全部通过（api exit=$API_RC, browser exit=$BROWSER_RC）；证据已保留"
 fi
 
+if [[ ${OA_QA:-} == true ]]; then
+  oa_api oa08 after
+fi
 log "QA 全部通过（api + browser）"

@@ -7,7 +7,7 @@ on:
       - "foray-ui/**"
       - ".github/workflows/frontend-ci.yml"
   pull_request:
-    branches: [master, develop]
+    branches: [master, develop, fix/issue-5-reliability, "feat/issue-6-*"]
 
 concurrency:
   group: frontend-${{ github.ref }}
