@@ -32,6 +32,7 @@ import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRule
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -96,6 +97,15 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
 
     @Resource
     private ForayAttendanceDutyService dutyService;
+
+    /**
+     * 自身代理：settleUsers / settleSingleUser / getMyWeek / recalculateSettledUserWeeks 内部调用
+     * settleUserWeek 时必须经过 Spring 事务代理。若用 this 直调，{@code @Transactional} 会被绕过，
+     * summary 与 7 行 dayRow 不在同一事务（R2）。@Lazy 用于打破自引用循环依赖。
+     */
+    @Resource
+    @Lazy
+    private ForayAttendanceWeekService self;
 
     // ==================== 单用户结算 ====================
 
@@ -389,7 +399,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         for (Long userId : userIds) {
             try {
                 ForayAttendanceWeeklySummaryDO before = summaryMapper.selectLatestByUserIdAndWeekStart(userId, start);
-                ForayAttendanceWeeklySummaryDO after = settleUserWeek(userId, start, source);
+                ForayAttendanceWeeklySummaryDO after = self.settleUserWeek(userId, start, source);
                 boolean isReused = before != null && after != null && before.getId() != null
                         && before.getId().equals(after.getId());
                 ForayAttendanceSettleResultRespVO.Item item = new ForayAttendanceSettleResultRespVO.Item(
@@ -547,7 +557,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         try {
             // 「新增 or 复用」用调用前后最新版本 id 是否变化判断，与整租户结算同一口径
             ForayAttendanceWeeklySummaryDO before = summaryMapper.selectLatestByUserIdAndWeekStart(userId, start);
-            ForayAttendanceWeeklySummaryDO after = settleUserWeek(userId, start, source);
+            ForayAttendanceWeeklySummaryDO after = self.settleUserWeek(userId, start, source);
             boolean reused = before != null && before.getId() != null && before.getId().equals(after.getId());
             respVO.setCreatedVersions(reused ? 0 : 1);
             respVO.setReusedVersions(reused ? 1 : 0);
@@ -584,14 +594,15 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
             // settle 是幂等的：指纹未变直接复用已有版本，所以刷新页面不会涨版本号。
             // 读时自动结算场景：无版本→1 正常周结算；已有版本且指纹变化→3 变更重算；复用无场景。
             ForayAttendanceWeeklySummaryDO before = summaryMapper.selectLatestByUserIdAndWeekStart(userId, start);
-            ForayAttendanceWeeklySummaryDO after = settleUserWeek(userId, start, ForayAttendanceSettlementSourceEnum.MANUAL.getSource());
+            ForayAttendanceWeeklySummaryDO after = self.settleUserWeek(userId, start, ForayAttendanceSettlementSourceEnum.MANUAL.getSource());
             if (after != null && (before == null || before.getId() == null || !before.getId().equals(after.getId()))) {
                 settleScene = before == null ? ForayAttendanceSettleSceneEnum.NORMAL.getScene()
                         : ForayAttendanceSettleSceneEnum.CHANGE_RECALC.getScene();
             }
         } catch (Exception ex) {
             // settle 失败（规则缺失、数据脏、并发冲突）时降级为下面的只读预览：看得到数字，
-            // 但明确 settled=false。settleUserWeek 自身带事务，异常已回滚，这里只是读取。
+            // 但明确 settled=false。调用经 self 代理进入 settleUserWeek，其 @Transactional 生效，
+            // summary 与逐日 7 行同一事务，异常时整体回滚，这里只是读取已提交的旧版本。
             log.warn("[getMyWeek][用户({}) 周({}) 实时结算失败，降级为只读预览]", userId, start, ex);
         }
         ForayAttendanceWeekRespVO view = buildWeekView(userId, start);

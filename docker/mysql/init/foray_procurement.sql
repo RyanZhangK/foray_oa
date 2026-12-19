@@ -136,6 +136,8 @@ CREATE TABLE IF NOT EXISTS `foray_procurement_code_seq`
 --    父菜单 id 25700；按钮权限码：
 --      foray:procurement:query / create / update / delete / submit / cancel / purchase / close
 --      foray:procurement:invoice:create / delete / query
+--      foray:procurement:reconcile（OA-06 审批对账，仅声明、不绑定真实角色；已登记的库见
+--      foray_procurement_reconcile.sql，两者保持一致）
 --    审批动作不设本模块权限码：审批权由 BPM 流程「发起人部门负责人」候选人策略授予，
 --    维护员即便拥有 update 权限也无法代替组长审批（前端不可直写 business_status）。
 -- ----------------------------------------------------------------------------
@@ -167,6 +169,8 @@ VALUES (25700, '采购管理', '', 1, 60, 0, '/foray/procurement', 'ep:shopping-
         NOW(), 'admin', NOW(), b'0'),
        (25709, '采购申请关闭', 'foray:procurement:close', 3, 8, 25701, '', '', '', NULL, 0, b'1', b'1', b'1', 'admin',
         NOW(), 'admin', NOW(), b'0'),
+       (25710, '采购审批对账', 'foray:procurement:reconcile', 3, 9, 25701, '', '', '', NULL, 0, b'1', b'1', b'1',
+        'admin', NOW(), 'admin', NOW(), b'0'),
        (25720, '发票管理', 'foray:procurement:invoice:query', 2, 2, 25700, 'invoice', 'ep:tickets',
         'foray/procurement/invoice/index', 'ForayProcurementInvoice', 0, b'1', b'1', b'1', 'admin', NOW(), 'admin',
         NOW(), b'0'),
@@ -181,6 +185,8 @@ VALUES (25700, '采购管理', '', 1, 60, 0, '/foray/procurement', 'ep:shopping-
 -- 6. 角色授权
 --    角色 1 超级管理员（超级管理员本身拥有全部权限，这里不重复授权）；
 --    「采购维护员」角色（code = foray_procurement）只拿维护类权限，不含任何审批/下载越权能力。
+--    默认也不含业务写 submit / cancel / purchase / close（OA-07 / D3：维护不含审批，也不默认业务写）；
+--    需要时由管理员在「角色管理」显式授权。foray:procurement:reconcile 同样不绑定该角色。
 --
 --    data_scope 取 DataScopeEnum 的 3（本部门）而非 1（全部数据）：
 --    维护员只该看到本部门的采购申请，否则任何持有 foray:procurement:query 的人
@@ -196,7 +202,7 @@ INSERT INTO `system_role_menu` (`role_id`, `menu_id`, `creator`, `create_time`, 
                                 `tenant_id`)
 SELECT 25700, m.`id`, 'admin', NOW(), 'admin', NOW(), b'0', 1
 FROM `system_menu` m
-WHERE m.`id` IN (25700, 25701, 25702, 25703, 25704, 25705, 25706, 25707, 25708, 25709, 25720, 25721, 25722, 25723)
+WHERE m.`id` IN (25700, 25701, 25702, 25703, 25704, 25705, 25720, 25721, 25722, 25723)
   AND NOT EXISTS(SELECT 1
                  FROM `system_role_menu` rm
                  WHERE rm.`role_id` = 25700

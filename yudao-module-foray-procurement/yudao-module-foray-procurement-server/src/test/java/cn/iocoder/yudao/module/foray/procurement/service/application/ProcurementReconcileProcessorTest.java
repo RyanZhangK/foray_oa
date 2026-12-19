@@ -22,6 +22,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DuplicateKeyException;
 
 import java.util.List;
@@ -66,9 +73,38 @@ class ProcurementReconcileProcessorTest {
     @InjectMocks
     private ProcurementReconcileProcessor processor;
 
+    private RecordingTransactionManager transactionManager;
+
     @BeforeEach
     void setUp() {
         TenantContextHolder.setTenantId(TENANT_ID);
+        transactionManager = new RecordingTransactionManager();
+        ReflectionTestUtils.setField(processor, "transactionTemplate", new TransactionTemplate(transactionManager));
+    }
+
+    /**
+     * 可观测的事务管理器：只记录 begin/commit/rollback 次数，不连库。
+     */
+    private static final class RecordingTransactionManager implements PlatformTransactionManager {
+        private int begun;
+        private int commits;
+        private int rollbacks;
+
+        @Override
+        public TransactionStatus getTransaction(TransactionDefinition definition) {
+            begun++;
+            return new SimpleTransactionStatus();
+        }
+
+        @Override
+        public void commit(TransactionStatus status) {
+            commits++;
+        }
+
+        @Override
+        public void rollback(TransactionStatus status) {
+            rollbacks++;
+        }
     }
 
     @AfterEach
@@ -449,6 +485,171 @@ class ProcurementReconcileProcessorTest {
         verify(bpmProcessInstanceApi, times(2)).getProcessInstance(PROCESS_INSTANCE_ID);
         verify(bpmProcessInstanceApi, never()).createProcessInstance(anyLong(), any());
         verify(reconcileAuditMapper, times(1)).insert(any(ProcurementReconcileAuditDO.class));
+    }
+
+    // ========== R3：修复 + 审计同事务 / 逐条异常隔离 ==========
+
+    @Test
+    void audit_failure_rolls_back_repair_and_reports_unknown() {
+        when(applicationMapper.selectById(APPLICATION_ID)).thenReturn(application(
+                ProcurementBusinessStatusEnum.SUBMITTED.getStatus(), PROCESS_INSTANCE_ID));
+        when(bpmProcessInstanceApi.getProcessInstance(PROCESS_INSTANCE_ID))
+                .thenReturn(CommonResult.success(bpm("pi-1", BpmProcessInstanceStatusEnum.RUNNING.getStatus())));
+        when(applicationDbAccess.markApproving(APPLICATION_ID, PROCESS_INSTANCE_ID)).thenReturn(true);
+        when(reconcileAuditMapper.insert(any(ProcurementReconcileAuditDO.class)))
+                .thenThrow(new DataAccessResourceFailureException("audit db down"));
+
+        ProcurementReconcileRespVO resp = processor.reconcile(request(APPLICATION_ID, false), OPERATOR_ID);
+
+        // 审计写入失败（非重复键）→ 修复条件更新与审计在同一事务内回滚，报告 UNKNOWN 不假装已修复
+        assertEquals(1, transactionManager.begun);
+        assertEquals(1, transactionManager.rollbacks);
+        assertEquals(0, transactionManager.commits);
+        assertEquals(0, resp.getRepaired());
+        assertEquals(1, resp.getUnknown());
+        ProcurementReconcileRespVO.Item item = resp.getItems().get(0);
+        assertEquals(ProcurementReconcileRespVO.RESULT_UNKNOWN, item.getResult());
+        assertEquals(ProcurementBusinessStatusEnum.SUBMITTED.getStatus(), item.getToStatus());
+        assertNull(item.getBpmProcessInstanceId());
+        verify(applicationDbAccess).markApproving(APPLICATION_ID, PROCESS_INSTANCE_ID);
+    }
+
+    @Test
+    void placeholder_audit_failure_rolls_back_fill_and_reports_unknown() {
+        when(applicationMapper.selectById(APPLICATION_ID)).thenReturn(application(
+                ProcurementBusinessStatusEnum.SUBMITTED.getStatus(), PLACEHOLDER));
+        when(bpmProcessInstanceApi.getProcessInstanceListByBusinessKey(PROCESS_KEY, APPLICATION_NO))
+                .thenReturn(CommonResult.success(List.of(
+                        bpm("pi-9", BpmProcessInstanceStatusEnum.RUNNING.getStatus()))));
+        when(applicationDbAccess.fillPlaceholderProcessInstance(APPLICATION_ID, PLACEHOLDER, "pi-9",
+                ProcurementBusinessStatusEnum.APPROVING.getStatus())).thenReturn(true);
+        when(reconcileAuditMapper.insert(any(ProcurementReconcileAuditDO.class)))
+                .thenThrow(new DataAccessResourceFailureException("audit db down"));
+
+        ProcurementReconcileRespVO resp = processor.reconcile(request(APPLICATION_ID, false), OPERATOR_ID);
+
+        assertEquals(0, resp.getRepaired());
+        assertEquals(1, resp.getUnknown());
+        assertEquals(0, resp.getUnchanged());
+        assertEquals(1, transactionManager.begun);
+        assertEquals(1, transactionManager.rollbacks);
+        assertEquals(0, transactionManager.commits);
+        assertEquals(ProcurementReconcileRespVO.RESULT_UNKNOWN, resp.getItems().get(0).getResult());
+        verify(applicationDbAccess).fillPlaceholderProcessInstance(APPLICATION_ID, PLACEHOLDER, "pi-9",
+                ProcurementBusinessStatusEnum.APPROVING.getStatus());
+    }
+
+    @Test
+    void batch_isolates_one_failed_audit_and_continues_with_other_candidates() {
+        Long secondId = 1001L;
+        ProcurementApplicationDO first = application(ProcurementBusinessStatusEnum.SUBMITTED.getStatus(),
+                PROCESS_INSTANCE_ID);
+        ProcurementApplicationDO second = ProcurementApplicationDO.builder()
+                .id(secondId).applicationNo("2027-BZJ-1002").businessStatus(
+                        ProcurementBusinessStatusEnum.SUBMITTED.getStatus())
+                .processInstanceId("pi-2").build();
+        when(applicationMapper.selectReconcileCandidateCount()).thenReturn(2L);
+        when(applicationMapper.selectReconcileCandidates(ProcurementReconcileProcessor.MAX_SCAN))
+                .thenReturn(List.of(first, second));
+        when(bpmProcessInstanceApi.getProcessInstance(PROCESS_INSTANCE_ID))
+                .thenReturn(CommonResult.success(bpm("pi-1", BpmProcessInstanceStatusEnum.RUNNING.getStatus())));
+        BpmProcessInstanceQueryRespDTO secondBpm = bpm("pi-2", BpmProcessInstanceStatusEnum.RUNNING.getStatus());
+        secondBpm.setBusinessKey("2027-BZJ-1002");
+        when(bpmProcessInstanceApi.getProcessInstance("pi-2"))
+                .thenReturn(CommonResult.success(secondBpm));
+        when(applicationDbAccess.markApproving(APPLICATION_ID, PROCESS_INSTANCE_ID)).thenReturn(true);
+        when(applicationDbAccess.markApproving(secondId, "pi-2")).thenReturn(true);
+        when(reconcileAuditMapper.insert(any(ProcurementReconcileAuditDO.class))).thenAnswer(invocation -> {
+            ProcurementReconcileAuditDO audit = invocation.getArgument(0);
+            if (APPLICATION_ID.equals(audit.getApplicationId())) {
+                throw new DataAccessResourceFailureException("audit db down");
+            }
+            return 1;
+        });
+
+        ProcurementReconcileRespVO resp = processor.reconcile(new ProcurementReconcileReqVO(), OPERATOR_ID);
+
+        // 第一条审计失败只回滚第一条；批循环继续处理第二条并成功提交
+        assertEquals(2, resp.getChecked());
+        assertEquals(1, resp.getRepaired());
+        assertEquals(1, resp.getUnknown());
+        assertEquals(0, resp.getConflicts());
+        assertEquals(2, transactionManager.begun);
+        assertEquals(1, transactionManager.rollbacks);
+        assertEquals(1, transactionManager.commits);
+        assertEquals(ProcurementReconcileRespVO.RESULT_UNKNOWN, resp.getItems().get(0).getResult());
+        assertEquals(ProcurementReconcileRespVO.RESULT_REPAIRED, resp.getItems().get(1).getResult());
+    }
+
+    @Test
+    void audit_duplicate_key_still_commits_repair() {
+        when(applicationMapper.selectById(APPLICATION_ID)).thenReturn(application(
+                ProcurementBusinessStatusEnum.SUBMITTED.getStatus(), PROCESS_INSTANCE_ID));
+        when(bpmProcessInstanceApi.getProcessInstance(PROCESS_INSTANCE_ID))
+                .thenReturn(CommonResult.success(bpm("pi-1", BpmProcessInstanceStatusEnum.RUNNING.getStatus())));
+        when(applicationDbAccess.markApproving(APPLICATION_ID, PROCESS_INSTANCE_ID)).thenReturn(true);
+        when(reconcileAuditMapper.insert(any(ProcurementReconcileAuditDO.class)))
+                .thenThrow(new DuplicateKeyException("duplicate audit"));
+
+        ProcurementReconcileRespVO resp = processor.reconcile(request(APPLICATION_ID, false), OPERATOR_ID);
+
+        assertEquals(1, resp.getRepaired());
+        assertEquals(1, transactionManager.begun);
+        assertEquals(1, transactionManager.commits);
+        assertEquals(0, transactionManager.rollbacks);
+    }
+
+    // ========== R4：占位 + 非在途状态按非在途报告，不误报 REPAIRED ==========
+
+    @Test
+    void placeholder_with_draft_status_is_orphan_not_filled() {
+        when(applicationMapper.selectById(APPLICATION_ID)).thenReturn(application(
+                ProcurementBusinessStatusEnum.DRAFT.getStatus(), PLACEHOLDER));
+        when(bpmProcessInstanceApi.getProcessInstanceListByBusinessKey(PROCESS_KEY, APPLICATION_NO))
+                .thenReturn(CommonResult.success(List.of(
+                        bpm("pi-1", BpmProcessInstanceStatusEnum.RUNNING.getStatus()))));
+
+        ProcurementReconcileRespVO resp = processor.reconcile(request(APPLICATION_ID, false), OPERATOR_ID);
+
+        assertEquals(1, resp.getConflicts());
+        assertEquals(ProcurementReconcileRespVO.RESULT_ORPHAN_BPM_INSTANCE, resp.getItems().get(0).getResult());
+        verifyNoInteractions(applicationDbAccess, reconcileAuditMapper);
+        assertEquals(0, transactionManager.begun);
+    }
+
+    @Test
+    void placeholder_with_cancelled_status_and_dry_run_is_not_reported_repaired() {
+        when(applicationMapper.selectById(APPLICATION_ID)).thenReturn(application(
+                ProcurementBusinessStatusEnum.CANCELLED.getStatus(), PLACEHOLDER));
+        when(bpmProcessInstanceApi.getProcessInstanceListByBusinessKey(PROCESS_KEY, APPLICATION_NO))
+                .thenReturn(CommonResult.success(List.of(
+                        bpm("pi-1", BpmProcessInstanceStatusEnum.RUNNING.getStatus()))));
+
+        ProcurementReconcileRespVO resp = processor.reconcile(request(APPLICATION_ID, true), OPERATOR_ID);
+
+        assertEquals(0, resp.getRepaired());
+        assertEquals(1, resp.getConflicts());
+        ProcurementReconcileRespVO.Item item = resp.getItems().get(0);
+        assertEquals(ProcurementReconcileRespVO.RESULT_ORPHAN_BPM_INSTANCE, item.getResult());
+        assertEquals(ProcurementBusinessStatusEnum.CANCELLED.getStatus(), item.getToStatus());
+        verifyNoInteractions(applicationDbAccess, reconcileAuditMapper);
+        assertEquals(0, transactionManager.begun);
+    }
+
+    @Test
+    void placeholder_with_rejected_status_and_rejected_bpm_is_unchanged() {
+        when(applicationMapper.selectById(APPLICATION_ID)).thenReturn(application(
+                ProcurementBusinessStatusEnum.REJECTED.getStatus(), PLACEHOLDER));
+        when(bpmProcessInstanceApi.getProcessInstanceListByBusinessKey(PROCESS_KEY, APPLICATION_NO))
+                .thenReturn(CommonResult.success(List.of(
+                        bpm("pi-1", BpmProcessInstanceStatusEnum.REJECT.getStatus()))));
+
+        ProcurementReconcileRespVO resp = processor.reconcile(request(APPLICATION_ID, false), OPERATOR_ID);
+
+        assertEquals(1, resp.getUnchanged());
+        assertEquals(ProcurementReconcileRespVO.RESULT_UNCHANGED, resp.getItems().get(0).getResult());
+        verifyNoInteractions(applicationDbAccess, reconcileAuditMapper);
+        assertEquals(0, transactionManager.begun);
     }
 
     // ========== 辅助 ==========

@@ -94,6 +94,8 @@ class ForayAttendanceWeekServiceTest {
         ReflectionTestUtils.setField(weekService, "settlementLogMapper", settlementLogMapper);
         ReflectionTestUtils.setField(weekService, "ruleService", ruleService);
         ReflectionTestUtils.setField(weekService, "dutyService", dutyService);
+        // R2：生产环境 self 是 Spring 事务代理；纯 Mockito 单测无代理，指向自身以保持语义
+        ReflectionTestUtils.setField(weekService, "self", weekService);
 
         // 生产路径已改为「按用户解析档位」，默认档 stub 只留给 Controller 的 /effective 端点
         when(ruleService.resolveForUser(anyLong()))

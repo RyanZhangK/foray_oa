@@ -17,6 +17,7 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -54,6 +55,12 @@ public class ProcurementReconcileProcessor {
     private BpmProcessInstanceApi bpmProcessInstanceApi;
     @Resource
     private ProcurementReconcileAuditMapper reconcileAuditMapper;
+    /**
+     * 单条修复（条件更新 + 审计）的本地事务边界：一条一个事务，审计写入失败（非重复键）时
+     * 回滚该条修复并隔离该条异常，不影响其余候选；重复键说明审计已存在，更新照常提交。
+     */
+    @Resource
+    private TransactionTemplate transactionTemplate;
 
     /**
      * 执行对账。
@@ -83,7 +90,15 @@ public class ProcurementReconcileProcessor {
         int unknown = 0;
         int conflicts = 0;
         for (ProcurementApplicationDO application : candidates) {
-            ProcurementReconcileRespVO.Item item = reconcileOne(application, dryRun, operatorUserId);
+            ProcurementReconcileRespVO.Item item;
+            try {
+                item = reconcileOne(application, dryRun, operatorUserId);
+            } catch (Exception ex) {
+                // 逐条隔离：单条 DB/审计异常已回滚该条修复（见 transactionTemplate），其余候选继续对账
+                log.error("[reconcile][申请({}) 对账处理异常，已隔离并继续]", application.getId(), ex);
+                item = item(application, null, null, ProcurementReconcileRespVO.RESULT_UNKNOWN,
+                        "对账处理异常，已隔离（该条修复已回滚）：" + ex.getClass().getSimpleName());
+            }
             items.add(item);
             if (ProcurementReconcileRespVO.RESULT_REPAIRED.equals(item.getResult())) {
                 repaired++;
@@ -114,12 +129,15 @@ public class ProcurementReconcileProcessor {
                                                          Long operatorUserId) {
         Integer from = application.getBusinessStatus();
         String processInstanceId = application.getProcessInstanceId();
-        if (ProcurementBusinessStatusEnum.isInProcess(from)
-                && !ProcurementBpmGateway.PROCESS_INSTANCE_PLACEHOLDER.equals(processInstanceId)) {
-            return reconcileInFlight(application, processInstanceId, dryRun, operatorUserId);
-        }
-        if (ProcurementBpmGateway.PROCESS_INSTANCE_PLACEHOLDER.equals(processInstanceId)) {
+        boolean inProcess = ProcurementBusinessStatusEnum.isInProcess(from);
+        // 占位（SUBMITTING）只有在途状态（1/2）才走「按 businessKey 回填」；草稿/驳回/取消/已审批类
+        // 即使残留占位也属于损坏数据，按非在途报告（孤儿/冲突/未知），不得在 dryRun 报 REPAIRED
+        // 而真实条件更新必不命中（R4，契约 §6.5 c）。
+        if (inProcess && ProcurementBpmGateway.PROCESS_INSTANCE_PLACEHOLDER.equals(processInstanceId)) {
             return reconcilePlaceholder(application, dryRun, operatorUserId);
+        }
+        if (inProcess) {
+            return reconcileInFlight(application, processInstanceId, dryRun, operatorUserId);
         }
         if (from != null && (from == ProcurementBusinessStatusEnum.DRAFT.getStatus()
                 || from == ProcurementBusinessStatusEnum.REJECTED.getStatus()
@@ -166,10 +184,15 @@ public class ProcurementReconcileProcessor {
                 return item(application, bpm, target.getStatus(), ProcurementReconcileRespVO.RESULT_REPAIRED,
                         "[dryRun] 将推进为审批中");
             }
-            boolean updated = applicationDbAccess.markApproving(application.getId(), processInstanceId);
-            if (updated) {
-                audit(application, from, target.getStatus(), processInstanceId, bpm,
-                        "BPM 运行中：SUBMITTED→APPROVING", operatorUserId);
+            Boolean updated = transactionTemplate.execute(status -> {
+                boolean repaired = applicationDbAccess.markApproving(application.getId(), processInstanceId);
+                if (repaired) {
+                    audit(application, from, target.getStatus(), processInstanceId, bpm,
+                            "BPM 运行中：SUBMITTED→APPROVING", operatorUserId);
+                }
+                return repaired;
+            });
+            if (Boolean.TRUE.equals(updated)) {
                 return item(application, bpm, target.getStatus(), ProcurementReconcileRespVO.RESULT_REPAIRED,
                         "已推进为审批中");
             }
@@ -181,11 +204,16 @@ public class ProcurementReconcileProcessor {
             return item(application, bpm, target.getStatus(), ProcurementReconcileRespVO.RESULT_REPAIRED,
                     "[dryRun] 将按 BPM 终态修复为 " + target.getDesc());
         }
-        boolean updated = applicationDbAccess.updateStatusByProcessInstance(application.getId(), processInstanceId,
-                target.getStatus(), null);
-        if (updated) {
-            audit(application, from, target.getStatus(), processInstanceId, bpm,
-                    "按 BPM 终态修复为 " + target.getDesc(), operatorUserId);
+        Boolean updated = transactionTemplate.execute(status -> {
+            boolean repaired = applicationDbAccess.updateStatusByProcessInstance(application.getId(),
+                    processInstanceId, target.getStatus(), null);
+            if (repaired) {
+                audit(application, from, target.getStatus(), processInstanceId, bpm,
+                        "按 BPM 终态修复为 " + target.getDesc(), operatorUserId);
+            }
+            return repaired;
+        });
+        if (Boolean.TRUE.equals(updated)) {
             return item(application, bpm, target.getStatus(), ProcurementReconcileRespVO.RESULT_REPAIRED,
                     "已按 BPM 终态修复为 " + target.getDesc());
         }
@@ -226,11 +254,16 @@ public class ProcurementReconcileProcessor {
             return item(application, current, target.getStatus(), ProcurementReconcileRespVO.RESULT_REPAIRED,
                     "[dryRun] 将回填实例号(" + current.getId() + ")并同步为 " + target.getDesc());
         }
-        boolean updated = applicationDbAccess.fillPlaceholderProcessInstance(application.getId(),
-                ProcurementBpmGateway.PROCESS_INSTANCE_PLACEHOLDER, current.getId(), target.getStatus());
-        if (updated) {
-            audit(application, from, target.getStatus(), application.getProcessInstanceId(), current,
-                    "占位回填实例号并同步为 " + target.getDesc(), operatorUserId);
+        Boolean updated = transactionTemplate.execute(status -> {
+            boolean repaired = applicationDbAccess.fillPlaceholderProcessInstance(application.getId(),
+                    ProcurementBpmGateway.PROCESS_INSTANCE_PLACEHOLDER, current.getId(), target.getStatus());
+            if (repaired) {
+                audit(application, from, target.getStatus(), application.getProcessInstanceId(), current,
+                        "占位回填实例号并同步为 " + target.getDesc(), operatorUserId);
+            }
+            return repaired;
+        });
+        if (Boolean.TRUE.equals(updated)) {
             return item(application, current, target.getStatus(), ProcurementReconcileRespVO.RESULT_REPAIRED,
                     "已回填实例号并同步为 " + target.getDesc());
         }

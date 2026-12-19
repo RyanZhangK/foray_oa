@@ -77,6 +77,8 @@ class ForayAttendanceSettleSceneTest {
         ReflectionTestUtils.setField(weekService, "settlementLogMapper", settlementLogMapper);
         ReflectionTestUtils.setField(weekService, "ruleService", ruleService);
         ReflectionTestUtils.setField(weekService, "dutyService", dutyService);
+        // R2：生产环境 self 是 Spring 事务代理；纯 Mockito 单测无代理，指向自身以保持语义
+        ReflectionTestUtils.setField(weekService, "self", weekService);
         when(ruleService.resolveForUser(anyLong()))
                 .thenReturn(new ForayAttendanceRuleResolution(1800, 1L, "default", "ALL"));
         AtomicLong ids = new AtomicLong(5000);

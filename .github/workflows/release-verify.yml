@@ -77,6 +77,30 @@ jobs:
             docker compose version
           } | tee artifacts/toolchain.txt
 
+      - name: SQL 种子副本一致性硬检查（cmp + 权限种子断言）
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          {
+            for f in foray_attendance.sql foray_procurement.sql foray_schedule_menu.sql \
+                     foray_schedule_notify.sql foray_schedule.sql foray_single_tenant_cleanup.sql; do
+              if cmp -s "docker/mysql/init/$f" "sql/mysql/$f"; then
+                echo "SAME $f"
+              else
+                echo "DIFF $f"
+                cmp "docker/mysql/init/$f" "sql/mysql/$f" || true
+                exit 1
+              fi
+            done
+            grep -q "foray:procurement:reconcile" sql/mysql/foray_procurement.sql
+            grep -q "25710" sql/mysql/foray_procurement.sql
+            if grep -q 'm.`id` IN (25700, 25701, 25702, 25703, 25704, 25705, 25706' sql/mysql/foray_procurement.sql; then
+              echo "FAIL 维护员角色种子仍含被收回的业务写权限(25706-25709)"
+              exit 1
+            fi
+            echo "PASS 六个 foray_*.sql 副本逐字一致；权限种子含 25710/foray:procurement:reconcile；维护员未持有 submit/cancel/purchase/close"
+          } | tee artifacts/sql-cmp.log
+
       - name: 后端测试 + 打包（仅 foray 测试）
         run: |
           set -o pipefail

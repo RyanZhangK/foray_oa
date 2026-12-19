@@ -14,7 +14,11 @@ USE foray_oa;
 --      （维护不含审批，也不默认业务写）；需要时由管理员在「角色管理」显式授权。
 --
 -- 可重复执行：CREATE TABLE IF NOT EXISTS + INSERT ... WHERE NOT EXISTS + DELETE。
--- 执行方式：mysql < 本文件（单连接即可；本文件不含会话级 PREPARE）。
+-- 执行方式：只执行 UP 段（截断 `-- DOWN` 之后的内容），并在同一连接内按顺序执行。
+--   awk '/^-- DOWN/{exit} {print}' sql/mysql/foray_procurement_reconcile.sql \
+--     | mysql -h<host> -P<port> -u<user> -p foray_oa
+-- 或在客户端中只选中 UP 段执行；本文件不含会话级 PREPARE，单连接即可（SET NAMES/USE 与后续语句同连接）。
+-- 切勿整文件 `mysql < 本文件`：会把 UP 之后紧接的 DOWN 一起执行，最终停在回滚态。
 -- =====================================================================================
 
 -- ----------------------------
