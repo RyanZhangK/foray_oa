@@ -66,7 +66,9 @@ def dump_database(path):
     if ENV_FILE:
         argv += ["--env-file", ENV_FILE]
     argv += ["exec", "-T", "mysql", "sh", "-c",
-             'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --default-character-set=utf8mb4 -uroot --single-transaction --routines --triggers --set-gtid-purged=OFF "$1"',
+             # --hex-blob: ACT_GE_BYTEARRAY 等二进制列按 0x.. 输出，保证 dump 是合法 UTF-8、
+             # 可被 Python 文本读取后再经 mysql 客户端原样导入；否则默认输出会含非法字节。
+             'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --hex-blob -uroot --single-transaction --routines --triggers --set-gtid-purged=OFF "$1"',
              "sh", DB_NAME]
     with open(path, "wb") as f:
         p = subprocess.run(argv, stdout=f, stderr=subprocess.PIPE)
@@ -98,7 +100,12 @@ def main():
         log("backup size=%d sha256=%s" % (size, hashlib.sha256(open(dump, "rb").read()).hexdigest()))
 
         sql("DROP DATABASE IF EXISTS `%s`; CREATE DATABASE `%s` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" % (RESTORE_DB, RESTORE_DB))
-        data = open(dump, encoding="utf-8").read()
+        try:
+            data = open(dump, encoding="utf-8").read()
+        except UnicodeDecodeError as e:
+            ck("restore: dump is UTF-8 text (mysqldump --hex-blob)", False, repr(e)[:300])
+            log("FAIL: dump not UTF-8: %r" % (e,))
+            return save_results("results_recovery.json") or 1
         sql(data, db=RESTORE_DB)
         ck("restore: dump imported into isolated database", True, "bytes=%d" % len(data))
 
