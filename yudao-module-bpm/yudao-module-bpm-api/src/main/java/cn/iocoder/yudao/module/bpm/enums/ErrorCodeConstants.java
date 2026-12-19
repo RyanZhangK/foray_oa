@@ -69,6 +69,9 @@ public interface ErrorCodeConstants {
     ErrorCode TASK_SIGN_DELETE_FAIL_NOT_SELF = new ErrorCode(1_009_005_021, "任务减签失败，原因：你不是该任务的加签人");
     ErrorCode TASK_OPERATE_FAIL_APPROVING = new ErrorCode(1_009_005_022, "操作失败，原因：该任务已审批通过，等待加签任务审批完成");
     ErrorCode TASK_SIGN_CREATE_TYPE_NOT_EXISTS = new ErrorCode(1_009_005_023, "任务加签失败，加签类型({})不存在");
+    ErrorCode TASK_HANDOVER_FAIL_SCOPE = new ErrorCode(1_009_005_024, "任务交接失败，仅支持 OA 业务在途任务");
+    ErrorCode TASK_HANDOVER_FAIL_NOT_RUNNING = new ErrorCode(1_009_005_025, "任务交接失败，该任务不在处理中");
+    ErrorCode TASK_HANDOVER_FAIL_ASSIGNEE = new ErrorCode(1_009_005_026, "任务交接失败，接收人不存在或已停用");
 
     // ========== 动态表单模块 1-009-010-000 ==========
     ErrorCode FORM_NOT_EXISTS = new ErrorCode(1_009_010_000, "动态表单不存在");
