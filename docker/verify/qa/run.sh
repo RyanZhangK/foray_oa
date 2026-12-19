@@ -214,5 +214,6 @@ fi
 
 if [[ ${OA_QA:-} == true ]]; then
   oa_api oa08 after
+  oa_api oa09
 fi
 log "QA 全部通过（api + browser）"
