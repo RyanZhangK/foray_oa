@@ -55,13 +55,6 @@ export async function getMyTodoCountApi(processDefinitionKey?: string): Promise<
 
 /* ── 系统公告（战队动态卡片） ─────────────────────────────────────────── ─ */
 
-/**
- * yudao 的 SystemNoticeController：
- *   - `/system/notice/page`        → 管理端全量公告（含草稿），返回 CommonResult<PageResult>
- *   - `/system/notice/my-page`     → **本后端没有**（实测 404「请求地址不存在」）
- *   - `/system/notice/get-unread-list` → 也没有（404）
- * 所以这里用 page，并在前端按 status=已发布（0）过滤。若后端某天补上 my-page，改这一处即可。
- */
 export interface SystemNoticeVO {
   id: number
   title: string
@@ -73,19 +66,10 @@ export interface SystemNoticeVO {
   createTime?: string | number | Date
 }
 
-/** 公告发布态（yudao StatusEnum）：0 已发布 */
-const NOTICE_STATUS_PUBLISHED = 0
-
-export function getNoticePageApi(params: { pageNo: number; pageSize: number }) {
-  return get<PageResult<SystemNoticeVO>>('/system/notice/page', { ...params })
-}
-
 export async function getAnnouncementsApi(limit: number): Promise<SystemNoticeVO[]> {
-  // 多取一些再按状态过滤：草稿不该出现在概览里
-  const page = await getNoticePageApi({ pageNo: 1, pageSize: Math.max(limit * 2, 10) })
-  return (page?.list ?? [])
-    .filter((item) => item.status === undefined || item.status === NOTICE_STATUS_PUBLISHED)
-    .slice(0, limit)
+  const page = await get<PageResult<SystemNoticeVO>>('/system/notice/my-page', { pageNo: 1, pageSize: limit })
+  if (!Array.isArray(page?.list)) throw Error('公告数据缺失')
+  return page.list
 }
 
 /* ── 日程（本周待办 / 最近提醒） ──────────────────────────────────────── ─ */
