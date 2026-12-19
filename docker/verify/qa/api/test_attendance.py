@@ -97,9 +97,15 @@ check("A25 manual old week(2026-11-16) no version -> scene2 COMPENSATION, create
 sql("INSERT INTO foray_attendance_punch(user_id,punch_time,punch_type,source,client_request_id,status,creator,create_time,updater,update_time,deleted,tenant_id) VALUES (9002,'2026-12-09 09:00:00',1,1,'qa-t5-n1',0,'qa',NOW(),'qa',NOW(),0,1),(9002,'2026-12-09 18:00:00',2,1,'qa-t5-n2',0,'qa',NOW(),'qa',NOW(),0,1)")
 r=settle_admin(9002,"2026-12-07"); d=r.get("data") or {}
 check("A26 manual last week no version -> scene1 NORMAL, created1", ok(r) and d.get("settleScene")==1 and d.get("createdVersions")==1, (r.get("code"),d.get("settleScene"),d.get("createdVersions")))
-# whole-tenant manual settle last week: only users with data; 9002 now reused, 9003 reused -> created0, reused=userTotal
+# whole-tenant manual settle last week: only users with data. 9002's version was just created in A26;
+# 9003 has last-week punches but no version yet when attendance runs before the scheduler job (CI order),
+# so the first pass creates 9003's version (created=1, reused=1, scene=1 NORMAL). Replaying immediately
+# must reuse both versions (created=0, reused=2, scene null) and stay idempotent.
+pre9003=len(versions(9003,"2026-12-07")); a27_created=0 if pre9003>0 else 1; a27_reused=2-a27_created
 r=settle_admin(None,"2026-12-07"); d=r.get("data") or {}
-check("A27 manual whole-tenant last week: all reused, created0, created+reused+failed=userTotal, scene null", ok(r) and d.get("createdVersions")==0 and d.get("reusedVersions")==d.get("userTotal") and d.get("failedUsers")==0 and d.get("settleScene") is None and d.get("createdVersions",0)+d.get("reusedVersions",0)+d.get("failedUsers",0)==d.get("userTotal",-1), (r.get("code"),{k:d.get(k) for k in ("userTotal","createdVersions","reusedVersions","failedUsers","settleScene")}))
+check("A27 manual whole-tenant last week: 9003 version created once (if absent), 9002 reused, sum=userTotal, scene NORMAL", ok(r) and d.get("createdVersions")==a27_created and d.get("reusedVersions")==a27_reused and d.get("failedUsers")==0 and d.get("settleScene")==(1 if a27_created else None) and d.get("userTotal")==2 and d.get("createdVersions",0)+d.get("reusedVersions",0)+d.get("failedUsers",0)==d.get("userTotal",-1), (r.get("code"),{k:d.get(k) for k in ("userTotal","createdVersions","reusedVersions","failedUsers","settleScene")}))
+r=settle_admin(None,"2026-12-07"); d=r.get("data") or {}
+check("A27b manual whole-tenant replay: all reused, created0, sum=userTotal, scene null", ok(r) and d.get("createdVersions")==0 and d.get("reusedVersions")==d.get("userTotal") and d.get("failedUsers")==0 and d.get("settleScene") is None and d.get("createdVersions",0)+d.get("reusedVersions",0)+d.get("failedUsers",0)==d.get("userTotal",-1), (r.get("code"),{k:d.get(k) for k in ("userTotal","createdVersions","reusedVersions","failedUsers","settleScene")}))
 # log page
 r=call("GET","/foray/attendance/week/settlement-log/page",token=T['admin'],params={"pageNo":1,"pageSize":50}); d=r.get("data") or {}
 logs=d.get("list") or []

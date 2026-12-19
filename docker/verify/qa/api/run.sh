@@ -10,6 +10,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
 ROOT_DIR="$(cd "$HERE/../../../.." && pwd)"
 
+# 父入口 docker/verify/qa/run.sh 为本次运行生成专属绝对路径并 export；直接调用缺少该变量时不能假装已就绪。
+if [ -z "${QA_READY_FLAG:-}" ]; then
+  echo "FATAL: QA_READY_FLAG is not set; invoke via docker/verify/qa/run.sh (ready flag is required for browser phase)" >&2
+  exit 1
+fi
+rm -f "$QA_READY_FLAG"
+
 # 允许直接调用：若父入口未加载 ENV_FILE，这里加载一次（内容不打印、不 set -x）。
 if [ -n "${ENV_FILE:-}" ] && [ -f "$ENV_FILE" ]; then
   set -a
@@ -111,6 +118,21 @@ if [ $? -ne 0 ]; then
   exit 1
 fi
 echo "fixtures loaded"
+
+# 1.1) 浏览器前置数据：通过真实生命周期提交夹具草稿 30001，给 qa9002 留一条可审批的采购待办。
+#      不新增申请行（仍为 138），五身份可见总量不变，只把一条草稿推进为在途并生成真实 BPM 任务。
+#      此步可与业务断言独立；成功后写 ready 标志，父入口在业务断言失败时仍会继续浏览器诊断。
+echo "===== prepare-browser ====="
+if ! python3 prepare_browser.py > "$QA_EVIDENCE_DIR/prepare_browser.log" 2>&1; then
+  echo "FATAL: browser pre-data preparation failed; see api/prepare_browser.log; ready flag not created" >&2
+  exit 1
+fi
+mkdir -p "$(dirname "$QA_READY_FLAG")"
+if ! : > "$QA_READY_FLAG"; then
+  echo "FATAL: cannot create QA ready flag: $QA_READY_FLAG" >&2
+  exit 1
+fi
+echo "browser pre-data ready; flag=$QA_READY_FLAG"
 
 # 2) 业务回归：日程 1000 历史/窗口/隐私 + 采购 138 混合/统计/五身份/并发重放。
 run_py test_read run_dated.py test_read.py

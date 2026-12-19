@@ -177,18 +177,19 @@ for u, n in exp_counts.items():
 r = call("GET", "/foray/procurement/application/page", token=tok(9004), params={"pageNo":1,"pageSize":100,"businessStatuses":[1,2]})
 d = r.get("data") or {}
 exp12 = expected_stats(scope_apps(9004), [1, 2])
-check("OA04 businessStatuses=[1,2] page total 35 and all rows in {1,2}", ok(r) and d.get("total") == 35 and all(x["businessStatus"] in (1,2) for x in d["list"]), "total=%s rows=%d" % (d.get("total"), len(d.get("list", []))))
+check("OA04 businessStatuses=[1,2] page total matches independent scope and all rows in {1,2}", ok(r) and d.get("total") == exp12["total"] and all(x["businessStatus"] in (1,2) for x in d["list"]), "total=%s expected=%s rows=%d" % (d.get("total"), exp12["total"], len(d.get("list", []))))
 rs = call("GET", "/foray/procurement/application/statistics", token=tok(9004), params={"businessStatuses":[1,2]})
 sd = rs.get("data") or {}
-check("OA05 statistics with same filter: totalCount 35, inFlight 35, approved 0, amount 0.00", ok(rs) and sd.get("totalCount")==35 and sd.get("inFlightCount")==35 and sd.get("approvedCount")==0 and sd.get("approvedAmount")=="0.00", {k: sd.get(k) for k in ("totalCount","inFlightCount","approvedCount","approvedAmount")})
-for grp, exp_total, exp_amt in [([3,6,7], 51, "4366.16"), ([0], 18, "0.00")]:
+check("OA05 statistics with same filter: totalCount/inFlight = independent aggregate, approved 0, amount 0.00", ok(rs) and sd.get("totalCount")==exp12["total"] and sd.get("inFlightCount")==exp12["inFlight"] and sd.get("approvedCount")==0 and sd.get("approvedAmount")=="0.00", {k: sd.get(k) for k in ("totalCount","inFlightCount","approvedCount","approvedAmount")})
+for grp in ([3,6,7], [0]):
+    expg = expected_stats(scope_apps(9004), grp)
     rs = call("GET", "/foray/procurement/application/statistics", token=tok(9004), params={"businessStatuses": grp})
     sd = rs.get("data") or {}
-    check("OA05 statistics businessStatuses=%s -> total %d amount %s" % (grp, exp_total, exp_amt), ok(rs) and sd.get("totalCount")==exp_total and sd.get("approvedAmount")==exp_amt, {k: sd.get(k) for k in ("totalCount","inFlightCount","approvedCount","approvedAmount")})
+    check("OA05 statistics businessStatuses=%s -> total %d amount %s" % (grp, expg["total"], expg["amount"]), ok(rs) and sd.get("totalCount")==expg["total"] and sd.get("approvedAmount")==expg["amount"], {k: sd.get(k) for k in ("totalCount","inFlightCount","approvedCount","approvedAmount")})
 r = call("GET", "/foray/procurement/application/statistics", token=tok(9002), params={"businessStatuses":[1]})
 sd = r.get("data") or {}
 expd = expected_stats(scope_apps(9002), [1])
-check("OA04/05 dept 9002 filter status=1 matches 13", ok(r) and sd.get("totalCount")==13 and sd.get("inFlightCount")==13, {k: sd.get(k) for k in ("totalCount","inFlightCount","approvedCount","approvedAmount")})
+check("OA04/05 dept 9002 filter status=1 matches independent scope (%d)" % expd["total"], ok(r) and sd.get("totalCount")==expd["total"] and sd.get("inFlightCount")==expd["inFlight"], {k: sd.get(k) for k in ("totalCount","inFlightCount","approvedCount","approvedAmount")})
 # invalid filters
 for desc, params in [("conflict businessStatus=1 & businessStatuses=[2]", {"businessStatus":1, "businessStatuses":[2]}),
                      ("businessStatuses=[9]", {"businessStatuses":[9]}),

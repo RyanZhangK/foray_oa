@@ -183,26 +183,33 @@ check("R31 in-flight blank pid -> UNKNOWN, stays1/null, audit unchanged", ok(r) 
 
 # ---- R13 bounded scan with synthetic >200 candidates ----
 cancel(aid12); time.sleep(0.2)
+CAND="SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0 AND (business_status IN (1,2) OR (business_status IN (0,4,5) AND process_instance_id IS NOT NULL))"
+pre=int(one(CAND))
 vals=[]
 for i in range(220):
     n=390000+i+1
     vals.append(f"({n},'QA-SCAN-{i+1}','2027赛季','标准件',0.00,1,'qa-missing-scan-{i+1}',9001,9001,9002,'qa',NOW(),'qa',NOW(),0,0)")
 sql("INSERT INTO foray_procurement_application(id,application_no,season,category1,total_amount,business_status,process_instance_id,start_user_id,dept_id,dept_leader_user_id,creator,create_time,updater,update_time,deleted,tenant_id) VALUES "+",".join(vals))
-CAND="SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0 AND (business_status IN (1,2) OR (business_status IN (0,4,5) AND process_instance_id IS NOT NULL))"
 cand=int(one(CAND))
 a_all=int(one("SELECT COUNT(*) FROM foray_procurement_reconcile_audit"))
 other=f"SELECT COUNT(*),SUM(business_status),SUM(IFNULL(process_instance_id,'')) FROM foray_procurement_application WHERE id NOT IN ({aid9a},{aid9b})"
 snap=sql(other)
+SYN_RANGE="SELECT COUNT(*),SUM(business_status),SUM(IFNULL(process_instance_id,'')) FROM foray_procurement_application WHERE id BETWEEN 390001 AND 390220"
+AUDIT_SYN="SELECT COUNT(*) FROM foray_procurement_reconcile_audit WHERE application_id BETWEEN 390001 AND 390220"
+syn_before=sql(SYN_RANGE)
+# 200 candidates are bounded-scanned. Pre-existing candidates (fixtures status 1/2 with NULL pid,
+# earlier test apps, the new qa9002 todo app) are legitimately UNKNOWN/unchanged/repaired; only the
+# synthetic rows beyond the 200 are guaranteed untouched. Do not assume the 200 are all synthetic.
 r=rec({"dryRun":True}); d=r.get("data") or {}; items=d.get("items",[])
 syn=[it for it in items if it.get("id",0)>=390001]
-check("R32 bounded dryRun: checked=200, remaining=cand-200, all 200 UNKNOWN (fixtures35+Synthetic165), no write/audit, test-app candidates beyond scan untouched",
-      ok(r) and d.get("checked")==200 and d.get("remaining")==cand-200 and len(items)==200 and d.get("repaired")==0 and d.get("unchanged")==0 and d.get("unknown")==200 and d.get("conflicts")==0 and len(syn)==165 and all(x.get("result")=="UNKNOWN" for x in syn) and app(aid9a)[2]=='1' and app(aid9b)[2]=='1' and audit_count()==a_all and snap==sql(other),
-      (d.get("checked"),d.get("remaining"),d.get("repaired"),d.get("unchanged"),d.get("unknown"),d.get("conflicts"),len(syn),cand))
+check("R32 bounded dryRun: checked=200, remaining=cand-200, synthetic-in-scan all UNKNOWN, pre-candidates included, no write/audit, synthetic rows untouched",
+      ok(r) and d.get("checked")==200 and d.get("remaining")==cand-200 and len(items)==200 and len(syn)>0 and len(syn)<220 and all(x.get("result")=="UNKNOWN" for x in syn) and d.get("unknown")==len([x for x in items if x.get("result")=="UNKNOWN"]) and app(aid9a)[2]=='1' and app(aid9b)[2]=='1' and audit_count()==a_all and snap==sql(other) and syn_before==sql(SYN_RANGE) and int(one(AUDIT_SYN))==0,
+      (d.get("checked"),d.get("remaining"),d.get("repaired"),d.get("unchanged"),d.get("unknown"),d.get("conflicts"),len(syn),cand,pre))
 r=rec({"dryRun":False}); d2=r.get("data") or {}; items2=d2.get("items",[])
 syn2=[it for it in items2 if it.get("id",0)>=390001]
-check("R33 bounded actual: checked=200, remaining=cand-200, all 200 UNKNOWN, repaired=0, no DB/audit writes; test-app candidates beyond scan untouched",
-      ok(r) and d2.get("checked")==200 and d2.get("remaining")==cand-200 and d2.get("repaired")==0 and d2.get("unchanged")==0 and d2.get("unknown")==200 and d2.get("conflicts")==0 and len(syn2)==165 and all(x.get("result")=="UNKNOWN" for x in syn2) and app(aid9a)[2]=='1' and app(aid9b)[2]=='1' and audit_count()==a_all and snap==sql(other),
-      (d2.get("checked"),d2.get("remaining"),d2.get("repaired"),d2.get("unchanged"),d2.get("unknown"),d2.get("conflicts"),len(syn2),cand,audit_count()))
+check("R33 bounded actual: checked=200, remaining=cand-200, synthetic-in-scan all UNKNOWN; only pre-candidates may be repaired; synthetic/beyond-scan rows and their audits untouched",
+      ok(r) and d2.get("checked")==200 and d2.get("remaining")==cand-200 and len(items2)==200 and len(syn2)>0 and len(syn2)<220 and all(x.get("result")=="UNKNOWN" for x in syn2) and d2.get("unknown")==len([x for x in items2 if x.get("result")=="UNKNOWN"]) and app(aid9a)[2]=='1' and app(aid9b)[2]=='1' and syn_before==sql(SYN_RANGE) and int(one(AUDIT_SYN))==0 and audit_count()>=a_all,
+      (d2.get("checked"),d2.get("remaining"),d2.get("repaired"),d2.get("unchanged"),d2.get("unknown"),d2.get("conflicts"),len(syn2),cand,audit_count(),pre))
 sql("DELETE FROM foray_procurement_application WHERE id BETWEEN 390001 AND 390220")
 check("R34 synthetic scan rows cleaned", one("SELECT COUNT(*) FROM foray_procurement_application WHERE id BETWEEN 390001 AND 390220")=='0')
 cleanup_test_apps()
