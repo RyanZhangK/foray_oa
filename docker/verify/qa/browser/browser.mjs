@@ -1162,16 +1162,25 @@ async function scenarioWorkbench() {
   const button = `Array.from(document.querySelectorAll('button')).find(b => /^今日签[到退]$/.test(b.textContent.trim()))`
   await page.waitFor(`!!(${button})`, { label: 'qa9002 今日打卡可用' })
   const text = await page.eval(`(${button}).textContent.trim()`)
+  // 只认“当前可见”的确认框：取消后的旧弹窗可能仍在退场动画中，不能让它抢走下一次点击
+  const visibleBoxes = `Array.from(document.querySelectorAll('.el-message-box')).filter((box) => {
+    const style = getComputedStyle(box);
+    const rect = box.getBoundingClientRect();
+    return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+  })`
   await page.clickText('button', text)
-  await page.waitFor(`document.querySelector('.el-message-box')?.textContent.includes('确认${text.slice(2)}？')`, { label: '明确确认动作' })
+  await page.waitFor(`(() => { const boxes = ${visibleBoxes}; return boxes.length === 1 && boxes[0].textContent.includes('确认${text.slice(2)}？'); })()`, { label: '明确确认动作' })
   await shot('oa08-confirm.png')
-  await page.click('.el-message-box__btns button:not(.el-button--primary)')
+  await page.clickVisible('.el-message-box__btns button:not(.el-button--primary)')
+  await page.waitFor(`(${visibleBoxes}).length === 0`, { label: '取消后旧弹窗退场' })
   await page.waitSettled({ quietMs: 500 })
   const posts = () => reqs('/foray/attendance/punch').filter(r => r.method === 'POST').length
   eq('取消不发打卡请求', posts(), 0)
   await page.clickText('button', text)
-  await page.waitFor(`!!document.querySelector('.el-message-box__btns .el-button--primary')`, { label: '再次确认' })
-  await page.click('.el-message-box__btns .el-button--primary')
+  await page.waitFor(`(() => { const boxes = ${visibleBoxes}; return boxes.length === 1 && boxes[0].textContent.includes('确认${text.slice(2)}？') && !!boxes[0].querySelector('.el-message-box__btns .el-button--primary'); })()`, { label: '再次确认' })
+  await page.clickVisible('.el-message-box__btns .el-button--primary')
+  await page.waitFor(() => posts() === 1, { label: '确认后发出打卡请求' })
+  await page.waitFor(`(${visibleBoxes}).length === 0`, { label: '确认后弹窗退场' })
   await page.waitSettled({ quietMs: 800 })
   eq('确认仅发一次', posts(), 1)
   const monday = oracle.toLocalDateTime(oracle.startOfWeek(new Date())).slice(0, 10)
