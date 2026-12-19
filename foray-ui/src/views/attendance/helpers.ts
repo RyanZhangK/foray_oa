@@ -58,6 +58,7 @@ export function dayMinutes(day: {
 }
 
 export function weekMinutes(week: AttendanceWeekVO): number {
+  if (typeof week.effectiveMinutes === 'number') return week.effectiveMinutes
   if (typeof week.workedMinutes === 'number') return Math.max(week.workedMinutes, 0)
   return Math.max(Math.round(toNumber(week.workedHours) * 60), 0)
 }
@@ -69,6 +70,7 @@ export function weekMinutes(week: AttendanceWeekVO): number {
  * 看起来很像真的门槛。确实没有数就返回 0，调用方据此显示「—」，而不是拿假门槛去算达标。
  */
 export function requiredMinutes(week: AttendanceWeekVO): number {
+  if (typeof week.targetMinutes === 'number') return week.targetMinutes
   if (typeof week.requiredMinutesPerWeek === 'number') return Math.max(week.requiredMinutesPerWeek, 0)
   return Math.max(Math.round(toNumber(week.requiredHours) * 60), 0)
 }
@@ -101,7 +103,7 @@ export interface WeekProgress {
 export function weekProgress(week: AttendanceWeekVO): WeekProgress {
   const minutes = weekMinutes(week)
   const required = requiredMinutes(week)
-  const remaining = Math.max(required - minutes, 0)
+  const remaining = week.gapMinutes ?? Math.max(required - minutes, 0)
   const ratio = required ? minutes / required : 0
   return { minutes, required, remaining, ratio, percent: Math.round(ratio * 100) }
 }
@@ -113,6 +115,7 @@ export function weekProgress(week: AttendanceWeekVO): WeekProgress {
  * 干满却判未达标用户无法理解。门槛取不到（<=0）时不判未达标。
  */
 export function isMet(week: AttendanceWeekVO, minutes = weekMinutes(week)): boolean {
+  if (typeof week.qualified === 'boolean') return week.qualified
   if (typeof week.metRequired === 'boolean') return week.metRequired
   const required = requiredMinutes(week)
   if (required <= 0) return true
