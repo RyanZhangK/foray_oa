@@ -13,6 +13,19 @@ from datetime import date, datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+def err_brief(e, limit=300):
+    """Exception summary safe for logs: never repr() a bytes-bearing error.
+
+    UnicodeDecodeError's repr includes the whole offending buffer; only its
+    offset/end/reason are diagnostic (and must not leak a mysqldump body).
+    """
+    if isinstance(e, UnicodeDecodeError):
+        return "UnicodeDecodeError(start=%s,end=%s,reason=%s)" % (e.start, e.end, e.reason)
+    msg = str(e).replace("\r", " ").replace("\n", " ")
+    if len(msg) > limit:
+        msg = msg[:limit] + "...(truncated)"
+    return "%s: %s" % (type(e).__name__, msg)
+
 def _api_base():
     b = os.environ.get("QA_API_BASE")
     if b:

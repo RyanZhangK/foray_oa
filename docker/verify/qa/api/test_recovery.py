@@ -16,7 +16,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from lib import DB_HOST, DB_NAME, DB_PASS, DB_PORT, DB_USER, EVIDENCE, check, dbvals, one, save_results, sql
+from lib import err_brief, DB_HOST, DB_NAME, DB_PASS, DB_PORT, DB_USER, EVIDENCE, check, dbvals, one, save_results, sql
 
 PROJECT = os.environ.get("COMPOSE_PROJECT_NAME") or os.environ.get("PROJECT") or "foray-qa"
 _env_file = os.environ.get("ENV_FILE", "")
@@ -103,8 +103,8 @@ def main():
         try:
             data = open(dump, encoding="utf-8").read()
         except UnicodeDecodeError as e:
-            ck("restore: dump is UTF-8 text (mysqldump --hex-blob)", False, repr(e)[:300])
-            log("FAIL: dump not UTF-8: %r" % (e,))
+            ck("restore: dump is UTF-8 text (mysqldump --hex-blob)", False, err_brief(e))
+            log("FAIL: dump not UTF-8: %s" % err_brief(e))
             return save_results("results_recovery.json") or 1
         sql(data, db=RESTORE_DB)
         ck("restore: dump imported into isolated database", True, "bytes=%d" % len(data))
@@ -135,7 +135,7 @@ def main():
         try:
             sql("DROP DATABASE IF EXISTS `%s`" % RESTORE_DB)
         except Exception as e:
-            log("cleanup drop restore DB failed: %r" % (e,))
+            log("cleanup drop restore DB failed: %s" % err_brief(e))
         shutil.rmtree(tmpdir, ignore_errors=True)
     return save_results("results_recovery.json")
 
@@ -144,7 +144,7 @@ if __name__ == "__main__":
     try:
         nfail = main()
     except Exception as e:
-        log("FAIL: recovery exception: %r" % (e,))
+        log("FAIL: recovery exception: %s" % err_brief(e))
         try:
             save_results("results_recovery.json")
         except Exception:

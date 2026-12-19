@@ -12,7 +12,7 @@ import os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from lib import EVIDENCE, DB_NAME, check, one, save_results, sql
+from lib import err_brief, EVIDENCE, DB_NAME, check, one, save_results, sql
 
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
 TMP_DB = "foray_qa_mig_%d" % os.getpid()
@@ -185,7 +185,7 @@ if __name__ == "__main__":
     try:
         rc = main()
     except Exception as e:
-        log("FAIL: migration exception: %r" % (e,))
+        log("FAIL: migration exception: %s" % err_brief(e))
         try:
             save_results("results_migration.json")
         except Exception:
@@ -195,5 +195,5 @@ if __name__ == "__main__":
         try:
             sql("DROP DATABASE IF EXISTS `%s`" % TMP_DB)
         except Exception as e:
-            log("cleanup drop failed: %r" % (e,))
+            log("cleanup drop failed: %s" % err_brief(e))
     sys.exit(rc)

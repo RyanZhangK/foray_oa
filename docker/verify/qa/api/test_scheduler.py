@@ -22,7 +22,7 @@ from datetime import timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from lib import EVIDENCE, W, check, dstr, one, save_results, sql
+from lib import err_brief, EVIDENCE, W, check, dstr, one, save_results, sql
 
 PROJECT = os.environ.get("COMPOSE_PROJECT_NAME") or os.environ.get("PROJECT") or "foray-qa"
 ENV_FILE = os.path.abspath(os.environ.get("ENV_FILE", ""))
@@ -264,7 +264,7 @@ def main():
             sql("DELETE FROM system_notify_message WHERE id > %d" % base_msg)
             cleanup_done = True
         except Exception as e:
-            print("cleanup during finally failed:", repr(e))
+            print("cleanup during finally failed:", err_brief(e))
         if paused:
             rc, out = run(["docker", "unpause", cid])
             if rc != 0:
@@ -285,7 +285,7 @@ if __name__ == "__main__":
     try:
         nfail = main()
     except Exception as e:
-        print("ERROR:", repr(e))
+        print("ERROR:", err_brief(e))
         try:
             save_results("results_scheduler.json")
         except Exception:
