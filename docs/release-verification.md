@@ -4,9 +4,11 @@
 - 环境：**GitHub Actions ubuntu runner + 临时 Docker Compose 项目**（独立 project name / 卷 / 端口，合成数据，
   只读权限，无生产配置/secrets，不部署）。本地只做静态校验与工具链验证；本机没有 Docker daemon 权限时，
   不得用本地结果替代容器实测。
-- 状态：**待证**。截至 2026-12-19，本机 `docker compose config -q` 通过（基础模板与 NAS 覆盖层），
-  Docker 构建/启动/恢复演练**尚未执行**（见文末「本地证据与限制」）。Actions run 需由 Captain 控制将本分支
-  推送到验证分支后触发；历史 run 不替代本次。
+- 状态：**待证（隔离构建待重跑）**。截至 2026-12-19，本机 `docker compose config -q` 通过（基础模板与 NAS 覆盖层）；
+  Docker 构建/启动/恢复演练未在本机执行（无 Docker daemon 权限）。Actions run `50467423686`（`88c93bf`）已跑到
+  「后端镜像干净构建（验收命令）」并失败：Dockerfile 构建阶段未把根 `lombok.config` 拷入容器，`accessors.chain=true`
+  失效导致链式 setter 编译报错（`void cannot be dereferenced`）。已修复 Dockerfile 并待 Captain 重推验证分支重跑；
+  历史 run 不替代本次。
 
 ## 1. 自动验证入口
 
@@ -130,10 +132,10 @@
 | shell 脚本语法 | 通过 | `bash -n docker/fetch-platform-schema.sh docker/verify/release-drill.sh` |
 | init 副本一致性 | 通过 | 六个 `foray_*.sql` 与 `sql/mysql/` `cmp` 无差异（2026-12-19） |
 | 脱敏 | 通过（仓库当前树） | `.env.nas.example` 无真实地址/主机名/路径；README 用 `<NAS_HOST>`/`<server-host>`/`/path/to/foray-oa` 占位；见 `security-baseline-checklist.md` B4/B5 |
-| Docker 镜像构建 | **待证** | 本机 Docker daemon 权限被拒（`permission denied while trying to connect to the docker API`），未执行 |
-| Compose 栈启动/健康检查 | **待证** | 同上；需 Actions 隔离 run |
+| Docker 镜像构建 | **待证（失败已修，待重跑）** | 本机 Docker daemon 权限被拒（`permission denied while trying to connect to the docker API`）；Actions run `50467423686` 在 step「后端镜像干净构建（验收命令）」失败，原因是 Dockerfile 漏拷根 `lombok.config`；已补 `COPY lombok.config ./`，待重跑 |
+| Compose 栈启动/健康检查 | **待证** | 需 Actions 隔离 run 成功 |
 | 备份恢复/迁移/失败回滚 | **待证（隔离环境）** | 脚本已就绪；需 Actions 隔离 run 的 `recovery-drill.log` 与 `container-health.txt` |
-| GitHub Actions 实跑 | **待证** | 需 Captain 控制推送验证分支触发；历史成功 run 不替代本次 |
+| GitHub Actions 实跑 | **待证（已跑一次失败）** | run `50467423686`（`88c93bf`）失败于后端镜像构建；修复后需 Captain 重推验证分支触发，历史 run 不替代本次 |
 | OA-01/02 环境核验（轮换/HTTPS） | **待核** | 见 `security-baseline-checklist.md`；需另行授权在目标环境执行 |
 
 ### 4.1 脱敏扫描（2026-12-19，当前工作树）
@@ -151,6 +153,15 @@ grep -nE '([0-9]{1,3}\.){3}[0-9]{1,3}|/home/|/Users/|/volume[0-9]?/' $FILES | gr
 不再登录演示账号）；地址类仅剩回环/占位示例（`<server-host>`、`<NAS_HOST>`）；无真实主机名、内网地址或部署路径。
 `.dockerignore` 排除 `.env*`，镜像构建上下文不含模板与环境文件；git 历史仍按 `release-audit.md` R1 决策保留，不在此扫描范围。
 全库备份不进入 artifacts（仅临时目录 + 日志摘要），避免演示库种子/口令哈希随 artifact 扩散。
+
+### 4.2 Actions 实跑记录（2026-12-19）
+
+- run `50467423686`，head `88c93bf5c1b7a5bc35929fdc7099ba577482a54d`（`verify/issue-5`），job `干净构建 + Compose 隔离栈 + 恢复/迁移/回滚演练`。
+- 结果：`failure`。step 8 后端测试、step 9 前端构建成功；step 10「后端镜像干净构建（验收命令）」失败：
+  `ApiAccessLogFilter.java:[120,17] void cannot be dereferenced` 等编译错误，根因是容器内缺少根 `lombok.config`
+  （`lombok.accessors.chain=true` 未生效）。
+- 修复：`Dockerfile` 在 POM 缓存层 `COPY pom.xml ./` 后增加 `COPY lombok.config ./`（随本提交），未改业务代码；
+  根目录无 `.mvn` 等其它需额外 COPY 的构建配置。修复后待重推验证分支重跑，成功前本文件所有容器/DB 项保持`待证`。
 
 **发布门禁结论：未通过（待证）**。本文件不把静态配置、脚本存在或历史成功记录当作运行证据。
 补证条件：Captain 将本分支推送到 `verify/**` / `verify-*`（或手动触发 `release-verify`），在 Actions 的隔离环境取得

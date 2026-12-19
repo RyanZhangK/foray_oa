@@ -14,6 +14,8 @@ WORKDIR /build
 
 # 1. 先只拷 POM，把依赖层单独缓存：改代码不会让 mvn 重下依赖
 COPY pom.xml ./
+# 根 lombok.config 决定 lombok.accessors.chain=true；缺失时 setter 返回 void，链式调用编译失败
+COPY lombok.config ./
 COPY yudao-dependencies/pom.xml yudao-dependencies/
 COPY yudao-framework/pom.xml yudao-framework/
 COPY yudao-module-system/pom.xml yudao-module-system/
