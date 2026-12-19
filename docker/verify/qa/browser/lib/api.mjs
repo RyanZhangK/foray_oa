@@ -45,9 +45,18 @@ export function createApiClient({ baseUrl, timeoutMs = 20000 } = {}) {
     } finally {
       clearTimeout(timer)
     }
+    /*
+     * 只保留脱敏的响应元数据：HTTP status、content-type、字节长度、业务码。
+     * 不返回也不落盘原始 body / token；空体时 length=0、code=undefined，调用方可据此断言。
+     */
+    const contentType = response.headers.get('content-type') || ''
+    let text = null
+    let length = null
     let payload = null
     try {
-      payload = await response.json()
+      text = await response.text()
+      length = typeof Buffer !== 'undefined' ? Buffer.byteLength(text, 'utf8') : new TextEncoder().encode(text).length
+      payload = text ? JSON.parse(text) : null
     } catch {
       payload = null
     }
@@ -56,6 +65,8 @@ export function createApiClient({ baseUrl, timeoutMs = 20000 } = {}) {
     return {
       ok,
       status: response.status,
+      contentType,
+      length,
       code,
       msg: payload?.msg || '',
       data: payload?.data,

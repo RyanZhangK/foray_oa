@@ -72,6 +72,8 @@ let envError = null
 const checks = []
 const scenarios = []
 const shots = []
+/** 直连 API 的脱敏响应元数据（status/content-type/字节长度/业务码；不存 body/token） */
+const observations = []
 let current = null
 
 function log(line) {
@@ -110,6 +112,25 @@ function includes(name, haystack, needle) {
 }
 function truthy(name, value, detail) {
   return check(name, Boolean(value), detail ?? (value ? undefined : { actual: value }))
+}
+
+/** 直连响应的脱敏元数据文本（status / content-type / 字节长度 / 业务码），用于断言详情与报告留证 */
+function apiMeta(res) {
+  return `status=${res.status} contentType=${res.contentType || '-'} length=${res.length ?? '-'} code=${res.code ?? '-'}`
+}
+/** 记录一条脱敏观测（只记 status/content-type/字节长度/业务码；不记 body 与 token） */
+function observe(label, res) {
+  const item = {
+    label,
+    ok: res.ok,
+    status: res.status,
+    contentType: res.contentType || '',
+    length: res.length ?? null,
+    code: res.code ?? null,
+  }
+  observations.push(item)
+  log(`  · 观测 ${label}: ${apiMeta(res)}`)
+  return item
 }
 
 async function scenario(id, title, fn) {
@@ -379,6 +400,8 @@ async function scenarioOverview() {
     pageSize: 1,
     processDefinitionKey: PROCUREMENT_PROCESS_KEY,
   })
+  observe('overview todo-page', todoRes)
+  eq('概览：qa9001 无 bpm:task:query → 待办业务码 403（未知不是 0）', [todoRes.ok, todoRes.status, todoRes.code], [false, 200, 403], { meta: apiMeta(todoRes) })
   const scheduleRaw = await api.getData('/foray/schedule/list-by-user-and-period', token, {
     rangeStart: oracle.toLocalDateTime(oracle.addDays(weekStart, -1)),
     rangeEnd: '9999-12-31 23:59:59',
@@ -482,6 +505,17 @@ async function apiProcPage(token, params = {}) {
 async function apiTodo(token) {
   return api.get('/bpm/task/todo-page', token, { pageNo: 1, pageSize: 1, processDefinitionKey: PROCUREMENT_PROCESS_KEY })
 }
+/**
+ * 有权限身份（qa9002）的真实待办成功断言。
+ * 要求 HTTP 200 + JSON + 非空响应 + 业务码 0 + total 为数字且非零；失败、空 body、非 JSON、缺 total
+ * 一律判失败，不接受「待办未知（—/0）」的降级分支。只涉及脱敏元数据，不记录 body/token。
+ */
+function assertRealTodoSuccess(label, todoRes) {
+  truthy(`${label} 真实采购待办接口成功（code 0）`, todoRes.ok, { meta: apiMeta(todoRes) })
+  eq(`${label} 待办 HTTP 状态/业务码`, [todoRes.status, todoRes.code], [200, 0], { meta: apiMeta(todoRes) })
+  check(`${label} 待办 content-type 为 JSON 且响应非空`, /^application\/json\b/i.test(todoRes.contentType) && typeof todoRes.length === 'number' && todoRes.length > 0, apiMeta(todoRes))
+  truthy(`${label} 待办 total 为数字且非零`, typeof todoRes.data?.total === 'number' && todoRes.data.total > 0, { meta: apiMeta(todoRes), actual: todoRes.data?.total })
+}
 async function waitRequests(fn, label, timeout = 12000) {
   const deadline = Date.now() + timeout
   for (;;) {
@@ -539,6 +573,8 @@ async function scenarioProcurement() {
   const token = await loginAs(USERS.self)
   const stats = await apiStats(token)
   const todoRes = await apiTodo(token)
+  observe('procurement todo-page', todoRes)
+  eq('采购：qa9001 无 bpm:task:query → 待办业务码 403（未知不是 0）', [todoRes.ok, todoRes.status, todoRes.code], [false, 200, 403], { meta: apiMeta(todoRes) })
   const exp = expectedProcSummary(stats, todoRes)
   const first = await apiProcPage(token)
   const total = first.total
@@ -552,7 +588,7 @@ async function scenarioProcurement() {
 
   const sum = await readSummary()
   eq('采购页四项数值 = 统计聚合/待办（不拿本页加总）', summaryValues(sum), [exp.todo, exp.inFlight, exp.change, exp.approved])
-  eq('待我审批 hint（无待办接口显示 待办没取到）', sum[0].hint, procSummaryHints(sum, todoRes.ok)[0])
+  eq('待我审批 hint（无权限 403 显示 待办没取到）', sum[0].hint, '待办没取到', { meta: apiMeta(todoRes) })
   eq('在途 hint（已提交/审批中）', sum[1].hint, exp.inFlightHint)
   eq('待我改 hint（被驳回/草稿）', sum[2].hint, exp.changeHint)
   eq('已审批及以后 hint（服务端金额字符串）', sum[3].hint, exp.approvedHint)
@@ -575,7 +611,7 @@ async function scenarioProcurement() {
   eq('分页器总数文案', tb.totalText, `共 ${total} 条`)
   eq('分页页数 = ceil(total/20)', tb.pages.length, Math.ceil(total / 20))
   eq('当前页=1', tb.activePage, '1')
-  eq('统计/待办失败时出现重试', tb.retryVisible, !todoRes.ok)
+  eq('统计/待办失败时出现重试（待办 403 → 未知）', tb.retryVisible, true, { meta: apiMeta(todoRes) })
   eq('无列表错误条', tb.error, '')
   await shot('05-procurement-self.png')
 
@@ -747,6 +783,8 @@ async function scenarioRace() {
     const token = await loginAs(USERS.dept)
     const stats = await apiStats(token)
     const todoRes = await apiTodo(token)
+    observe('race/D4 todo-page', todoRes)
+    assertRealTodoSuccess('D4', todoRes)
     const real = expectedProcSummary(stats, todoRes)
     const first = await apiProcPage(token)
     clearRequests()
@@ -791,8 +829,9 @@ async function scenarioRace() {
     eq('旧统计成功不覆盖最新统计（值）', summaryValues(sum), [real.todo, real.inFlight, real.change, real.approved])
     eq('旧统计成功不覆盖最新统计（hint）', sum.map((x) => x.hint), [procSummaryHints(sum, todoRes.ok)[0], real.inFlightHint, real.changeHint, real.approvedHint])
     eq('旧待办成功不覆盖最新待办（值）', sum[0].value, real.todo)
+    check('D4 UI 待我审批 = 真实待办 total（非零）', sum[0].value === String(todoRes.data?.total) && sum[0].value !== '0', { ui: sum[0].value, total: todoRes.data?.total, meta: apiMeta(todoRes) })
     const tb = await readToolbar()
-    eq('旧响应后重试按钮与待办可用性一致', tb.retryVisible, !todoRes.ok)
+    eq('旧响应后待办真实成功 → 无重试', tb.retryVisible, false, { meta: apiMeta(todoRes) })
     eq('旧响应后统计错误不残留', sum.map((x) => x.hint).some((h) => h === '统计没取到'), false)
     eq('旧响应后无错误条', tb.error, '')
     eq('统计请求次数=2', statsRequests().length, 2)
@@ -807,6 +846,8 @@ async function scenarioRace() {
     const token = await loginAs(USERS.dept)
     const stats = await apiStats(token)
     const todoRes = await apiTodo(token)
+    observe('race/D5 todo-page', todoRes)
+    assertRealTodoSuccess('D5', todoRes)
     const real = expectedProcSummary(stats, todoRes)
     const first = await apiProcPage(token)
     clearRequests()
@@ -843,7 +884,8 @@ async function scenarioRace() {
     eq('最新统计失败：待我改 hint', sum[2].hint, '统计没取到')
     eq('最新统计失败：在途 hint', sum[1].hint, '已提交 — · 审批中 —')
     eq('旧待办失败不污染最新待办（值）', sum[0].value, real.todo)
-    eq('旧待办失败不污染最新待办（hint）', sum[0].hint, procSummaryHints(sum, todoRes.ok)[0])
+    eq('旧待办失败不污染最新待办（hint）', sum[0].hint, '本人采购待办（todo-page，限采购流程）', { meta: apiMeta(todoRes) })
+    check('D5 UI 待我审批 = 真实待办 total（非零）', sum[0].value === String(todoRes.data?.total) && sum[0].value !== '0', { ui: sum[0].value, total: todoRes.data?.total, meta: apiMeta(todoRes) })
     const tb = await readToolbar()
     eq('未知态显示重试按钮', tb.retryVisible, true)
     eq('旧失败后无列表错误条', tb.error, '')
@@ -871,6 +913,16 @@ async function scenarioRoles() {
     const token = await loginAs(user)
     const stats = await apiStats(token)
     const todoRes = await apiTodo(token)
+    observe(`roles/${key} todo-page`, todoRes)
+    /* 只有 dept（qa9002）有 bpm:task:query。有权限者必须真实成功（QA 已预置一条采购待办），
+     * 失败/空体/非 JSON/缺 total 直接判失败，不接受回落到「待办未知」的降级分支；
+     * 无权限者必须业务码 403，UI 显示未知（— / 待办没取到），不是 0。 */
+    const canQueryTodo = key === 'dept'
+    if (canQueryTodo) {
+      assertRealTodoSuccess(key, todoRes)
+    } else {
+      eq(`${key} 无 bpm:task:query → 业务码 403（不冒充 0）`, [todoRes.ok, todoRes.status, todoRes.code], [false, 200, 403], { meta: apiMeta(todoRes) })
+    }
     const exp = expectedProcSummary(stats, todoRes)
     const first = await apiProcPage(token)
     const total = first.total
@@ -884,13 +936,20 @@ async function scenarioRoles() {
     const sum = await readSummary()
     eq(`${key} 摘要 = 本人统计/待办聚合`, summaryValues(sum), [exp.todo, exp.inFlight, exp.change, exp.approved])
     eq(`${key} 待我审批 hint`, sum[0].hint, procSummaryHints(sum, todoRes.ok)[0])
+    if (canQueryTodo) {
+      check(`${key} UI 待我审批 = 真实待办 total`, sum[0].value === String(todoRes.data?.total), { ui: sum[0].value, total: todoRes.data?.total, meta: apiMeta(todoRes) })
+      eq(`${key} 待我审批 hint（有权限真实待办）`, sum[0].hint, '本人采购待办（todo-page，限采购流程）', { meta: apiMeta(todoRes) })
+    } else {
+      eq(`${key} 待我审批显示未知 —（不是 0）`, sum[0].value, '—')
+      eq(`${key} 待我审批 hint（无权限显示 待办没取到）`, sum[0].hint, '待办没取到')
+    }
     const tb = await readToolbar()
     eq(`${key} 列表总数 = 服务端 total`, tb.count, `${total} 张`)
     eq(`${key} 行 = 服务端第一页`, (await readRows()).map((r) => r.no), first.list.map((r) => r.applicationNo))
     eq(`${key} 分页页数 = ceil(total/20)`, tb.pages.length, Math.ceil(total / 20))
     eq(`${key} 分页总数文案`, tb.totalText, `共 ${total} 条`)
     eq(`${key} 无错误条`, tb.error, '')
-    eq(`${key} 统计重试显隐与接口一致`, tb.retryVisible, !todoRes.ok)
+    eq(`${key} 统计重试按钮与权限一致`, tb.retryVisible, !canQueryTodo, { meta: apiMeta(todoRes) })
     eq(`${key} 默认筛选=全部`, await readActiveFilter(), '全部')
     await shot(`13-role-${key}.png`)
     if (key === 'all') {
@@ -1041,7 +1100,7 @@ async function scenarioFaults() {
     eq('重试后行数 20', (await readRows()).length, 20)
     const sum2 = await readSummary()
     eq('重试后摘要 = 真实聚合', summaryValues(sum2), [real.todo, real.inFlight, real.change, real.approved])
-    eq('重试后旧错误不残留（重试按钮与权限一致）', tb2.retryVisible, !todoRes.ok)
+    eq('重试后旧错误不残留（待办 403 → 重试仍可见）', tb2.retryVisible, true, { meta: apiMeta(todoRes) })
     eq('重试后统计/待办各重新请求一次', [statsRequests().length, todoRequests().length], [1, 1])
     await shot('09-procurement-retry.png')
   }
@@ -1074,7 +1133,7 @@ async function scenarioFaults() {
     await waitSummary(real)
     await page.waitSettled()
     const tb2 = await readToolbar()
-    eq('重试统计成功后清错（重试按钮与待办可用性一致）', tb2.retryVisible, !todoRes.ok)
+    eq('重试统计成功后清错（待办 403 → 重试仍可见）', tb2.retryVisible, true, { meta: apiMeta(todoRes) })
     const sum2 = await readSummary()
     eq('重试统计成功后无统计错误残留', sum2.map((x) => x.hint).includes('统计没取到'), false)
     eq('统计重试同时刷新列表/统计/待办', [procurementPageRequests().length, statsRequests().length, todoRequests().length], [1, 1, 1])
@@ -1163,7 +1222,7 @@ function writeReports(exitCode) {
     scenarios: scenarios.map((s) => ({ id: s.id, title: s.title, ms: s.ms, error: s.error || null, passed: s.checks.filter((c) => c.ok).length, failed: s.checks.filter((c) => !c.ok).length })),
     shots,
   }
-  const json = { summary, checks }
+  const json = { summary, checks, observations }
   try {
     writeFileSync(join(EVIDENCE_DIR, 'report.json'), `${JSON.stringify(json, null, 2)}\n`)
   } catch {
@@ -1176,7 +1235,7 @@ function writeReports(exitCode) {
   lines.push(`- 环境：UI=${UI_URL}，API=${API_URL}，Node=${process.version}`)
   lines.push(`- 结果：${exitCode === 0 ? '通过' : exitCode === 2 ? '环境未就绪（未执行断言）' : '有断言失败'} · 通过 ${summary.passed} / 失败 ${summary.failed} / 共 ${summary.total}`)
   if (envError) lines.push(`- 环境错误：${envError}`)
-  lines.push('- 数据：全部为 QA 合成夹具；故障/乱序由 CDP 拦截请求模拟，未改库、未建身份。')
+  lines.push('- 数据：全部为 QA 合成夹具；故障/乱序由 CDP 拦截请求模拟，浏览器脚本本身只读、未改库、未建身份。qa9002 的真实采购待办由 QA 前置 `prepare_browser.py` 预置（提交夹具单 30001 进审批中，见 QA 运行记录）。')
   lines.push('')
   if (scenarios.length === 0) {
     lines.push('> 未执行任何场景（环境未就绪或致命错误），见 console.log。')
@@ -1189,6 +1248,14 @@ function writeReports(exitCode) {
     for (const c of s.checks) {
       if (c.ok) lines.push(`- [x] ${c.name}`)
       else lines.push(`- [ ] ${c.name}${c.detail ? ` — \`${String(c.detail).replace(/`/g, "'").slice(0, 400)}\`` : ''}`)
+    }
+    lines.push('')
+  }
+  if (observations.length) {
+    lines.push('## 直连 API 脱敏响应元数据（status / content-type / 字节长度 / 业务码；不含 body、token）')
+    lines.push('')
+    for (const o of observations) {
+      lines.push(`- ${o.label}: ok=${o.ok} status=${o.status} contentType=${o.contentType || '-'} length=${o.length ?? '-'} code=${o.code ?? '-'}`)
     }
     lines.push('')
   }

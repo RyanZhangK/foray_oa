@@ -19,6 +19,9 @@ QA_EVIDENCE_DIR=$EVIDENCE_DIR/browser bash docker/verify/qa/browser/run.sh
 本地排查可只跑部分场景：`bash docker/verify/qa/browser/run.sh --scenarios=procurement,race`
 （也可用 `BROWSER_SCENARIOS=...`）。
 
+`roles`/`race` 断言 qa9002 的真实采购待办成功，单独跑 browser 前需先由 `docker/verify/qa/api/prepare_browser.py`
+预置（CI 由 `api/run.sh` 自动执行）。未预置时 `total=0` 会被直接判失败——这是有意为之：不再接受「待办未知」的降级分支。
+
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `FORAY_UI_URL` | `http://127.0.0.1:18080` | 真实前端地址（会先等就绪，上限 `BROWSER_READY_TIMEOUT_MS`=120s） |
@@ -44,20 +47,35 @@ QA_EVIDENCE_DIR=$EVIDENCE_DIR/browser bash docker/verify/qa/browser/run.sh
 - 日程：9001 的 1000 条历史（`20001–21000`）、边界行（取消/草稿/跨日/全天/私有/参与人 role）与 9007 参与的 40 条未来行。
   **不要硬编码本周/今日总数**（API 测试会留 1 条已取消的本周日程，列表不显示）——用同会话 API 值计算。
 - 接口测试在 browser 之前跑，结束恢复干净基线；browser 不改库，故障/乱序只用 CDP 拦截（暂停/延迟/伪造 500 或旧响应）。
+- 浏览器前置：`docker/verify/qa/api/prepare_browser.py` 先用真实接口提交夹具单 `30001`（qa9001 草稿 → 审批中，leader/审批人 qa9002），给 qa9002 留一条真实采购待办；`api/run.sh` 等它成功（`PREP` 全过）后写 `QA_READY_FLAG` 才跑 browser。138 张单/276 项明细数量不变。
+- 待办权限：`qa9001`/`qa9003`/`qa9004`/`qa9005` 没有 `bpm:task:query`，`/bpm/task/todo-page` 返回 HTTP 200 + JSON、业务码 403（`没有该操作权限`）——脚本按「权限拒绝」显式断言，UI 显示 `—`/「待办没取到」且重试可见，**不是 0**。
+- `qa9002`（DEPT 9001）有 `bpm:task:query`：其 todo-page 被断言为**真实成功**——HTTP 200、`content-type: application/json`、响应非空（length > 0）、业务码 0、`total` 是数字且非零（前置已留真实待办）、UI「待我审批」等于该 `total`、无重试按钮。空 body / 非 JSON / 缺 total / 为 0 一律判**失败**，不接受回落到「待办未知」的降级分支。
+- 重试按钮：`.toolbar` 的「统计没取到，重试」在 `statsError || todoError` 时可见；有权限且待办成功时不显示，无权限（待办 403）时显示。
 
-账号 `qa9001`/`qa9003`/`qa9004`/`qa9005` 没有 `bpm:task:query`（todo 403）；`qa9002` 的 todo-page 目前拿到 HTTP 200 空 body。
-两者都按「待办未知」处理：摘要「待我审批」显示 `—`、hint「待办没取到」、概览页脚 `我的采购待办 — 个`；这不是 0。
-对应地，`.toolbar` 的「统计没取到，重试」按钮在待办不可用时也保持可见（`statsError || todoError`）。
+## 直连 api client 与 UI 的差异（t36 核查）
+
+两侧访问的是同一接口、同一 token、同一查询参数：`GET /admin-api/bpm/task/todo-page?pageNo=1&pageSize=1&processDefinitionKey=foray_procurement`。
+`foray-ui/src/api/overview.ts` 的 `getMyTodoCountApi` 与 `lib/api.mjs` 的 `apiTodo` 的路径/参数一致；差异只在传输与解析层，不改变服务端判定：
+
+| 项 | UI（`foray-ui/src/api/request.ts`） | 直连 oracle（`lib/api.mjs`） |
+| --- | --- | --- |
+| 基地址 | 相对 `/admin-api`（Vite dev proxy / nginx 同源转发） | 绝对 `${FORAY_API_URL}/admin-api` |
+| 超时 | 15000ms | `BROWSER_TIMEOUT_MS`（默认 25000ms） |
+| 请求头 | 始终 `Content-Type: application/json`；`Accept: application/json, text/plain, */*`；`Authorization: Bearer`、`tenant-id: 1` | 仅 `Accept: application/json`（GET 不带 Content-Type）；`Authorization: Bearer`、`tenant-id: 1` |
+| 响应解析 | 仅当 body 为对象且 `code` 为 number 才按 `CommonResult` 处理；`code 0` 解出 `data`，其余业务码 reject；`total` 非 number 抛「待办总数缺失」 | `response.text()` + `JSON.parse`；`ok = HTTP 2xx && code === 0`；`total` 缺失视为未知 |
+
+服务端**没有**「HTTP 200 空 body」路径：`BpmTaskController.todo-page` 每个分支都 `success(...)` 返回 `CommonResult`（空列表为 `{"code":0,"data":{"list":[],"total":0}}`）；无权限由 `GlobalExceptionHandler` 返回 `CommonResult.error(403, "没有该操作权限")`，即 HTTP 200 + JSON、业务码 403。
+早前对 qa9002 的「HTTP 200 空 body」观察无法在源码/接口测试中复现（QA `test_lifecycle.py` 已证 qa9002 真实 todo 成功、其余身份 403），未纳入判定依据；因此本脚本不再把有权限身份的任何失败归为「待办未知」，而是直接判失败，并输出脱敏 `status / content-type / 字节长度 / 业务码` 供复核（`report.json` 的 `observations`、`report.md` 同名小节；**不记录 body、token**）。
 
 ## 场景（固定 6 个，`main()` 全部调用）
 
 | id | 覆盖 |
 | --- | --- |
 | `auth` | 真实登录流程（`/login` → `/overview`，token 真实下发）；登录前清本地存储 |
-| `overview` | 概览真实数据：3 个区间请求（本周 `[周一 00:00, 下周一 00:00)` / 今日 `[今日 00:00, 明日 00:00)` / 提醒 `[now, 9999-12-31 23:59:59)`）、空格时间格式、不再调 `/schedule/page`；采购卡/待办/提醒/页脚与真实 API 对账（OA-03/05/12） |
-| `procurement` | 采购页真实列表/服务端分页/聚合/多值筛选（OA-04/05）：20 条分页、跨页无重复、在途 `businessStatuses=1&businessStatuses=2` 重复 key、单值也用 `businessStatuses`、切筛选回第 1 页、翻页不重发统计/待办、金额用服务端字符串 |
-| `race` | CDP 拦截乱序：旧「全部」成功/失败延迟不覆盖新「在途」；最新列表失败覆盖旧成功、重试恢复；qa9002 旧统计（999）/旧待办（77）延迟成功不覆盖最新成功；最新统计失败覆盖旧成功、旧待办失败不污染最新待办（OA-13） |
-| `roles` | 五身份实登（qa9001..9005）：摘要/列表/分页与各自 API 对账、无错误条、重试显隐与权限一致；ALL 翻到最后一页（138 → 7 页、末页 18 条）、多值筛选；`self < dept < all`、`finance == all`、`maint == dept` |
+| `overview` | 概览真实数据：3 个区间请求（本周 `[周一 00:00, 下周一 00:00)` / 今日 `[今日 00:00, 明日 00:00)` / 提醒 `[now, 9999-12-31 23:59:59)`）、空格时间格式、不再调 `/schedule/page`；采购卡/待办/提醒/页脚与真实 API 对账（OA-03/05/12）；qa9001 待办 403 → 页脚「我的采购待办 — 个」、记录脱敏响应元数据 |
+| `procurement` | 采购页真实列表/服务端分页/聚合/多值筛选（OA-04/05）：20 条分页、跨页无重复、在途 `businessStatuses=1&businessStatuses=2` 重复 key、单值也用 `businessStatuses`、切筛选回第 1 页、翻页不重发统计/待办、金额用服务端字符串；qa9001 待办 403 → 「待我审批 —」+ 重试可见 |
+| `race` | CDP 拦截乱序：旧「全部」成功/失败延迟不覆盖新「在途」；最新列表失败覆盖旧成功、重试恢复；qa9002 旧统计（999）/旧待办（77）延迟成功不覆盖最新成功（**先断言 qa9002 真实待办成功、total 数字非零**）；最新统计失败覆盖旧成功、旧待办失败不污染最新待办（OA-13） |
+| `roles` | 五身份实登（qa9001..9005）：摘要/列表/分页与各自 API 对账、无错误条；**dept(qa9002) 真实采购待办成功（200/JSON/非空/code 0/total 数字非零）且 UI 待我审批 = total、无重试；其余身份待办 403 → 显示未知 —/待办没取到、重试可见**；ALL 翻到最后一页（138 → 7 页、末页 18 条）、多值筛选；`self < dept < all`、`finance == all`、`maint == dept` |
 | `faults` | 概览三块 + 页脚全失败 → 未知/没取到/重试，逐卡重试后恢复且无「暂未取到」「没取到不等于」残留；采购列表/统计/待办全失败 → 错误条含后端原文、`—`、无分页、无假列表，重试清错；仅统计失败 → 列表照常、摘要未知、工具栏重试后刷新列表/统计/待办各一次 |
 
 截图（脱敏：只含合成用户名/单号/状态/金额，无 token/cookie/密码；`shots/` 下）：
@@ -76,7 +94,7 @@ QA_EVIDENCE_DIR=$EVIDENCE_DIR/browser bash docker/verify/qa/browser/run.sh
 | `lib/cdp.mjs` | 找 Chrome、`--remote-debugging-pipe` 启动与最小 CDP 连接/attach |
 | `lib/page.mjs` | 页面封装：`eval`/`waitFor`/`waitSettled`（只跟踪 `/admin-api`）/`click`/`fill`/`clickText`/`waitForText` 等；控制台与异常记录、`redact` |
 | `lib/net.mjs` | CDP `Fetch` 拦截：`hook(match, handler)` → `continue` / `fail` / `fulfill` / `delay`；`createGate`（hold/释放） |
-| `lib/api.mjs` | 真实 `/admin-api` 直连（oracle 用）；`login`/`get`/`getData`/`post` |
+| `lib/api.mjs` | 真实 `/admin-api` 直连（oracle 用）；`login`/`get`/`getData`/`post`；响应含脱敏 `status/contentType/length/code`（不返回 body） |
 | `lib/oracle.mjs` | 期望值推导：时间窗口/日程分桶/提醒/采购聚合/金额格式（与服务端同样的规则） |
 
 ## 证据
@@ -84,5 +102,6 @@ QA_EVIDENCE_DIR=$EVIDENCE_DIR/browser bash docker/verify/qa/browser/run.sh
 证据只写 `QA_EVIDENCE_DIR`，`workflow` 白名单为 `report.md`、`report.json`、`console.log`、`shots/*.png`
 （兼容 `screenshots/*.png`）。Chrome profile 在系统临时目录，退出清理；失败时也写报告与已采集截图。
 
-报告里 `summary.exitCode/passed/failed/total/scenarios` 与逐条 `checks`（name/ok/detail/scenario）可在 CI artifact 中复核；
+报告里 `summary.exitCode/passed/failed/total/scenarios`、逐条 `checks`（name/ok/detail/scenario）与脱敏 `observations`
+（`label/ok/status/contentType/length/code`，不含 body/token）可在 CI artifact 中复核；
 本文件与脚本不记录密码、token、Cookie；`localStorage` 读写只发生在登录/取 token 断言内，不落盘。
