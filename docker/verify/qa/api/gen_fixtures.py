@@ -63,6 +63,8 @@ w("INSERT INTO system_role(id,name,code,sort,data_scope,data_scope_dept_ids,stat
 w(",".join(f"({rid},'{r[1]}','{r[0]}',1,{r[2]},'',0,2,'qa',1)" for rid,r in roles.items())+";")
 w("INSERT INTO system_user_role(id,user_id,role_id,creator,tenant_id) VALUES")
 w(",".join(f"({uid},{uid},{uid},'qa',1)" for uid in users)+";")
+# OA-09: only task-query roles get the two additional personal boxes.
+w("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) SELECT r.id,m.id,'qa',1 FROM system_role r CROSS JOIN system_menu m WHERE r.id IN (9002,9006) AND m.deleted=0 AND m.permission IN ('bpm:process-instance:query','bpm:process-instance-cc:query') AND m.id NOT IN (179,180);")
 rm=[]
 for rid,r in roles.items():
     for mid in r[3]:

@@ -1187,6 +1187,9 @@ async function scenarioWorkbench() {
   await page.click('a[href="/approvals?box=todo"]')
   await page.waitFor(`location.pathname === '/approvals' && new URLSearchParams(location.search).get('box') === 'todo' && Array.from(document.querySelectorAll('[data-task-id]')).some(el => el.dataset.taskId === ${JSON.stringify(String(todos.list[0].id))})`, { label: '本人待办列表含真实任务' })
   await shot('oa08-todo.png')
+  await page.click('[data-task-id]')
+  await page.waitFor(`!!document.querySelector('.el-drawer ol li') && !!document.querySelector('.el-drawer textarea[placeholder="审批意见"]')`, { label: '处理人可见历史和审批意见' })
+  await shot('oa09-history.png')
 }
 
 async function main() {
