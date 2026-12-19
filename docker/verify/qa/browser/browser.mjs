@@ -1192,6 +1192,20 @@ async function scenarioWorkbench() {
   await shot('oa09-history.png')
 }
 
+async function scenarioNotice() {
+  const token = await loginAs(USERS.self)
+  const list = await api.getData('/system/notice/my-page', token, { pageNo: 1, pageSize: 10 })
+  const notice = list.list.find(r => r.title === 'QA-OA10')
+  await page.goto('/notices?id=' + notice.id)
+  await page.waitFor(`document.querySelector('.el-drawer')?.textContent.includes('确认已阅')`, { label: '重要公告待确认' })
+  check('普通成员无实名回执按钮', !(await page.eval(`document.querySelector('.el-drawer').textContent.includes('实名回执')`)))
+  const read = await api.getData('/system/notice/my-get', token, { id: notice.id })
+  eq('阅读不自动确认', [read.read, read.confirmed], [true, false])
+  await page.clickText('.el-drawer button', '确认已阅')
+  await page.waitFor(`document.querySelector('.el-drawer')?.textContent.includes('已确认')`, { label: '显式确认' })
+  await shot('oa10-confirmed.png')
+}
+
 async function main() {
   mkdirSync(SHOTS_DIR, { recursive: true })
   log(`[browser] 开始：UI=${UI_URL} API=${API_URL} 证据目录=${EVIDENCE_DIR} Node=${process.version}`)
@@ -1232,6 +1246,7 @@ async function main() {
     await scenario('faults', '概览/采购失败态与重试清错', scenarioFaults)
 
     if (process.env.OA_QA === 'true') await scenario('oa08', '工作台打卡与回跳', scenarioWorkbench)
+    if (process.env.OA_QA === 'true') await scenario('oa10', '公告显式确认', scenarioNotice)
     if (failedCount() === 0) log('\n====================================\nALL CHECKS PASSED')
     else log(`\n====================================\nFAILED CHECKS: ${failedCount()}`)
   } catch (error) {

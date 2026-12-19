@@ -190,7 +190,9 @@ oa_api() {
 }
 if [[ ${GITHUB_REF_NAME:-} == verify/issue-6-* ]]; then
   export OA_QA=true
+  oa_api oa_migrations
   oa_api oa08 before
+  oa_api oa10 before || API_RC=1
 fi
 log "第二阶段：浏览器页面验收（$BROWSER_RUNNER）"
 set +e
@@ -215,5 +217,6 @@ fi
 if [[ ${OA_QA:-} == true ]]; then
   oa_api oa08 after
   oa_api oa09
+  oa_api oa10 after
 fi
 log "QA 全部通过（api + browser）"

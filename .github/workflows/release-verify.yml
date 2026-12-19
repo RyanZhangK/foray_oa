@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   # 端口与镜像 tag 为固定隔离值，所有验证 run 串行，避免并发抢端口/互相覆盖镜像
-  group: release-verify
+  group: release-verify-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -178,6 +178,7 @@ jobs:
       - name: 下载平台表 SQL（固定 commit + SHA256 校验）
         run: |
           set -o pipefail
+          python3 docker/verify/qa/api/oa_migrations.py stage
           bash docker/fetch-platform-schema.sh 2>&1 | tee artifacts/fetch-platform-schema.log
 
       - name: 生成隔离环境变量（仅合成随机口令，不落证据）
@@ -224,7 +225,7 @@ jobs:
                 docker inspect -f '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} image={{.Config.Image}}' "$cid" >> artifacts/container-health.txt 2>&1 || true
               fi
             done
-            docker compose -p "$PROJECT" --env-file "$ENV_FILE" logs --no-color --tail=500 > artifacts/compose-logs.txt 2>&1 || true
+            # Do not publish raw container logs: they can contain authentication material.
           fi
           ls -la artifacts || true
 
