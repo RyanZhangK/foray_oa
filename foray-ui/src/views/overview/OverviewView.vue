@@ -577,15 +577,18 @@ async function loadProcurementTodo() {
   }
 }
 
+const newsError = ref(false)
 async function loadAnnouncements() {
   const token = begin('announcement')
   loading.value.announcement = true
+  newsError.value = false
   try {
     const data = await getAnnouncementsApi(3)
     if (token !== requestSeq.announcement) return
     announcements.value = data
   } catch (reason) {
     if (token !== requestSeq.announcement) return
+    newsError.value = true
     announcements.value = []
     failed('战队动态', reason)
   } finally {
@@ -1499,8 +1502,9 @@ const gridStyle = computed(() => {
               />
             </span>
           </template>
+          <el-button v-if="newsError" @click="loadAnnouncements">公告加载失败 · 重试</el-button>
           <DsEmptyState
-            v-if="!newsItems.length"
+            v-else-if="!newsItems.length"
             icon="document"
             :title="loading.announcement ? '读取公告中…' : '暂无公告。'"
             description="系统公告发布后会出现在这里。"
@@ -1508,7 +1512,7 @@ const gridStyle = computed(() => {
           <ul v-else class="news">
             <li v-for="item in newsItems" :key="item.id" class="news__item">
               <span class="news__time">{{ item.time ? formatPublished(item.time) : '时间未知' }}</span>
-              <span class="news__text">{{ item.title }}</span>
+              <RouterLink class="news__text" :to="{path:'/notices',query:{id:item.id}}">{{ item.title }}</RouterLink>
             </li>
           </ul>
         </DsBentoCard>
