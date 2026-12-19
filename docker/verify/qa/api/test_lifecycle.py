@@ -5,9 +5,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import *
 from concurrent.futures import ThreadPoolExecutor
 
-for u in (9001,9002,9003,9004,9005,9006,9007,9008,'admin'):
+for u in (9001,9002,9003,9004,9005,9006,9007,9008,9009,'admin'):
     login(("qa%d" % u) if isinstance(u,int) else u)
-T={u:tok(u) for u in (9001,9002,9003,9004,9005,9006,9007,9008,'admin')}
+T={u:tok(u) for u in (9001,9002,9003,9004,9005,9006,9007,9008,9009,'admin')}
 created=[]
 
 def cleanup_lifecycle():
@@ -62,6 +62,12 @@ def find_task(uid, pid):
         if t.get("processInstanceId")==pid:
             return t
     return None
+
+def todo_ids(uid):
+    """该身份当前待办（todo-page，pageSize=100）任务 id 有序列表；无 query 权限返回 None。"""
+    r=todo(uid)
+    if not ok(r): return None
+    return sorted(str(t.get("id")) for t in ((r.get("data") or {}).get("list") or []))
 
 def approve(uid, tid, reason="同意-QA中文"):
     return call("PUT","/bpm/task/approve",token=T[uid],body={"id":tid,"reason":reason,"variables":{}})
@@ -212,6 +218,84 @@ p8=submit(aid8)["data"]; time.sleep(0.3)
 up8=call("PUT","/foray/procurement/application/update",token=T[9001],body={"id":aid8,"season":"2027赛季","category1":"标准件","remark":"在途改","items":[{"materialName":"x","unit":"个","quantity":1,"unitPrice":1}]})
 check("L54 update in-flight app -> error, total unchanged 54.68", up8.get("code")!=0 and app(aid8)[6]=='54.68' and app(aid8)[2] in ('1','2'), (up8.get("code"),up8.get("msg"),app(aid8)))
 secs(aid8); time.sleep(0.2)
+
+# ===== t47: scope=3 本部门无负责人 → 上级(父部门)负责人审批 =====
+# qa9009: dept 9004 'QA三部' leader_user_id=NULL, 父部门 9002 'QA二部' 负责人 9008; role data_scope=3 (DEPT).
+# 独立回归：真实业务状态/分配（app.dept_leader_user_id、BPM 任务 assignee、变量 deptLeaderUserId、ACT_RU_TASK），
+# 且不得放宽 9002/9005 的读范围、不得污染 9002 待办或 138 总量。
+todo9002_before = todo_ids(9002)
+todo9008_before = todo_ids(9008)
+r = create_app("生命周期9-上级审批", uid=9009); aid9 = r.get("data")
+check("L55 9009 (dept 9004 no dept leader) create draft ok", ok(r) and isinstance(aid9, int), (r.get("code"), r.get("msg")))
+time.sleep(0.2)
+a9 = app(aid9) if aid9 else None
+check("L56 draft DB: status0, owner9009, dept9004 (leaderless), leader resolved 9008 (parent dept 9002 leader), no pid",
+      a9 is not None and a9[2]=='0' and a9[3]=='NULL' and a9[4]=='9004' and a9[5]=='9008' and a9[7]=='9009', a9)
+p9 = None
+if aid9:
+    r = call("POST","/foray/procurement/application/submit",token=T[9009],body={"id":aid9,"reason":"QA上级审批-中文"})
+    p9 = r.get("data")
+check("L57 9009 submit draft ok, returns real pid", ok(r) and isinstance(p9,str) and len(p9)==36 and p9!='SUBMITTING', (r.get("code"),p9))
+if p9:
+    time.sleep(0.4)
+    a9s = app(aid9); p9r = proc(p9); t9 = task_of(p9)
+    ru = one(f"SELECT CONCAT(ASSIGNEE_,',',STATE_) FROM ACT_RU_TASK WHERE PROC_INST_ID_='{p9}' AND TASK_DEF_KEY_='deptLeaderApprove'")
+    v9 = sql(f"SELECT TEXT_ FROM ACT_HI_VARINST WHERE PROC_INST_ID_='{p9}' AND NAME_='deptLeaderUserId'")
+    check("L58 after submit: local in-flight, BPM running(status1), deptLeaderApprove/部门负责人审批 → ACT_RU_TASK assignee 9008 state created; DB leader 9008; BPM var deptLeaderUserId=9008",
+          a9s is not None and a9s[3]==p9 and a9s[2] in ('1','2') and a9s[5]=='9008' and p9r is not None and p9r[1]=='running' and bstatus(p9)==1
+          and len(t9)>=1 and t9[0][1]==TASK_STATE_CREATED and t9[0][2]=='9008' and t9[0][3]=='部门负责人审批' and t9[0][4]=='deptLeaderApprove'
+          and ru==('9008,'+TASK_STATE_CREATED) and v9=='9008', (a9s,p9r,bstatus(p9),t9,ru,v9))
+    check("L59 9008 (parent dept leader) todo sees the task; 9002 (dept 9001) does not; 9002 todo set unchanged",
+          find_task(9008,p9) is not None and find_task(9002,p9) is None and todo_ids(9002)==todo9002_before,
+          (find_task(9008,p9) is not None, find_task(9002,p9) is not None, todo_ids(9002), todo9002_before))
+    rp9 = call("GET","/foray/procurement/application/page",token=T[9009],params={"pageNo":1,"pageSize":10})
+    rows9 = (rp9.get("data") or {}).get("list") or []
+    check("L60 9009 scope=3 reads own dept only: total=1 and row id=aid9",
+          ok(rp9) and (rp9.get("data") or {}).get("total")==1 and [x.get("id") for x in rows9]==[aid9],
+          (rp9.get("code"), (rp9.get("data") or {}).get("total"), [x.get("id") for x in rows9]))
+    rp2 = call("GET","/foray/procurement/application/page",token=T[9002],params={"pageNo":1,"pageSize":100})
+    rp5 = call("GET","/foray/procurement/application/page",token=T[9005],params={"pageNo":1,"pageSize":100})
+    ids2 = [x.get("id") for x in ((rp2.get("data") or {}).get("list") or [])]
+    ids5 = [x.get("id") for x in ((rp5.get("data") or {}).get("list") or [])]
+    check("L61 scope=3 isolation: 9002/9005 (dept 9001) total still 100 and do not include the dept 9004 app in flight",
+          ok(rp2) and ok(rp5) and (rp2.get("data") or {}).get("total")==100 and (rp5.get("data") or {}).get("total")==100
+          and aid9 not in ids2 and aid9 not in ids5,
+          ((rp2.get("data") or {}).get("total"), (rp5.get("data") or {}).get("total"), aid9 in ids2, aid9 in ids5))
+    if t9:
+        ra = approve(9008, t9[0][0], "上级负责人同意-QA中文"); time.sleep(0.4)
+        a9a = app(aid9); p9a = proc(p9); t9a = task_of(p9)
+        st9 = call("GET","/foray/procurement/application/statistics",token=T[9009])
+        check("L62 9008 (parent leader) approve ok: local APPROVED(3), BPM APPROVE(2), task completed, task gone from 9008 todo",
+              ok(ra) and a9a is not None and a9a[2]=='3' and bstatus(p9)==2 and p9a is not None and p9a[1]=='completed'
+              and len(t9a)>=1 and t9a[0][1]=='completed' and find_task(9008,p9) is None,
+              (ra.get("code"),ra.get("msg"),a9a,bstatus(p9),p9a,t9a))
+        check("L63 9009 scope=3 statistics after approval: totalCount=1, inFlightCount=0, approvedCount=1, approvedAmount=54.68",
+              ok(st9) and str(st9["data"].get("totalCount"))=='1' and str(st9["data"].get("inFlightCount"))=='0'
+              and str(st9["data"].get("approvedCount"))=='1' and str(st9["data"].get("approvedAmount"))=='54.68',
+              st9.get("data"))
+
+# ===== t47 invariants: 清理本脚本测试单后，138 总量/原五身份/9007 部门身份/待办基线均不受污染 =====
+cleanup_lifecycle()
+time.sleep(0.4)
+ids9002 = todo_ids(9002); ids9008 = todo_ids(9008)
+stats = {}
+for u in (9001,9002,9003,9004,9005,9007):
+    r = call("GET","/foray/procurement/application/statistics",token=T[u])
+    stats[u] = str((r.get("data") or {}).get("totalCount")) if ok(r) else None
+check("L64 after cleanup: 138 applications, five identities totals 60/100/138/138/100, 9007 dept identity still 38",
+      one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0")=='138'
+      and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138")=='0'
+      and stats.get(9001)=='60' and stats.get(9002)=='100' and stats.get(9003)=='138'
+      and stats.get(9004)=='138' and stats.get(9005)=='100' and stats.get(9007)=='38',
+      stats)
+check("L65 todo data uncorrupted: 9002 todo set equals pre-regression baseline (incl. browser pre-seeded task), 9008 todo empty",
+      ids9002==todo9002_before and ids9008==todo9008_before, (ids9002, todo9002_before, ids9008, todo9008_before))
+check("L66 fixture identities: 9001 SELF(5), 9007 dept identity(2), 9009 scope=3 on leaderless dept 9004 whose parent 9002 leader is 9008",
+      sql("SELECT GROUP_CONCAT(CONCAT(id,':',data_scope) ORDER BY id) FROM system_role WHERE id IN (9001,9007,9009)")=='9001:5,9007:2,9009:3'
+      and one("SELECT leader_user_id FROM system_dept WHERE id=9004")=='NULL'
+      and one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9002")=='0:9008',
+      (sql("SELECT GROUP_CONCAT(CONCAT(id,':',data_scope) ORDER BY id) FROM system_role WHERE id IN (9001,9007,9009)"),
+       one("SELECT leader_user_id FROM system_dept WHERE id=9004"), one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9002")))
 
 print("CREATED_IDS="+",".join(str(x) for x in created))
 nf=save_results("results_lifecycle.json")

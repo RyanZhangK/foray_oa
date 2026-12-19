@@ -23,7 +23,8 @@ w("DELETE FROM system_users WHERE id BETWEEN 9001 AND 9099;")
 w("DELETE FROM system_role WHERE id BETWEEN 9001 AND 9099;")
 w("DELETE FROM system_dept WHERE id BETWEEN 9001 AND 9099;")
 w("INSERT INTO system_dept(id,name,parent_id,sort,leader_user_id,status,creator,tenant_id) VALUES")
-w(" (9001,'QA一部',0,1,9002,0,'qa',1),(9002,'QA二部',0,2,9008,0,'qa',1),(9003,'QA财务部',0,3,NULL,0,'qa',1);")
+w(" (9001,'QA一部',0,1,9002,0,'qa',1),(9002,'QA二部',0,2,9008,0,'qa',1),(9003,'QA财务部',0,3,NULL,0,'qa',1),")
+w(" (9004,'QA三部',9002,4,NULL,0,'qa',1);")
 w("INSERT INTO system_users(id,username,password,nickname,dept_id,mobile,status,creator,tenant_id) VALUES")
 users = {
  9001:('qa9001','QA本人',9001),
@@ -34,16 +35,21 @@ users = {
  9006:('qa9006','QA对账',9001),
  9007:('qa9007','QA二部申请人',9002),
  9008:('qa9008','QA二部负责人',9002),
+ 9009:('qa9009','QA三部申请人',9004),
 }
 rows=[]
 for uid,(un,nick,dept) in users.items():
     rows.append(f"({uid},'{un}','{PW}','{nick}',{dept},'1380000{uid}',0,'qa',1)")
 w(",".join(rows)+";")
-# data_scope=2 (DEPT_CUSTOM + empty custom ids) resolves to 本人部门 (system 会补 userDeptId)，
-# 9001/9007 用它：9001 无 query 权限时采购读仍收窄为本人，但数据权限仍能看见本部门以解析部门负责人；
-# 9007 是二部申请人，读范围=二部（38）。不能用 data_scope=5，否则 system_dept 被数据权限过滤，新建/提交找不到负责人。
+# 9001 恢复 data_scope=5 (SELF)，与真实申请人一致：无 query 权限时采购读收窄为本人（60）；
+# 负责人解析已由采购审批内部忽略数据权限完成（t46），不再依赖「看得见本部门」，
+# 因此 9001 用 SELF 也能创建/提交，回归真实身份而不是为缺陷绕行。
+# 9007 保留 data_scope=2 (DEPT_CUSTOM + 空 custom ids → 补 userDeptId = 本人部门 二部)，
+# 是正常部门申请人身份，读范围=二部（38）；不是 SELF。
+# 9009 用 data_scope=3 (DEPT，本部门范围) 放在 dept 9004：该部门 leader_user_id 为空，
+# 父部门 9002 负责人 9008 → 覆盖「本部门无负责人时上级审批」独立回归（t47）。
 roles = {
- 9001:('qa_self','QA本人',2,[25703,25704,25706,25707,2402,2404,3040]),
+ 9001:('qa_self','QA本人',5,[25703,25704,25706,25707,2402,2404,3040]),
  9002:('qa_dept','QA本组',3,[25702,25703,25704,25706,25707,179,180,2402,2404,3040,3010,3011]),
  9003:('qa_all','QA全队',1,[25702,25703,25704,2402,2404,3040]),
  9004:('qa_finance','QA财务',1,[25702,25720,25723]),
@@ -51,6 +57,7 @@ roles = {
  9006:('qa_recon','QA对账',1,[25702,25710,179]),
  9007:('qa_app2','QA二部申请人',2,[25702,25703,25704,25706,25707,3040,2402]),
  9008:('qa_mgr2','QA二部负责人',3,[25702,25704,179,180,2402]),
+ 9009:('qa_app3','QA三部申请人',3,[25702,25703,25704,25706,25707]),
 }
 w("INSERT INTO system_role(id,name,code,sort,data_scope,data_scope_dept_ids,status,type,creator,tenant_id) VALUES")
 w(",".join(f"({rid},'{r[1]}','{r[0]}',1,{r[2]},'',0,2,'qa',1)" for rid,r in roles.items())+";")
