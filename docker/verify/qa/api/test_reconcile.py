@@ -208,7 +208,7 @@ syn_before=sql(SYN_RANGE)
 pre30001 = app(30001)
 pid30001 = pre30001[3] if pre30001 else None
 a30001_before = audit_count(30001)
-task30001_rows = dbvals("SELECT CONCAT(ID_,',',PROC_INST_ID_,',',ASSIGNEE_,',',STATE_) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' ORDER BY ID_" % pid30001) if pid30001 not in (None,'NULL','SUBMITTING') else []
+task30001_rows = [row[0] for row in dbvals("SELECT CONCAT(ID_,',',PROC_INST_ID_,',',ASSIGNEE_,',',STATE_) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' ORDER BY ID_" % pid30001)] if pid30001 not in (None,'NULL','SUBMITTING') else []
 task30001_row = task30001_rows[0] if len(task30001_rows)==1 else None
 check("R32a pre-browser todo 30001 baseline before bounded scans: in-flight fixture with real pid, exactly one ACT_RU_TASK assignee=9002 state=created, no audit",
       pre30001 is not None and pre30001[2] in ('1','2') and pid30001 not in (None,'NULL','SUBMITTING') and a30001_before == 0
@@ -248,7 +248,7 @@ check("R34 synthetic scan rows cleaned", one("SELECT COUNT(*) FROM foray_procure
 cleanup_test_apps()
 check("R35 cleanup: QA test apps/audits/items removed, 138 fixtures remain", one("SELECT COUNT(*) FROM foray_procurement_application")=='138' and one("SELECT COUNT(*) FROM foray_procurement_reconcile_audit")=='0' and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138")=='0')
 post_clean_30001 = app(30001)
-post_clean_task_rows = dbvals("SELECT CONCAT(ID_,',',PROC_INST_ID_,',',ASSIGNEE_,',',STATE_) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' ORDER BY ID_" % pid30001)
+post_clean_task_rows = [row[0] for row in dbvals("SELECT CONCAT(ID_,',',PROC_INST_ID_,',',ASSIGNEE_,',',STATE_) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' ORDER BY ID_" % pid30001)]
 post_clean_task = post_clean_task_rows[0] if len(post_clean_task_rows)==1 else None
 check("R35a pre-browser todo preserved after cleanup: 30001 still in flight with same real pid, same ACT_RU_TASK id/assignee=9002/state=created (same condition as prep/R32a), audit cleaned, items intact",
       post_clean_30001 is not None and post_clean_30001[2] in ('1','2') and post_clean_30001[3] == pid30001

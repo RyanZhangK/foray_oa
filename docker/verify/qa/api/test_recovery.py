@@ -16,7 +16,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from lib import err_brief, DB_HOST, DB_NAME, DB_PASS, DB_PORT, DB_USER, EVIDENCE, check, dbvals, one, save_results, sql
+from lib import err_brief, DB_HOST, DB_NAME, DB_PASS, DB_PORT, DB_USER, EVIDENCE, TASK_STATE_CREATED, check, dbvals, one, save_results, sql
 
 PROJECT = os.environ.get("COMPOSE_PROJECT_NAME") or os.environ.get("PROJECT") or "foray-qa"
 _env_file = os.environ.get("ENV_FILE", "")
