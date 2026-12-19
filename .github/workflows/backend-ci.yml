@@ -9,7 +9,7 @@ on:
       - "pom.xml"
       - ".github/workflows/backend-ci.yml"
   pull_request:
-    branches: [master, develop]
+    branches: [master, develop, fix/issue-5-reliability, "feat/issue-6-*"]
 
 # 同一分支的新推送取消旧任务，省 CI 额度
 concurrency:
