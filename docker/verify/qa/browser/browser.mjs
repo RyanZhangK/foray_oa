@@ -470,6 +470,615 @@ async function scenarioOverview() {
   await shot('02-overview-self.png')
 }
 
+
+/* ── 采购页 oracle / 等待小工具 ───────────────────────────────────────── */
+async function apiStats(token) {
+  return api.getData('/foray/procurement/application/statistics', token)
+}
+async function apiProcPage(token, params = {}) {
+  return api.getData('/foray/procurement/application/page', token, { pageNo: 1, pageSize: 20, ...params })
+}
+async function apiTodo(token) {
+  return api.get('/bpm/task/todo-page', token, { pageNo: 1, pageSize: 1, processDefinitionKey: PROCUREMENT_PROCESS_KEY })
+}
+async function waitRequests(fn, label, timeout = 12000) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    if (await fn()) return
+    if (Date.now() > deadline) throw new Error(`等待请求超时：${label}`)
+    await sleep(50)
+  }
+}
+async function waitProcurementCount(total, { timeout = 20000 } = {}) {
+  await page.waitFor(
+    `(() => { const c = (document.querySelector('.toolbar__count')?.textContent || '').trim(); return c === ${JSON.stringify(`${total} 张`)}; })()`,
+    { timeout, label: `采购列表总数 ${total} 张` },
+  )
+}
+async function waitRows(list, { timeout = 20000 } = {}) {
+  const wanted = list.map((item) => item.applicationNo)
+  await page.waitFor(
+    `(() => { const rows = Array.from(document.querySelectorAll('.plist .el-table__row, .plist .row')); const want = ${JSON.stringify(wanted)}; if (rows.length !== want.length) return false; return rows.every((tr, i) => ((tr.querySelector('.plist__no-code, .row__no')?.textContent || '').trim() === want[i])); })()`,
+    { timeout, label: '采购行与服务端分页一致' },
+  )
+}
+function summaryValues(sum) {
+  return sum.map((x) => x.value)
+}
+function procSummaryHints(sum, todoOk) {
+  return [todoOk ? '本人采购待办（todo-page，限采购流程）' : '待办没取到', sum[1].hint, sum[2].hint, sum[3].hint]
+}
+function expectedProcSummary(stats, todoRes) {
+  const todoTotal = todoRes.ok ? (todoRes.data?.total ?? null) : null
+  return oracle.procurementSummary(stats, todoTotal)
+}
+async function waitSummary(exp, { timeout = 20000 } = {}) {
+  const want = [exp.todo, exp.inFlight, exp.change, exp.approved]
+  try {
+    await waitSummaryVals(want, { timeout })
+  } catch (error) {
+    const seen = await readSummary()
+    throw new Error(`${error.message}；期望 ${JSON.stringify(want)} 实际 ${JSON.stringify(seen)}`)
+  }
+}
+async function waitSummaryVals(vals, { timeout = 20000 } = {}) {
+  await page.waitFor(
+    `(() => { const want = ${JSON.stringify(vals)}; const v = Array.from(document.querySelectorAll('.summary__item .summary__value')).map((el) => (el.textContent || '').trim()); return v.length === want.length && v.every((x, i) => x === want[i]); })()`,
+    { timeout, label: '采购摘要状态' },
+  )
+}
+const isPageAll = (url) => url.includes('/foray/procurement/application/page') && !searchParamsOf(url).has('businessStatuses')
+const isPageAny = (url) => url.includes('/foray/procurement/application/page')
+const isStats = (url) => url.includes('/foray/procurement/application/statistics')
+const isTodo = (url) => url.includes('/bpm/task/todo-page')
+
+/* ── 场景 C：采购页真实列表 / 服务端分页 / 聚合统计 / 多值筛选 ─────────── */
+async function scenarioProcurement() {
+  net.clear()
+  const token = await loginAs(USERS.self)
+  const stats = await apiStats(token)
+  const todoRes = await apiTodo(token)
+  const exp = expectedProcSummary(stats, todoRes)
+  const first = await apiProcPage(token)
+  const total = first.total
+
+  clearRequests()
+  await gotoProcurement()
+  await waitProcurementCount(total)
+  await waitSummary(exp)
+  await waitRows(first.list)
+  await page.waitSettled()
+
+  const sum = await readSummary()
+  eq('采购页四项数值 = 统计聚合/待办（不拿本页加总）', summaryValues(sum), [exp.todo, exp.inFlight, exp.change, exp.approved])
+  eq('待我审批 hint（无待办接口显示 待办没取到）', sum[0].hint, procSummaryHints(sum, todoRes.ok)[0])
+  eq('在途 hint（已提交/审批中）', sum[1].hint, exp.inFlightHint)
+  eq('待我改 hint（被驳回/草稿）', sum[2].hint, exp.changeHint)
+  eq('已审批及以后 hint（服务端金额字符串）', sum[3].hint, exp.approvedHint)
+
+  eq('首屏 page 请求数', procurementPageRequests().length, 1)
+  eq('首屏 statistics 请求数', statsRequests().length, 1)
+  eq('首屏 todo 请求数', todoRequests().length, 1)
+  const pq0 = pageParamsOf(procurementPageRequests()[0].url)
+  eq('首屏 pageNo=1', pq0.get('pageNo'), '1')
+  eq('首屏 pageSize=20', pq0.get('pageSize'), '20')
+  eq('首屏不带状态参数', pq0.getAll('businessStatuses').length, 0)
+  eq('首屏无单值 businessStatus', pq0.get('businessStatus'), null)
+  eq('待办限定采购流程', searchParamsOf(todoRequests()[0].url).get('processDefinitionKey'), PROCUREMENT_PROCESS_KEY)
+  eq('待办只取 1 条看总数', searchParamsOf(todoRequests()[0].url).get('pageSize'), '1')
+
+  const tb = await readToolbar()
+  eq('总数来自服务端 total', tb.count, `${total} 张`)
+  eq('默认筛选=全部', await readActiveFilter(), '全部')
+  eq('无多状态说明', tb.note, '')
+  eq('分页器总数文案', tb.totalText, `共 ${total} 条`)
+  eq('分页页数 = ceil(total/20)', tb.pages.length, Math.ceil(total / 20))
+  eq('当前页=1', tb.activePage, '1')
+  eq('统计/待办失败时出现重试', tb.retryVisible, !todoRes.ok)
+  eq('无列表错误条', tb.error, '')
+  await shot('05-procurement-self.png')
+
+  /* 全部：翻到第 2 页，不重发统计/待办 */
+  clearRequests()
+  await page.click('.pager .btn-next')
+  await page.waitFor(`(document.querySelector('.pager .el-pager li.is-active')?.textContent || '').trim() === '2'`, { label: '第 2 页高亮' })
+  const second = await apiProcPage(token, { pageNo: 2 })
+  await waitRows(second.list)
+  await page.waitSettled()
+  eq('翻页只发一次 page', procurementPageRequests().length, 1)
+  const pq1 = pageParamsOf(procurementPageRequests()[0].url)
+  eq('第 2 页 pageNo', pq1.get('pageNo'), '2')
+  eq('第 2 页 pageSize', pq1.get('pageSize'), '20')
+  eq('翻页不带状态', pq1.getAll('businessStatuses').length, 0)
+  eq('翻页不重发统计/待办', statsRequests().length + todoRequests().length, 0)
+  const rows1 = await readRows()
+  eq('第 2 页行 = 服务端第 2 页（单号）', rows1.map((r) => r.no), second.list.map((r) => r.applicationNo))
+  eq('跨页无重复', rows1.filter((r) => first.list.some((x) => x.applicationNo === r.no)).length, 0)
+  await shot('07-procurement-page2.png')
+
+  /* 在途：多值重复 key，回第一页 */
+  clearRequests()
+  await clickSegment('状态筛选', '在途')
+  await waitProcurementCount(stats.inFlightCount)
+  const multi = await apiProcPage(token, { businessStatuses: [1, 2] })
+  await waitRows(multi.list)
+  await page.waitSettled()
+  eq('筛选只发一次 page', procurementPageRequests().length, 1)
+  eq('筛选不重发统计/待办', statsRequests().length + todoRequests().length, 0)
+  const rawInFlight = procurementPageRequests()[0].url
+  const pq2 = pageParamsOf(rawInFlight)
+  eq('多值重复 key', pq2.getAll('businessStatuses'), ['1', '2'])
+  check('原始查询 businessStatuses=1&businessStatuses=2', rawInFlight.includes('businessStatuses=1&businessStatuses=2'), rawInFlight)
+  eq('无方括号数组参数', pq2.getAll('businessStatuses[]').length + pq2.getAll('businessStatuses%5B%5D').length, 0)
+  eq('无单值 businessStatus 参数', pq2.get('businessStatus'), null)
+  eq('筛选后 pageNo 回 1', pq2.get('pageNo'), '1')
+  eq('筛选后 pageSize=20', pq2.get('pageSize'), '20')
+  eq('在途总数 = 统计 inFlightCount', multi.total, stats.inFlightCount)
+  eq('筛选高亮在途', await readActiveFilter(), '在途')
+  const tb2 = await readToolbar()
+  eq('筛选后计数', tb2.count, `${stats.inFlightCount} 张`)
+  eq('多状态说明', tb2.note, oracle.multiStatusNote(2))
+  eq('在途行 = 服务端多值分页（单号）', (await readRows()).map((r) => r.no), multi.list.map((r) => r.applicationNo))
+  await shot('06-procurement-inflight.png')
+
+  /* 回全部 → 第 2 页 → 切草稿（单值），回第 1 页 */
+  clearRequests()
+  await clickSegment('状态筛选', '全部')
+  await waitProcurementCount(total)
+  await page.click('.pager .btn-next')
+  await page.waitFor(`(document.querySelector('.pager .el-pager li.is-active')?.textContent || '').trim() === '2'`, { label: '第 2 页高亮（全部）' })
+  await page.waitSettled()
+  clearRequests()
+  await clickSegment('状态筛选', '草稿')
+  const draftCount = (stats.statusCounts || []).find((x) => Number(x.status) === 0)?.count ?? 0
+  await waitProcurementCount(draftCount)
+  const draft = await apiProcPage(token, { businessStatuses: [0] })
+  await waitRows(draft.list)
+  await page.waitSettled()
+  const pq3 = pageParamsOf(procurementPageRequests()[0].url)
+  eq('单值也用 businessStatuses', pq3.getAll('businessStatuses'), ['0'])
+  eq('单值不带 businessStatus', pq3.get('businessStatus'), null)
+  eq('翻页后切筛选回第一页', pq3.get('pageNo'), '1')
+  eq('草稿总数 = 统计 statusCounts[0]', draft.total, draftCount)
+  eq('草稿行 = 服务端筛选分页', (await readRows()).map((r) => r.no), draft.list.map((r) => r.applicationNo))
+  eq('当前页高亮 1', (await readToolbar()).activePage, '1')
+  eq('切换筛选不重发统计/待办', statsRequests().length + todoRequests().length, 0)
+}
+
+/* ── 场景 D：乱序与竞态（CDP 拦截，只改浏览器会话内的响应） ───────────── */
+async function scenarioRace() {
+  net.clear()
+  /* D1：旧「全部」成功延迟到达，不覆盖新「在途」 */
+  {
+    const token = await loginAs(USERS.self)
+    const stats = await apiStats(token)
+    const inFlight = await apiProcPage(token, { businessStatuses: [1, 2] })
+    clearRequests()
+    let firstAll = true
+    const off = net.hook(
+      (url) => isPageAll(url) && firstAll,
+      async () => {
+        firstAll = false
+        return { delay: 1600, then: 'continue' }
+      },
+    )
+    await gotoProcurement()
+    await waitRequests(() => procurementPageRequests().length >= 1, '旧列表请求已发出')
+    await clickSegment('状态筛选', '在途')
+    await waitProcurementCount(stats.inFlightCount)
+    await waitRows(inFlight.list)
+    await sleep(2000)
+    await page.waitSettled()
+    const tb = await readToolbar()
+    eq('旧成功不覆盖新行', (await readRows()).map((r) => r.no), inFlight.list.map((r) => r.applicationNo))
+    eq('旧成功不覆盖新总数', tb.count, `${stats.inFlightCount} 张`)
+    eq('旧成功不产生错误条', tb.error, '')
+    eq('旧成功后筛选仍为在途', await readActiveFilter(), '在途')
+    eq('旧成功到达后请求次数=2（未重复发请求）', procurementPageRequests().length, 2)
+    await shot('10-procurement-race.png')
+    off()
+  }
+  /* D2：旧「全部」失败延迟到达，不污染新「在途」 */
+  {
+    await loginAs(USERS.self)
+    const token = await page.eval(`localStorage.getItem('foray:accessToken')`)
+    const stats = await apiStats(token)
+    const inFlight = await apiProcPage(token, { businessStatuses: [1, 2] })
+    clearRequests()
+    let firstAll = true
+    const off = net.hook(
+      (url) => isPageAll(url) && firstAll,
+      async () => {
+        firstAll = false
+        return { delay: 1300, then: 'fail', fail: { msg: '旧列表失败' } }
+      },
+    )
+    await gotoProcurement()
+    await waitRequests(() => procurementPageRequests().length >= 1, '旧列表请求已发出')
+    await clickSegment('状态筛选', '在途')
+    await waitProcurementCount(stats.inFlightCount)
+    await waitRows(inFlight.list)
+    await sleep(1800)
+    await page.waitSettled()
+    const tb = await readToolbar()
+    eq('旧失败不污染列表行', (await readRows()).map((r) => r.no), inFlight.list.map((r) => r.applicationNo))
+    eq('旧失败不显示错误条', tb.error, '')
+    eq('旧失败后计数仍为新结果', tb.count, `${stats.inFlightCount} 张`)
+    eq('旧失败后无错误提示', await page.count('.el-message--error'), 0)
+    await page.waitFor(`!document.querySelector('.load-error')`, { label: '无错误条' })
+    off()
+  }
+  /* D3：最新失败覆盖旧成功（列表） */
+  {
+    await loginAs(USERS.self)
+    const token = await page.eval(`localStorage.getItem('foray:accessToken')`)
+    const stats = await apiStats(token)
+    clearRequests()
+    const off = net.hook(isPageAny, async (url) => {
+      if (!searchParamsOf(url).has('businessStatuses')) return { delay: 1400, then: 'continue' }
+      return { fail: { msg: '最新列表失败' } }
+    })
+    await gotoProcurement()
+    await waitRequests(() => procurementPageRequests().length >= 1, '旧列表请求已发出')
+    await clickSegment('状态筛选', '在途')
+    await page.waitFor(`(document.querySelector('.load-error__text')?.textContent || '').includes('最新列表失败')`, { label: '最新列表失败展示' })
+    await sleep(1800)
+    await page.waitSettled()
+    const tb = await readToolbar()
+    eq('最新失败覆盖旧成功：错误仍显示', tb.error, '单据没取到：最新列表失败')
+    eq('最新失败时计数为 —', tb.count, '—')
+    eq('最新失败时不渲染旧列表', await page.count('.plist .el-table__row'), 0)
+    eq('最新失败时筛选仍为在途', await readActiveFilter(), '在途')
+    off()
+    clearRequests()
+    await page.clickText('.load-error button', '重试')
+    const inFlight = await apiProcPage(token, { businessStatuses: [1, 2] })
+    await waitProcurementCount(stats.inFlightCount)
+    await waitRows(inFlight.list)
+    await page.waitSettled()
+    const tb2 = await readToolbar()
+    eq('重试清错后无错误条', tb2.error, '')
+    eq('重试成功恢复真实列表', (await readRows()).map((r) => r.no), inFlight.list.map((r) => r.applicationNo))
+  }
+  /* D4：旧统计/旧待办成功延迟到达，不覆盖最新成功（qa9002 有 todo 权限） */
+  {
+    net.clear()
+    const token = await loginAs(USERS.dept)
+    const stats = await apiStats(token)
+    const todoRes = await apiTodo(token)
+    const real = expectedProcSummary(stats, todoRes)
+    const first = await apiProcPage(token)
+    clearRequests()
+    let statsCount = 0
+    let todoCount = 0
+    let pageCount = 0
+    const offStats = net.hook(isStats, async () => {
+      statsCount += 1
+      if (statsCount === 1) {
+        return {
+          delay: 1600,
+          body: {
+            totalCount: 999,
+            statusCounts: [0, 1, 2, 3, 4, 5, 6, 7].map((s) => ({ status: s, count: 99 })),
+            inFlightCount: 999,
+            approvedCount: 999,
+            approvedAmount: '9999.99',
+          },
+        }
+      }
+      return null
+    })
+    const offTodo = net.hook(isTodo, async () => {
+      todoCount += 1
+      if (todoCount === 1) return { delay: 1900, body: { list: [], total: 77 } }
+      return null
+    })
+    const offPage = net.hook(isPageAny, async () => {
+      pageCount += 1
+      if (pageCount === 1) return { fail: { msg: '列表先失败' } }
+      return null
+    })
+    await gotoProcurement()
+    await page.waitFor(`(document.querySelector('.load-error__text')?.textContent || '').includes('列表先失败')`, { label: '列表先失败' })
+    await page.clickText('.load-error button', '重试')
+    await waitProcurementCount(first.total)
+    await waitSummary(real)
+    await waitRows(first.list)
+    await sleep(2300)
+    await page.waitSettled()
+    const sum = await readSummary()
+    eq('旧统计成功不覆盖最新统计（值）', summaryValues(sum), [real.todo, real.inFlight, real.change, real.approved])
+    eq('旧统计成功不覆盖最新统计（hint）', sum.map((x) => x.hint), [procSummaryHints(sum, todoRes.ok)[0], real.inFlightHint, real.changeHint, real.approvedHint])
+    eq('旧待办成功不覆盖最新待办（值）', sum[0].value, real.todo)
+    const tb = await readToolbar()
+    eq('旧响应后无未知重试按钮', tb.retryVisible, false)
+    eq('旧响应后无错误条', tb.error, '')
+    eq('统计请求次数=2', statsRequests().length, 2)
+    eq('待办请求次数=2', todoRequests().length, 2)
+    offStats()
+    offTodo()
+    offPage()
+  }
+  /* D5：最新统计失败覆盖旧成功；旧待办失败不污染最新待办 */
+  {
+    net.clear()
+    const token = await loginAs(USERS.dept)
+    const stats = await apiStats(token)
+    const todoRes = await apiTodo(token)
+    const real = expectedProcSummary(stats, todoRes)
+    const first = await apiProcPage(token)
+    clearRequests()
+    let statsCount = 0
+    let todoCount = 0
+    let pageCount = 0
+    const offStats = net.hook(isStats, async () => {
+      statsCount += 1
+      if (statsCount === 1) return { delay: 1700, then: 'continue' }
+      return { fail: { msg: '最新统计失败' } }
+    })
+    const offTodo = net.hook(isTodo, async () => {
+      todoCount += 1
+      if (todoCount === 1) return { delay: 1500, then: 'fail', fail: { msg: '旧待办失败' } }
+      return null
+    })
+    const offPage = net.hook(isPageAny, async () => {
+      pageCount += 1
+      if (pageCount === 1) return { fail: { msg: '列表先失败' } }
+      return null
+    })
+    await gotoProcurement()
+    await page.waitFor(`(document.querySelector('.load-error__text')?.textContent || '').includes('列表先失败')`, { label: '列表先失败' })
+    await page.clickText('.load-error button', '重试')
+    await waitProcurementCount(first.total)
+    await waitRows(first.list)
+    await page.waitFor(`(() => { const v = (document.querySelector('.summary__item .summary__value')?.textContent || '').trim(); return v === ${JSON.stringify(real.todo)}; })()`, { label: '待办最新成功' })
+    await page.waitFor(`Array.from(document.querySelectorAll('.toolbar button')).some((b) => (b.textContent || '').includes('统计没取到'))`, { label: '统计失败重试按钮' })
+    await sleep(2300)
+    await page.waitSettled()
+    const sum = await readSummary()
+    eq('最新统计失败覆盖旧成功（在途 —）', sum[1].value, '—')
+    eq('最新统计失败覆盖旧成功（已审批 —）', sum[3].value, '—')
+    eq('最新统计失败：待我改 hint', sum[2].hint, '统计没取到')
+    eq('最新统计失败：在途 hint', sum[1].hint, '已提交 — · 审批中 —')
+    eq('旧待办失败不污染最新待办（值）', sum[0].value, real.todo)
+    eq('旧待办失败不污染最新待办（hint）', sum[0].hint, procSummaryHints(sum, todoRes.ok)[0])
+    const tb = await readToolbar()
+    eq('未知态显示重试按钮', tb.retryVisible, true)
+    eq('旧失败后无列表错误条', tb.error, '')
+    eq('统计请求次数=2', statsRequests().length, 2)
+    eq('待办请求次数=2', todoRequests().length, 2)
+    offStats()
+    offTodo()
+    offPage()
+  }
+  net.clear()
+}
+
+/* ── 场景 E：五身份实登 + 可见范围/分页（自/组/全/财务/维护） ──────────── */
+async function scenarioRoles() {
+  net.clear()
+  const totals = {}
+  const who = [
+    ['self', USERS.self],
+    ['dept', USERS.dept],
+    ['all', USERS.all],
+    ['finance', USERS.finance],
+    ['maint', USERS.maint],
+  ]
+  for (const [key, user] of who) {
+    const token = await loginAs(user)
+    const stats = await apiStats(token)
+    const todoRes = await apiTodo(token)
+    const exp = expectedProcSummary(stats, todoRes)
+    const first = await apiProcPage(token)
+    const total = first.total
+    totals[key] = total
+    clearRequests()
+    await gotoProcurement()
+    await waitProcurementCount(total)
+    await waitSummary(exp)
+    await waitRows(first.list)
+    await page.waitSettled()
+    const sum = await readSummary()
+    eq(`${key} 摘要 = 本人统计/待办聚合`, summaryValues(sum), [exp.todo, exp.inFlight, exp.change, exp.approved])
+    eq(`${key} 待我审批 hint`, sum[0].hint, procSummaryHints(sum, todoRes.ok)[0])
+    const tb = await readToolbar()
+    eq(`${key} 列表总数 = 服务端 total`, tb.count, `${total} 张`)
+    eq(`${key} 行 = 服务端第一页`, (await readRows()).map((r) => r.no), first.list.map((r) => r.applicationNo))
+    eq(`${key} 分页页数 = ceil(total/20)`, tb.pages.length, Math.ceil(total / 20))
+    eq(`${key} 分页总数文案`, tb.totalText, `共 ${total} 条`)
+    eq(`${key} 无错误条`, tb.error, '')
+    eq(`${key} 统计重试显隐与接口一致`, tb.retryVisible, !todoRes.ok)
+    eq(`${key} 默认筛选=全部`, await readActiveFilter(), '全部')
+    await shot(`13-role-${key}.png`)
+    if (key === 'all') {
+      eq('QA 全队 138 张 = 7 页', [total, Math.ceil(total / 20)], [138, 7])
+      clearRequests()
+      await page.clickText('.pager .el-pager li', '7')
+      const lastPage = await apiProcPage(token, { pageNo: 7 })
+      await waitRows(lastPage.list)
+      await page.waitFor(`(document.querySelector('.pager .el-pager li.is-active')?.textContent || '').trim() === '7'`, { label: '第 7 页高亮' })
+      await page.waitSettled()
+      eq('末页行数 18（138 = 7×20 余 18）', (await readRows()).length, 18)
+      eq('末页行 = 服务端第 7 页', (await readRows()).map((r) => r.no), lastPage.list.map((r) => r.applicationNo))
+      eq('末页请求 pageNo=7', pageParamsOf(procurementPageRequests()[0].url).get('pageNo'), '7')
+      await shot('15-role-all-page7.png')
+      clearRequests()
+      await clickSegment('状态筛选', '在途')
+      const inFlight = await apiProcPage(token, { businessStatuses: [1, 2] })
+      await waitProcurementCount(stats.inFlightCount)
+      await waitRows(inFlight.list)
+      await page.waitSettled()
+      eq('全队 在途 多值重复 key', pageParamsOf(procurementPageRequests()[0].url).getAll('businessStatuses'), ['1', '2'])
+      eq('全队 在途 总数 = 统计', inFlight.total, stats.inFlightCount)
+      eq('全队 在途 行 = 服务端', (await readRows()).map((r) => r.no), inFlight.list.map((r) => r.applicationNo))
+      eq('全队 在途 多状态说明', (await readToolbar()).note, oracle.multiStatusNote(2))
+      eq('全队 在途 筛选后回第一页', pageParamsOf(procurementPageRequests()[0].url).get('pageNo'), '1')
+      await shot('16-role-all-inflight.png')
+    }
+  }
+  eq('五身份列表总数（self/dept/all/finance/maint = 60/100/138/138/100）', [totals.self, totals.dept, totals.all, totals.finance, totals.maint], [60, 100, 138, 138, 100])
+  truthy('可见范围有序 self < dept < all', totals.self < totals.dept && totals.dept < totals.all)
+  eq('财务与全队同范围（138）', totals.finance, totals.all)
+  eq('维护与本组同范围（DEPT=100）', totals.maint, totals.dept)
+}
+
+/* ── 场景 F：概览/采购失败态与重试清错（不冒充 0） ─────────────────────── */
+async function scenarioFaults() {
+  net.clear()
+  /* F1：概览三块数据全失败 → 未知/没取到 + 重试；重试成功后旧错误不残留 */
+  {
+    const token = await loginAs(USERS.self)
+    const stats = await apiStats(token)
+    const todoRes = await apiTodo(token)
+    const inFlight = await apiProcPage(token, { businessStatuses: [1, 2] })
+    clearRequests()
+    const off = net.hook(
+      (url) => isStats(url) || isTodo(url) || isPageAny(url) || url.includes('/foray/schedule/list-by-user-and-period'),
+      async (url) => {
+        if (isStats(url)) return { fail: { msg: '统计接口挂了' } }
+        if (isTodo(url)) return { fail: { msg: '待办接口挂了' } }
+        if (isPageAny(url)) return { fail: { msg: '在途接口挂了' } }
+        return { fail: { msg: '日程接口挂了' } }
+      },
+    )
+    await page.goto('/overview')
+    await overviewCardReady('procurement')
+    await page.waitFor(`(document.querySelector('[data-card="procurement"] .bento__meta')?.textContent || '').trim() === '采购在途暂未取到'`, { label: '采购卡 meta 未取到' })
+    const proc = await readCard('procurement')
+    eq('采购卡失败空态标题', proc.emptyTitle, '采购在途暂未取到。')
+    eq('采购卡失败空态描述含后端原文', proc.emptyDesc, '在途接口挂了（没取到不等于没有在途单据）')
+    eq('采购卡失败空态动作=重试', proc.emptyAction, '重试')
+    const todo = await readCard('todo')
+    eq('待办卡失败 meta 不冒充 0', todo.meta, '— 个未完成')
+    eq('待办卡失败空态标题', todo.emptyTitle, '本周待办暂未取到。')
+    eq('待办卡失败空态描述含后端原文', todo.emptyDesc, '日程接口挂了（没取到不等于没有待办）')
+    eq('待办卡失败空态动作=重试', todo.emptyAction, '重试')
+    const reminder = await readCard('reminder')
+    eq('提醒卡失败空态标题', reminder.emptyTitle, '最近提醒暂未取到。')
+    eq('提醒卡失败空态动作=重试', reminder.emptyAction, '重试')
+    const footer = await readOverviewFooter()
+    eq('概览页脚失败显示 —（不冒充 0）', footer, ['审批在途 — 张', '我的采购待办 — 个'])
+    await shot('11-overview-fault.png')
+
+    off()
+    await page.click('[data-card="procurement"] .empty__action')
+    await page.waitFor(`(document.querySelector('[data-card="procurement"] .bento__meta')?.textContent || '').trim() === ${JSON.stringify(oracle.procurementMeta(stats))}`, { label: '采购卡重试恢复' })
+    const procOk = await readCard('procurement')
+    eq('采购卡重试后行 = 在途前 4 条', procOk.rows.map((r) => r.no), inFlight.list.slice(0, 4).map((r) => r.applicationNo))
+    eq('采购卡重试后空态消失', procOk.emptyTitle, '')
+    await page.click('[data-card="todo"] .empty__action')
+    await page.waitFor(`(document.querySelector('[data-card="todo"] .empty__title')?.textContent || '').trim() !== '本周待办暂未取到。'`, { label: '待办卡重试恢复' })
+    await page.click('[data-card="reminder"] .empty__action')
+    await page.waitFor(`(document.querySelector('[data-card="reminder"] .empty__title')?.textContent || '').trim() !== '最近提醒暂未取到。'`, { label: '提醒卡重试恢复' })
+    await page.waitSettled({ quietMs: 500 })
+
+    const now2 = new Date()
+    const ws = oracle.startOfWeek(now2)
+    const raw2 = await api.getData('/foray/schedule/list-by-user-and-period', token, {
+      rangeStart: oracle.toLocalDateTime(oracle.addDays(ws, -1)),
+      rangeEnd: '9999-12-31 23:59:59',
+    })
+    const b2 = oracle.expectedScheduleBuckets(raw2, now2)
+    const todoCard = await readCard('todo')
+    eq('待办卡重试后 meta = 本周未完成数', todoCard.meta, oracle.todoMetaText(b2.weekItems))
+    eq('待办卡重试后空态消失', todoCard.emptyTitle, '')
+    const remCard = await readCard('reminder')
+    eq('提醒卡重试后行 = 全部未来前 2 条', remCard.rows.map((r) => r.title), b2.futureItems.slice(0, 2).map((i) => i.name))
+    eq('提醒卡重试后空态消失', remCard.emptyTitle, '')
+    const footer2 = await readOverviewFooter()
+    const wantTodo = todoRes.ok ? String(todoRes.data?.total) : '—'
+    eq('重试后页脚 = 统计 inFlightCount / 限定流程待办', footer2, [`审批在途 ${stats.inFlightCount} 张`, `我的采购待办 ${wantTodo} 个`])
+    const gridText = await page.eval(`(document.querySelector('.bento-grid')?.textContent || '')`)
+    check('重试后无「暂未取到」残留', !gridText.includes('暂未取到'), gridText.slice(0, 200))
+    check('重试后无「没取到不等于」残留', !gridText.includes('没取到不等于'), gridText.slice(0, 200))
+    await shot('12-overview-retry.png')
+  }
+
+  /* F2：采购页列表/统计/待办全失败 → 没取到 + 重试清错 */
+  {
+    net.clear()
+    const token = await loginAs(USERS.self)
+    const stats = await apiStats(token)
+    const todoRes = await apiTodo(token)
+    const real = expectedProcSummary(stats, todoRes)
+    const first = await apiProcPage(token)
+    clearRequests()
+    const off = net.hook(
+      (url) => isStats(url) || isTodo(url) || isPageAny(url),
+      async (url) => {
+        if (isStats(url)) return { fail: { msg: '统计接口挂了' } }
+        if (isTodo(url)) return { fail: { msg: '待办接口挂了' } }
+        return { fail: { msg: '列表接口挂了' } }
+      },
+    )
+    await gotoProcurement()
+    await page.waitFor(`(document.querySelector('.load-error__text')?.textContent || '').includes('列表接口挂了')`, { label: '列表失败错误条' })
+    await waitSummaryVals(['—', '—', '—', '—'])
+    const tb = await readToolbar()
+    eq('列表失败错误条含后端原文', tb.error, '单据没取到：列表接口挂了')
+    eq('列表失败计数 —', tb.count, '—')
+    eq('列表失败不显示分页器', tb.pager, false)
+    eq('列表失败时不渲染假列表', (await page.count('.plist .el-table__row')) + (await page.count('.plist .row')), 0)
+    eq('统计/待办失败时重试可见', tb.retryVisible, true)
+    const sumFail = await readSummary()
+    eq('统计失败不冒充 0（在途/已审批 —）', [sumFail[1].value, sumFail[3].value], ['—', '—'])
+    eq('统计失败 hint', [sumFail[1].hint, sumFail[2].hint], ['已提交 — · 审批中 —', '统计没取到'])
+    eq('待办失败 hint', sumFail[0].hint, '待办没取到')
+    await shot('08-procurement-fault.png')
+    off()
+    clearRequests()
+    await page.clickText('.load-error button', '重试')
+    await waitProcurementCount(first.total)
+    await waitSummary(real)
+    await waitRows(first.list)
+    await page.waitSettled()
+    const tb2 = await readToolbar()
+    eq('重试后无错误条', tb2.error, '')
+    eq('重试后列表恢复真实数据', (await readRows()).map((r) => r.no), first.list.map((r) => r.applicationNo))
+    eq('重试后行数 20', (await readRows()).length, 20)
+    const sum2 = await readSummary()
+    eq('重试后摘要 = 真实聚合', summaryValues(sum2), [real.todo, real.inFlight, real.change, real.approved])
+    eq('重试后旧错误不残留（重试按钮与权限一致）', tb2.retryVisible, !todoRes.ok)
+    eq('重试后统计/待办各重新请求一次', [statsRequests().length, todoRequests().length], [1, 1])
+    await shot('09-procurement-retry.png')
+  }
+
+  /* F3：仅统计失败 → 列表照常、摘要未知 + 重试恢复（不冒充 0） */
+  {
+    net.clear()
+    const token = await loginAs(USERS.self)
+    const stats = await apiStats(token)
+    const todoRes = await apiTodo(token)
+    const real = expectedProcSummary(stats, todoRes)
+    const first = await apiProcPage(token)
+    clearRequests()
+    const off = net.hook(isStats, async () => ({ fail: { msg: '统计接口挂了' } }))
+    await gotoProcurement()
+    await waitProcurementCount(first.total)
+    await waitRows(first.list)
+    await waitSummaryVals(['—', '—', '—', '—'])
+    await page.waitSettled()
+    const tb = await readToolbar()
+    eq('仅统计失败：列表照常展示', (await readRows()).map((r) => r.no), first.list.map((r) => r.applicationNo))
+    eq('仅统计失败：计数仍为真实 total', tb.count, `${first.total} 张`)
+    eq('仅统计失败：出现重试按钮', tb.retryVisible, true)
+    const sum = await readSummary()
+    eq('仅统计失败：摘要未知不冒充 0', summaryValues(sum), ['—', '—', '—', '—'])
+    eq('仅统计失败：待我改 hint', sum[2].hint, '统计没取到')
+    off()
+    clearRequests()
+    await page.clickText('.toolbar button', '统计没取到，重试')
+    await waitSummary(real)
+    await page.waitSettled()
+    const tb2 = await readToolbar()
+    eq('重试统计成功后清错（无重试按钮）', tb2.retryVisible, false)
+    eq('统计重试同时刷新列表/统计/待办', [procurementPageRequests().length, statsRequests().length, todoRequests().length], [1, 1, 1])
+    eq('重试后摘要 = 真实聚合', summaryValues(await readSummary()), [real.todo, real.inFlight, real.change, real.approved])
+  }
+  net.clear()
+}
+
 /* ── 主流程 ───────────────────────────────────────────────────────────── */
 async function main() {
   mkdirSync(SHOTS_DIR, { recursive: true })
@@ -505,6 +1114,10 @@ async function main() {
 
     await scenario('auth', '真实登录流程', scenarioAuth)
     await scenario('overview', '概览真实数据：区间/聚合/待办/提醒', scenarioOverview)
+    await scenario('procurement', '采购页真实列表/分页/聚合/多值筛选', scenarioProcurement)
+    await scenario('race', '乱序与竞态（CDP 拦截）', scenarioRace)
+    await scenario('roles', '五身份实登与可见范围', scenarioRoles)
+    await scenario('faults', '概览/采购失败态与重试清错', scenarioFaults)
 
     if (failedCount() === 0) log('\n====================================\nALL CHECKS PASSED')
     else log(`\n====================================\nFAILED CHECKS: ${failedCount()}`)
