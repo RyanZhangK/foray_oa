@@ -93,62 +93,52 @@ function download(file: { id: number; name: string }) {
 <template>
   <div class="page">
     <h1>公告</h1>
-    <el-space
-      >
-<el-button v-if="can('query')" @click="manage = !manage">
-{{
-        manage ? '返回我的公告' : '公告管理'
-      }}
-</el-button
-      ><el-button v-if="can('create')" @click="editing = true">新建公告</el-button>
-</el-space
-    >
+    <el-space>
+      <el-button v-if="can('query')" @click="manage = !manage">
+        {{ manage ? '返回我的公告' : '公告管理' }}
+      </el-button>
+      <el-button v-if="can('create')" @click="editing = true">新建公告</el-button>
+    </el-space>
     <!-- @vue-generic {Notice} -->
     <WorkPage v-slot="{ row }" :version="version" :path="root + (manage ? 'page' : 'my-page')">
-      <el-tag v-if="row.pinned">置顶</el-tag><el-tag v-if="row.important">重要</el-tag>
-      <RouterLink :to="{ query: { id: row.id } }">{{ row.title }}</RouterLink>{{
-        normalizeDateTime(row.publishAt) || '—'
-      }}
-      <span v-if="manage">{{
-        row.archived ? '已归档' : row.status === 1 ? '草稿' : '已发布/定时'
-      }}</span><span v-else>{{
-        row.confirmed ? '已确认' : row.read ? '已读' : row.read === false ? '未读' : '—'
-      }}</span>
+      <el-tag v-if="row.pinned">置顶</el-tag>
+      <el-tag v-if="row.important">重要</el-tag>
+      <RouterLink :to="{ query: { id: row.id } }">{{ row.title }}</RouterLink>
+      {{ normalizeDateTime(row.publishAt) || '—' }}
+      <span v-if="manage">{{ row.archived ? '已归档' : row.status === 1 ? '草稿' : '已发布/定时' }}</span>
+      <span v-else>
+        {{ row.confirmed ? '已确认' : row.read ? '已读' : row.read === false ? '未读' : '—' }}
+      </span>
     </WorkPage>
     <el-drawer title="公告详情" :model-value="!!id" size="min(96%,640px)" @close="close">
       <el-button v-if="error" @click="retry">{{ error }} · 重试</el-button>
-      <template v-if="item"
-        >
-<h2>{{ item.title }}</h2>
+      <template v-if="item">
+        <h2>{{ item.title }}</h2>
         <p style="white-space: pre-wrap; overflow-wrap: anywhere">{{ item.content }}</p>
         <el-button v-for="file in item.attachments" :key="file.id" :disabled="busy" @click="download(file)">
-{{
-          file.name
-        }}
-</el-button>
+          {{ file.name }}
+        </el-button>
         <el-button
           v-if="!manage && item.important"
           type="primary"
           :disabled="busy || item.confirmed"
           @click="act('confirm')"
-          >
-{{ item.confirmed ? '已确认' : '确认已阅' }}
-</el-button
         >
+          {{ item.confirmed ? '已确认' : '确认已阅' }}
+        </el-button>
         <template v-if="manage && !item.archived">
           <el-button v-if="can('update')" @click="editing = true">编辑</el-button>
-          <el-popconfirm v-if="can('update')" title="确定归档？" @confirm="act('archive')"
-            >
-<template #reference><el-button>归档</el-button></template>
-</el-popconfirm
+          <el-popconfirm v-if="can('update')" title="确定归档？" @confirm="act('archive')">
+            <template #reference><el-button>归档</el-button></template>
+          </el-popconfirm>
+          <el-popconfirm
+            v-if="can('delete') && item.status === 1"
+            title="删除草稿？"
+            @confirm="act('delete')"
           >
-          <el-popconfirm v-if="can('delete') && item.status === 1" title="删除草稿？" @confirm="act('delete')"
-            >
-<template #reference><el-button>删除草稿</el-button></template>
-</el-popconfirm
-          >
-</template
-        >
+            <template #reference><el-button>删除草稿</el-button></template>
+          </el-popconfirm>
+        </template>
         <p role="alert">{{ failure }}</p>
         <el-button v-if="item.canViewReceipts" @click="receipts = !receipts">实名回执</el-button>
         <!-- @vue-generic {_Receipt} -->
@@ -157,18 +147,14 @@ function download(file: { id: number; name: string }) {
           v-slot="{ row }"
           :path="root + 'receipt-page'"
           :filters="{ noticeId: item.id }"
-          >
-{{ row.nickname }} #{{ row.userId }} 阅读 {{ normalizeDateTime(row.readTime) || '—' }} 确认
-          {{ normalizeDateTime(row.confirmTime) || '—' }}
-</WorkPage
         >
+          {{ row.nickname }} #{{ row.userId }} 阅读 {{ normalizeDateTime(row.readTime) || '—' }} 确认
+          {{ normalizeDateTime(row.confirmTime) || '—' }}
+        </WorkPage>
       </template>
-</el-drawer
-    >
-    <el-dialog v-model="editing" title="公告编辑" destroy-on-close append-to-body
-      >
-<NoticeEditor v-if="editing" :notice="item || undefined" @saved="refresh"
-    />
-</el-dialog>
+    </el-drawer>
+    <el-dialog v-model="editing" title="公告编辑" destroy-on-close append-to-body>
+      <NoticeEditor v-if="editing" :notice="item || undefined" @saved="refresh" />
+    </el-dialog>
   </div>
 </template>

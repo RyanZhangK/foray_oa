@@ -55,36 +55,25 @@ function upload(e: Event) {
   <el-form label-position="top">
     <el-form-item label="标题"><el-input v-model="form.title" /></el-form-item>
     <el-form-item label="正文"><el-input type="textarea" :rows="6" v-model="form.content" /></el-form-item>
-    <el-checkbox v-model="form.important">重要 · 需要确认</el-checkbox
-    ><el-checkbox v-model="form.pinned">置顶</el-checkbox>
-    <el-form-item label="发布时间（北京时间，留空立即发布）"
-      >
-<el-date-picker v-model="form.publishAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss"
-    />
-</el-form-item>
-    <el-form-item label="附件"
-      >
-<input type="file" :disabled="busy" @change="upload" /><el-tag
-        v-for="(id, i) in form.fileIds"
-        :key="id"
-        closable
-        @close="form.fileIds.splice(i, 1)"
-        >
-附件 #{{ id }}
-</el-tag
-      >
-</el-form-item
-    >
+    <el-checkbox v-model="form.important">重要 · 需要确认</el-checkbox>
+    <el-checkbox v-model="form.pinned">置顶</el-checkbox>
+    <el-form-item label="发布时间（北京时间，留空立即发布）">
+      <el-date-picker v-model="form.publishAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" />
+    </el-form-item>
+    <el-form-item label="附件">
+      <input type="file" :disabled="busy" @change="upload" />
+      <el-tag v-for="(id, i) in form.fileIds" :key="id" closable @close="form.fileIds.splice(i, 1)">
+        附件 #{{ id }}
+      </el-tag>
+    </el-form-item>
     <el-button
       v-for="(label, status) in ['发布', '存草稿']"
       :key="label"
       :disabled="busy || !form.title.trim() || !form.content.trim()"
       @click="save(status)"
-      >
-{{ label }}
-</el-button
     >
+      {{ label }}
+    </el-button>
     <p role="alert">{{ failure }}</p>
-</el-form
-  >
+  </el-form>
 </template>
