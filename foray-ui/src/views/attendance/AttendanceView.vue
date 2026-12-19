@@ -410,7 +410,7 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
     ElMessage({ type: 'info', message: '那天不在本周里。切到对应的一周再补。', duration: 3000 })
     return
   }
-  if (!userStore.permissions.includes('foray:attendance:punch:correct')) {
+  if (!['manage', 'correct'].every(action => userStore.permissions.includes(`foray:attendance:punch:${action}`))) {
     void router.push({path:'/requests', query:{date:workDate,weekStart:weekStartIso.value}})
     return
   }

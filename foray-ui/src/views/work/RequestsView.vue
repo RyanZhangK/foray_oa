@@ -18,7 +18,14 @@ type Draft = {
   punchId?: number
 }
 const labels = { PENDING: '审批中', APPROVED: '已通过', REJECTED: '已驳回', WITHDRAWN: '已撤回' }
-type Entry = Draft & { id: number; userId: number; status: keyof typeof labels; processInstanceId?: string }
+type Entry = Draft & {
+  id: number
+  userId: number
+  status: keyof typeof labels
+  currentHandlerId?: number
+  history?: { status: keyof typeof labels; userId: number; time: string; reason?: string }[]
+  processInstanceId?: string
+}
 const root = '/foray/attendance/request/'
 const route = useRoute(),
   router = useRouter(),
@@ -96,43 +103,37 @@ function summary(row: Entry) {
 <template>
   <div class="page">
     <h1>假勤申请</h1>
-    <el-space
-      >
-<RouterLink :to="{ path: '/attendance', query: { weekStart } }">返回考勤</RouterLink
-      ><el-button @click="open('LEAVE')">申请请假</el-button
-      ><el-button @click="open('CORRECTION')">申请补卡</el-button>
-</el-space
-    >
+    <el-space>
+      <RouterLink :to="{ path: '/attendance', query: { weekStart } }">返回考勤</RouterLink>
+      <el-button @click="open('LEAVE')">申请请假</el-button>
+      <el-button @click="open('CORRECTION')">申请补卡</el-button>
+    </el-space>
     <!-- @vue-generic {Entry} -->
-    <WorkPage v-slot="{ row }" :path="root + 'my-page'" :version="version"
-      >
-<el-button link @click="show(row.id)">#{{ row.id }} {{ summary(row) }}</el-button
-      >{{ labels[row.status] ?? '未知' }}
-</WorkPage
-    >
+    <WorkPage v-slot="{ row }" :path="root + 'my-page'" :version="version">
+      <el-button link @click="show(row.id)">#{{ row.id }} {{ summary(row) }}</el-button>
+      {{ labels[row.status] ?? '未知' }}
+    </WorkPage>
     <el-drawer :model-value="!!id" title="申请详情" size="min(96%,600px)" @close="show()">
       <el-button v-if="error" @click="retry">{{ error }} · 重试</el-button>
-      <template v-if="item"
-        >
-<h2>{{ summary(item) }}</h2>
+      <template v-if="item">
+        <h2>{{ summary(item) }}</h2>
         <p>{{ labels[item.status] }} · {{ item.reason }}</p>
         <p v-if="item.originalId">原申请 #{{ item.originalId }}</p>
-        <TaskHistory v-if="item.processInstanceId" :id="item.processInstanceId" />
-        <template v-if="item.userId === user.user?.id"
-          >
-<el-button v-if="item.status === 'PENDING'" :disabled="busy" @click="withdraw">撤回</el-button
-          ><el-button v-if="item.status === 'REJECTED'" @click="open(item.type, item)"
-            >
-修改重提
-</el-button
-          >
-</template
-        >
+        <p v-if="item.currentHandlerId">当前处理人 #{{ item.currentHandlerId }}</p>
+        <ol v-if="item.history?.length">
+          <li v-for="(entry, index) in item.history" :key="index">
+            {{ normalizeDateTime(entry.time) }} · #{{ entry.userId }} ·
+            {{ labels[entry.status] ?? entry.status }} {{ entry.reason }}
+          </li>
+        </ol>
+        <TaskHistory v-else-if="item.processInstanceId" :id="item.processInstanceId" />
+        <template v-if="item.userId === user.user?.id">
+          <el-button v-if="item.status === 'PENDING'" :disabled="busy" @click="withdraw">撤回</el-button>
+          <el-button v-if="item.status === 'REJECTED'" @click="open(item.type, item)">修改重提</el-button>
+        </template>
         <p role="alert">{{ failure }}</p>
-</template
-      >
-</el-drawer
-    >
+      </template>
+    </el-drawer>
     <el-dialog
       append-to-body
       :model-value="!!draft"
@@ -140,49 +141,30 @@ function summary(row: Entry) {
       @close="draft = undefined"
     >
       <el-form v-if="draft" label-position="top" :disabled="busy">
-        <template v-if="draft.type === 'LEAVE'"
-          >
-<el-form-item label="开始"
-            >
-<el-date-picker
-              v-model="draft.startTime"
-              type="datetime"
-              value-format="YYYY-MM-DD HH:mm:ss" />
-</el-form-item
-          ><el-form-item label="结束"
-            >
-<el-date-picker
-              v-model="draft.endTime"
-              type="datetime"
-              value-format="YYYY-MM-DD HH:mm:ss" />
-</el-form-item
-        >
-</template>
-        <template v-else
-          >
-<el-form-item label="打卡时间"
-            >
-<el-date-picker
-              v-model="draft.punchTime"
-              type="datetime"
-              value-format="YYYY-MM-DD HH:mm:ss" />
-</el-form-item
-          ><el-radio-group v-model="draft.punchType"
-            >
-<el-radio :value="1">签到</el-radio><el-radio :value="2">签退</el-radio>
-</el-radio-group
-          ><el-form-item label="关联本人打卡 ID（可选）"
-            >
-<el-input-number v-model="draft.punchId" :min="1" :precision="0" />
-</el-form-item
-        >
-</template>
+        <template v-if="draft.type === 'LEAVE'">
+          <el-form-item label="开始">
+            <el-date-picker v-model="draft.startTime" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" />
+          </el-form-item>
+          <el-form-item label="结束">
+            <el-date-picker v-model="draft.endTime" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" />
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-form-item label="打卡时间">
+            <el-date-picker v-model="draft.punchTime" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" />
+          </el-form-item>
+          <el-radio-group v-model="draft.punchType">
+            <el-radio :value="1">签到</el-radio>
+            <el-radio :value="2">签退</el-radio>
+          </el-radio-group>
+          <el-form-item label="关联本人打卡 ID（可选）">
+            <el-input-number v-model="draft.punchId" :min="1" :precision="0" />
+          </el-form-item>
+        </template>
         <el-input type="textarea" placeholder="申请原因" v-model="draft.reason" />
         <p role="alert">{{ failure }}</p>
         <el-button type="primary" @click="submit">提交申请</el-button>
-</el-form
-      >
-</el-dialog
-    >
+      </el-form>
+    </el-dialog>
   </div>
 </template>
