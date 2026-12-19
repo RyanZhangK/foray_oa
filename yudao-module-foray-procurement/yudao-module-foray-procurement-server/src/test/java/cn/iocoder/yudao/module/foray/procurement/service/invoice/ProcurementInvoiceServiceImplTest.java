@@ -11,6 +11,8 @@ import cn.iocoder.yudao.module.foray.procurement.dal.mysql.application.Procureme
 import cn.iocoder.yudao.module.foray.procurement.enums.ErrorCodeConstants;
 import cn.iocoder.yudao.module.foray.procurement.enums.ProcurementBusinessStatusEnum;
 import cn.iocoder.yudao.module.foray.procurement.service.application.ProcurementApplicationService;
+import cn.iocoder.yudao.module.foray.procurement.service.application.ProcurementDataScopeResolver;
+import cn.iocoder.yudao.module.foray.procurement.util.ProcurementDataScope;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -57,6 +59,8 @@ class ProcurementInvoiceServiceImplTest {
     private ProcurementApplicationService applicationService;
     @Mock
     private FileApi fileApi;
+    @Mock
+    private ProcurementDataScopeResolver dataScopeResolver;
 
     @InjectMocks
     private ProcurementInvoiceServiceImpl invoiceService;
@@ -75,7 +79,7 @@ class ProcurementInvoiceServiceImplTest {
 
     @Test
     void upload_stores_infra_url_and_server_metadata() {
-        when(applicationService.getApplicationForUser(1000L, LOGIN_USER_ID, false)).thenReturn(application);
+        when(applicationService.getOwnedApplication(1000L, LOGIN_USER_ID)).thenReturn(application);
         when(fileApi.createFile(any(byte[].class), anyString(), anyString(), anyString())).thenReturn(FILE_URL);
         ProcurementInvoiceSaveVO saveVO = newSaveVO();
 
@@ -95,7 +99,7 @@ class ProcurementInvoiceServiceImplTest {
 
     @Test
     void upload_rejects_other_users_application() {
-        when(applicationService.getApplicationForUser(1000L, LOGIN_USER_ID, false))
+        when(applicationService.getOwnedApplication(1000L, LOGIN_USER_ID))
                 .thenThrow(new ServiceException(ErrorCodeConstants.APPLICATION_NOT_OWNER));
 
         ServiceException ex = assertThrows(ServiceException.class,
@@ -109,7 +113,7 @@ class ProcurementInvoiceServiceImplTest {
     @Test
     void upload_rejects_after_submitted() {
         application.setBusinessStatus(ProcurementBusinessStatusEnum.APPROVING.getStatus());
-        when(applicationService.getApplicationForUser(1000L, LOGIN_USER_ID, false)).thenReturn(application);
+        when(applicationService.getOwnedApplication(1000L, LOGIN_USER_ID)).thenReturn(application);
 
         ServiceException ex = assertThrows(ServiceException.class,
                 () -> invoiceService.createInvoice(LOGIN_USER_ID, newSaveVO(), pdfFile()));
@@ -145,10 +149,11 @@ class ProcurementInvoiceServiceImplTest {
     void download_returns_bytes_for_owner() {
         when(invoiceMapper.selectById(500L)).thenReturn(invoice(1000L));
         when(applicationService.getApplication(1000L)).thenReturn(application);
+        when(applicationService.canReadApplication(application, LOGIN_USER_ID)).thenReturn(true);
         when(fileApi.getRegisteredFileContent(FILE_URL, 20L * 1024 * 1024))
                 .thenReturn(CommonResult.success(PDF_BYTES));
 
-        assertArrayEquals(PDF_BYTES, invoiceService.getInvoiceContent(LOGIN_USER_ID, 500L, false));
+        assertArrayEquals(PDF_BYTES, invoiceService.getInvoiceContent(LOGIN_USER_ID, 500L));
     }
 
     @Test
@@ -157,7 +162,7 @@ class ProcurementInvoiceServiceImplTest {
         when(applicationService.getApplication(1000L)).thenReturn(application);
 
         ServiceException ex = assertThrows(ServiceException.class,
-                () -> invoiceService.getInvoiceContent(OTHER_USER_ID, 500L, false));
+                () -> invoiceService.getInvoiceContent(OTHER_USER_ID, 500L));
 
         assertEquals(ErrorCodeConstants.INVOICE_PERMISSION_DENY.getCode(), ex.getCode());
         verify(fileApi, never()).getRegisteredFileContent(anyString(), anyLong());
@@ -169,7 +174,7 @@ class ProcurementInvoiceServiceImplTest {
         when(applicationService.getApplication(1000L)).thenReturn(application);
 
         ServiceException ex = assertThrows(ServiceException.class,
-                () -> invoiceService.getInvoiceContent(null, 500L, false));
+                () -> invoiceService.getInvoiceContent(null, 500L));
 
         assertEquals(ErrorCodeConstants.INVOICE_PERMISSION_DENY.getCode(), ex.getCode());
     }
@@ -180,7 +185,7 @@ class ProcurementInvoiceServiceImplTest {
         when(invoiceMapper.selectById(500L)).thenReturn(invoice(1000L));
 
         ServiceException ex = assertThrows(ServiceException.class,
-                () -> invoiceService.getInvoiceContentByApplication(LOGIN_USER_ID, 999L, 500L, false));
+                () -> invoiceService.getInvoiceContentByApplication(LOGIN_USER_ID, 999L, 500L));
 
         assertEquals(ErrorCodeConstants.INVOICE_NOT_BELONG_APPLICATION.getCode(), ex.getCode());
         verify(fileApi, never()).getRegisteredFileContent(anyString(), anyLong());
@@ -190,11 +195,12 @@ class ProcurementInvoiceServiceImplTest {
     void download_fails_closed_when_file_missing() {
         when(invoiceMapper.selectById(500L)).thenReturn(invoice(1000L));
         when(applicationService.getApplication(1000L)).thenReturn(application);
+        when(applicationService.canReadApplication(application, LOGIN_USER_ID)).thenReturn(true);
         when(fileApi.getRegisteredFileContent(FILE_URL, 20L * 1024 * 1024))
                 .thenReturn(CommonResult.error(1, "文件不存在"));
 
         ServiceException ex = assertThrows(ServiceException.class,
-                () -> invoiceService.getInvoiceContent(LOGIN_USER_ID, 500L, false));
+                () -> invoiceService.getInvoiceContent(LOGIN_USER_ID, 500L));
 
         assertEquals(ErrorCodeConstants.INVOICE_DOWNLOAD_FILE_GET_FAIL.getCode(), ex.getCode());
     }
@@ -202,7 +208,7 @@ class ProcurementInvoiceServiceImplTest {
     @Test
     void delete_requires_editable_application_and_owner() {
         when(invoiceMapper.selectById(500L)).thenReturn(invoice(1000L));
-        when(applicationService.getApplicationForUser(1000L, LOGIN_USER_ID, false))
+        when(applicationService.getOwnedApplication(1000L, LOGIN_USER_ID))
                 .thenThrow(new ServiceException(ErrorCodeConstants.APPLICATION_NOT_OWNER));
 
         ServiceException ex = assertThrows(ServiceException.class,
@@ -215,33 +221,71 @@ class ProcurementInvoiceServiceImplTest {
     @Test
     void page_for_normal_user_requires_own_application_and_never_lists_others() {
         ProcurementInvoicePageReqVO reqVO = new ProcurementInvoicePageReqVO();
+        when(dataScopeResolver.resolve(LOGIN_USER_ID)).thenReturn(ProcurementDataScope.self(LOGIN_USER_ID));
         // 1. 不带 applicationId：普通用户不许查全量
         ServiceException ex = assertThrows(ServiceException.class,
-                () -> invoiceService.getInvoicePage(reqVO, LOGIN_USER_ID, false));
+                () -> invoiceService.getInvoicePage(reqVO, LOGIN_USER_ID));
         assertEquals(ErrorCodeConstants.INVOICE_APPLICATION_ID_REQUIRED.getCode(), ex.getCode());
 
         // 2. 带上 applicationId：必须校验归属，且只查该申请
         reqVO.setApplicationId(1000L);
-        when(applicationService.getApplicationForUser(1000L, LOGIN_USER_ID, false)).thenReturn(application);
+        when(applicationService.getApplicationForUser(1000L, LOGIN_USER_ID)).thenReturn(application);
         when(invoiceMapper.selectScopedPage(eq(reqVO), eq(java.util.List.of(1000L))))
                 .thenReturn(cn.iocoder.yudao.framework.common.pojo.PageResult.empty());
-        assertTrue(invoiceService.getInvoicePage(reqVO, LOGIN_USER_ID, false).getList().isEmpty());
+        assertTrue(invoiceService.getInvoicePage(reqVO, LOGIN_USER_ID).getList().isEmpty());
 
         // 3. 越权申请直接抛错，不落查询
-        when(applicationService.getApplicationForUser(2000L, LOGIN_USER_ID, false))
+        when(applicationService.getApplicationForUser(2000L, LOGIN_USER_ID))
                 .thenThrow(new ServiceException(ErrorCodeConstants.APPLICATION_NOT_OWNER));
         reqVO.setApplicationId(2000L);
         ServiceException denied = assertThrows(ServiceException.class,
-                () -> invoiceService.getInvoicePage(reqVO, LOGIN_USER_ID, false));
+                () -> invoiceService.getInvoicePage(reqVO, LOGIN_USER_ID));
         assertEquals(ErrorCodeConstants.APPLICATION_NOT_OWNER.getCode(), denied.getCode());
         verify(invoiceMapper, never()).selectScopedPage(eq(reqVO), eq(java.util.List.of(2000L)));
+    }
+
+    @Test
+    void page_for_department_scope_lists_only_readable_applications() {
+        ProcurementInvoicePageReqVO reqVO = new ProcurementInvoicePageReqVO();
+        ProcurementDataScope dept = ProcurementDataScope.dept(LOGIN_USER_ID, java.util.Set.of(30L));
+        when(dataScopeResolver.resolve(LOGIN_USER_ID)).thenReturn(dept);
+        when(applicationService.getReadableApplicationIds(LOGIN_USER_ID)).thenReturn(java.util.List.of(1000L, 1001L));
+        when(invoiceMapper.selectScopedPage(eq(reqVO), eq(java.util.List.of(1000L, 1001L))))
+                .thenReturn(cn.iocoder.yudao.framework.common.pojo.PageResult.empty());
+
+        assertTrue(invoiceService.getInvoicePage(reqVO, LOGIN_USER_ID).getList().isEmpty());
+        verify(invoiceMapper).selectScopedPage(reqVO, java.util.List.of(1000L, 1001L));
+    }
+
+    @Test
+    void page_for_all_scope_ignores_application_narrowing_and_queries_all() {
+        ProcurementInvoicePageReqVO reqVO = new ProcurementInvoicePageReqVO();
+        when(dataScopeResolver.resolve(LOGIN_USER_ID)).thenReturn(ProcurementDataScope.all(LOGIN_USER_ID));
+        when(invoiceMapper.selectScopedPage(eq(reqVO), eq(null)))
+                .thenReturn(cn.iocoder.yudao.framework.common.pojo.PageResult.empty());
+
+        assertTrue(invoiceService.getInvoicePage(reqVO, LOGIN_USER_ID).getList().isEmpty());
+        verify(invoiceMapper).selectScopedPage(reqVO, null);
+    }
+
+    @Test
+    void download_is_allowed_for_department_scope_member() {
+        when(invoiceMapper.selectById(500L)).thenReturn(invoice(1000L));
+        when(applicationService.getApplication(1000L)).thenReturn(application);
+        when(applicationService.canReadApplication(application, LOGIN_USER_ID)).thenReturn(true);
+        when(fileApi.getRegisteredFileContent(FILE_URL, 20L * 1024 * 1024))
+                .thenReturn(CommonResult.success(PDF_BYTES));
+
+        // 读范围统一由 canReadApplication 判定（all / dept / self 同一函数）
+        assertArrayEquals(PDF_BYTES, invoiceService.getInvoiceContent(LOGIN_USER_ID, 500L));
+        verify(applicationService).canReadApplication(application, LOGIN_USER_ID);
     }
 
     @Test
     void update_requires_owner_and_never_moves_invoice_to_another_application() {
         when(invoiceMapper.selectById(500L)).thenReturn(invoice(1000L));
         // 非本人：直接拒绝，不落库
-        when(applicationService.getApplicationForUser(1000L, OTHER_USER_ID, false))
+        when(applicationService.getOwnedApplication(1000L, OTHER_USER_ID))
                 .thenThrow(new ServiceException(ErrorCodeConstants.APPLICATION_NOT_OWNER));
         ProcurementInvoiceSaveVO updateReqVO = newSaveVO();
         updateReqVO.setId(500L);
@@ -251,7 +295,7 @@ class ProcurementInvoiceServiceImplTest {
         verify(invoiceMapper, never()).updateById(any(ProcurementInvoiceDO.class));
 
         // 本人但想把发票挂到别人的申请上：拒绝
-        when(applicationService.getApplicationForUser(1000L, LOGIN_USER_ID, false)).thenReturn(application);
+        when(applicationService.getOwnedApplication(1000L, LOGIN_USER_ID)).thenReturn(application);
         updateReqVO.setApplicationId(2000L);
         ServiceException moved = assertThrows(ServiceException.class,
                 () -> invoiceService.updateInvoice(LOGIN_USER_ID, updateReqVO));
@@ -261,7 +305,7 @@ class ProcurementInvoiceServiceImplTest {
     @Test
     void update_never_accepts_file_url_or_file_metadata_from_client() {
         when(invoiceMapper.selectById(500L)).thenReturn(invoice(1000L));
-        when(applicationService.getApplicationForUser(1000L, LOGIN_USER_ID, false)).thenReturn(application);
+        when(applicationService.getOwnedApplication(1000L, LOGIN_USER_ID)).thenReturn(application);
         ProcurementInvoiceSaveVO updateReqVO = newSaveVO();
         updateReqVO.setId(500L);
         updateReqVO.setInvoiceNo("3300999999");

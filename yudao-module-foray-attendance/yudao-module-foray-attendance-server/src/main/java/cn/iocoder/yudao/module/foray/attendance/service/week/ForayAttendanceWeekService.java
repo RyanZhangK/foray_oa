@@ -35,6 +35,27 @@ public interface ForayAttendanceWeekService {
     ForayAttendanceSettleResultRespVO settleWeek(LocalDate weekStart, Integer source);
 
     /**
+     * 正常周结算（NORMAL）：仅结算「上一自然周」、整租户；传入的周不是上一自然周时拒绝。
+     *
+     * <p>由独立调度入口（每周一次）调用，不得被每分钟全量重算替代。
+     */
+    ForayAttendanceSettleResultRespVO settleNormalWeek(LocalDate weekStart);
+
+    /**
+     * 漏算补偿（COMPENSATION）：在最近 {@code lookbackWeeks} 周回看窗口内，
+     * 只补算「有考勤数据但尚无任何结算版本」的用户周；每批最多 {@code batchSize} 个用户周。
+     *
+     * <p>不重算已有版本、不扩大为全量历史扫描；剩余未处理数量写入 {@code remaining}。
+     */
+    ForayAttendanceSettleResultRespVO settleCompensation(int lookbackWeeks, int batchSize);
+
+    /**
+     * 变更重算（CHANGE_RECALC）：只处理「受影响且已有结算版本」的用户周，
+     * 指纹/档位变化时才追加新版本，旧版本保持只读；未结算的用户周跳过。
+     */
+    ForayAttendanceSettleResultRespVO recalculateSettledUserWeeks(java.util.Collection<ForayAttendanceUserWeek> targets);
+
+    /**
      * 只结算一个用户（手动补算用）。
      *
      * @param userId    用户编号

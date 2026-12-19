@@ -17,7 +17,9 @@ import java.time.format.DateTimeParseException;
 /**
  * 周结算定时任务（XXL-Job handler：{@code forayAttendanceSettleJob}）。
  *
- * <p>约定：<b>每周一凌晨</b>触发，结算「上周」（周一 00:00 ~ 周日 24:00）。
+ * <p>本 Job 只负责 NORMAL（场景 1）：<b>每周一凌晨</b>触发，仅结算「上一自然周」整租户（周一 00:00 ~ 周日 24:00）。
+ * 历史周补算由 {@link ForayAttendanceCompensationJob}（COMPENSATION 场景 2）负责，
+ * 数据变更后的已结算周重算由 {@link ForayAttendanceChangeRecalcJob}（CHANGE_RECALC 场景 3）负责，三者独立。
  * 为什么不结本周：本周还在进行中，周三结一次、周五再结一次，结论会反复变化，
  * 只会让用户怀疑数字；已经结束的周才有确定的答案。
  *
@@ -29,13 +31,8 @@ import java.time.format.DateTimeParseException;
  *       和「Job 根本没跑」必须能区分。</li>
  * </ol>
  *
- * <p>参数（可选）：
- * <ul>
- *   <li>空 / 解析失败 → 结算<b>整个租户</b>的上一自然周；</li>
- *   <li>{@code yyyy-MM-dd} → 结算整个租户的该周（传该周内任意一天都会归一到周一）；</li>
- *   <li>{@code yyyy-MM-dd,userId} → <b>只结算这一个人</b>的该周，用于线上单个用户数据修正后补算。</li>
- * </ul>
- * 解析失败一律降级为「整租户上一周」并在日志里 warn，绝不因为参数写错就什么都不做。
+ * <p>参数：NORMAL 不接收目标周/用户参数（传了也忽略并 warn），只结算上一自然周整租户。
+ * {@link #parseParam(String)} 仅为兼容历史调度配置保留（返回解析结果），不参与 NORMAL 目标选择。
  */
 @Component
 @Slf4j
@@ -50,22 +47,31 @@ public class ForayAttendanceSettleJob {
     @XxlJob(HANDLER_NAME)
     @TenantJob // 遍历所有租户：单组织情况下只有一个租户，多租户时逐个租户上下文执行
     public void settle(String param) {
-        SettleParam parsed = parseParam(param);
-        log.info("[settle][周结算开始，目标周({})，用户({})，原始参数({})]", parsed.weekStart(), parsed.userId(), param);
-        if (parsed.userId() != null) {
-            settleSingleUser(parsed.weekStart(), parsed.userId());
-            return;
+        if (param != null && !param.isBlank()) {
+            // NORMAL 只负责「上一自然周全租户」；传具体周/单用户属于补偿或手动入口的职责，不能在这里越界
+            log.warn("[settle][NORMAL 正常周结算忽略参数({})：只结算上一自然周整租户]", param);
         }
-        ForayAttendanceSettleResultRespVO result = weekService.settleWeek(parsed.weekStart(),
-                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+        execute();
+    }
+
+    /**
+     * 进程内调度入口（与 XXL-Job handler 走同一条业务路径）。
+     *
+     * @return 结算结果
+     */
+    public ForayAttendanceSettleResultRespVO execute() {
+        LocalDate lastWeek = ForayAttendanceCalculator.lastWeekStart(LocalDate.now(ForayAttendanceCalculator.ZONE));
+        log.info("[normalSettle][场景(NORMAL=1) 上一自然周({}) 整租户结算开始]", lastWeek);
+        ForayAttendanceSettleResultRespVO result = weekService.settleNormalWeek(lastWeek);
         // 用 warn 打失败明细：定时任务的失败不应该只躺在表里等别人去查
         if (result.getFailedUsers() != null && result.getFailedUsers() > 0) {
-            log.warn("[settle][周({}) 结算完成，但有 {} 人失败：{}]",
-                    parsed.weekStart(), result.getFailedUsers(), result.getFailedUserIds());
+            log.warn("[normalSettle][周({}) 结算完成，但有 {} 人失败：{}]",
+                    lastWeek, result.getFailedUsers(), result.getFailedUserIds());
         } else {
-            log.info("[settle][周({}) 结算完成：人数 {}，新增版本 {}，复用 {}]",
-                    parsed.weekStart(), result.getUserTotal(), result.getCreatedVersions(), result.getReusedVersions());
+            log.info("[normalSettle][周({}) 结算完成：人数 {}，新增版本 {}，复用 {}]",
+                    lastWeek, result.getUserTotal(), result.getCreatedVersions(), result.getReusedVersions());
         }
+        return result;
     }
 
     /**

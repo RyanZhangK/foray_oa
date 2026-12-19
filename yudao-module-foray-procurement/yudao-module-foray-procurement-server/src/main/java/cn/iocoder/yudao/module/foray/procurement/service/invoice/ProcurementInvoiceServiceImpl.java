@@ -10,6 +10,8 @@ import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.application.Proc
 import cn.iocoder.yudao.module.foray.procurement.dal.mysql.application.ProcurementInvoiceMapper;
 import cn.iocoder.yudao.module.foray.procurement.enums.ProcurementBusinessStatusEnum;
 import cn.iocoder.yudao.module.foray.procurement.service.application.ProcurementApplicationService;
+import cn.iocoder.yudao.module.foray.procurement.service.application.ProcurementDataScopeResolver;
+import cn.iocoder.yudao.module.foray.procurement.util.ProcurementDataScope;
 import cn.iocoder.yudao.module.infra.api.file.FileApi;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -65,6 +67,8 @@ public class ProcurementInvoiceServiceImpl implements ProcurementInvoiceService 
     @Resource
     private ProcurementApplicationService applicationService;
     @Resource
+    private ProcurementDataScopeResolver dataScopeResolver;
+    @Resource
     private FileApi fileApi;
 
     @Override
@@ -81,9 +85,9 @@ public class ProcurementInvoiceServiceImpl implements ProcurementInvoiceService 
         if (file.getSize() > MAX_FILE_SIZE) {
             throw exception(INVOICE_UPLOAD_SIZE_EXCEED, MAX_FILE_SIZE / 1024 / 1024);
         }
-        // 2. 校验业务归属：申请必须存在、属于当前用户、且仍可编辑
-        ProcurementApplicationDO application = applicationService.getApplicationForUser(
-                saveVO.getApplicationId(), loginUserId, false);
+        // 2. 校验业务归属：申请必须存在、属于当前用户本人（写操作不放宽到部门范围）、且仍可编辑
+        ProcurementApplicationDO application = applicationService.getOwnedApplication(
+                saveVO.getApplicationId(), loginUserId);
         if (!ProcurementBusinessStatusEnum.isEditable(application.getBusinessStatus())) {
             throw exception(INVOICE_DELETE_STATUS_INVALID, application.getApplicationNo());
         }
@@ -140,20 +144,20 @@ public class ProcurementInvoiceServiceImpl implements ProcurementInvoiceService 
     }
 
     @Override
-    public byte[] getInvoiceContent(Long loginUserId, Long id, boolean admin) {
+    public byte[] getInvoiceContent(Long loginUserId, Long id) {
         ProcurementInvoiceDO invoice = validateInvoiceExists(id);
-        validateReadable(invoice, loginUserId, admin);
+        validateReadable(invoice, loginUserId);
         return readFile(invoice);
     }
 
     @Override
-    public byte[] getInvoiceContentByApplication(Long loginUserId, Long applicationId, Long id, boolean admin) {
+    public byte[] getInvoiceContentByApplication(Long loginUserId, Long applicationId, Long id) {
         ProcurementInvoiceDO invoice = validateInvoiceExists(id);
         // 双键校验：发票必须属于 URL 上声明的申请，否则按越权处理
         if (!Objects.equals(invoice.getApplicationId(), applicationId)) {
             throw exception(INVOICE_NOT_BELONG_APPLICATION);
         }
-        validateReadable(invoice, loginUserId, admin);
+        validateReadable(invoice, loginUserId);
         return readFile(invoice);
     }
 
@@ -168,17 +172,26 @@ public class ProcurementInvoiceServiceImpl implements ProcurementInvoiceService 
     }
 
     @Override
-    public PageResult<ProcurementInvoiceDO> getInvoicePage(ProcurementInvoicePageReqVO reqVO, Long loginUserId,
-                                                           boolean admin) {
-        if (admin) {
+    public PageResult<ProcurementInvoiceDO> getInvoicePage(ProcurementInvoicePageReqVO reqVO, Long loginUserId) {
+        ProcurementDataScope scope = dataScopeResolver.resolve(loginUserId);
+        if (scope.isAll()) {
             return invoiceMapper.selectScopedPage(reqVO, null);
         }
-        // 非管理员：必须指定自己有权的采购申请，且在请求内再校验一次归属，避免通过 applicationId 枚举他人发票
-        if (reqVO.getApplicationId() == null) {
+        // 指定了申请：先按统一读范围校验可见，再限制到该申请的发票（防止通过 applicationId 枚举他人发票）
+        if (reqVO.getApplicationId() != null) {
+            applicationService.getApplicationForUser(reqVO.getApplicationId(), loginUserId);
+            return invoiceMapper.selectScopedPage(reqVO, List.of(reqVO.getApplicationId()));
+        }
+        // 仅本人：必须指定自己有权的采购申请（保持原有契约）
+        if (scope.isSelfOnly()) {
             throw exception(INVOICE_APPLICATION_ID_REQUIRED);
         }
-        applicationService.getApplicationForUser(reqVO.getApplicationId(), loginUserId, false);
-        return invoiceMapper.selectScopedPage(reqVO, List.of(reqVO.getApplicationId()));
+        // 本部门范围：列出范围内申请下的发票
+        List<Long> readableIds = applicationService.getReadableApplicationIds(loginUserId);
+        if (readableIds == null || readableIds.isEmpty()) {
+            return PageResult.empty();
+        }
+        return invoiceMapper.selectScopedPage(reqVO, readableIds);
     }
 
     // ========== 私有方法 ==========
@@ -195,26 +208,24 @@ public class ProcurementInvoiceServiceImpl implements ProcurementInvoiceService 
      * 变更权限（修改 / 删除）：申请人本人（或有 query 权限的管理员），且采购申请仍可编辑
      */
     private void validateWritable(ProcurementInvoiceDO invoice, Long loginUserId) {
-        // 复用申请侧的统一归属规则：非本人直接报 1_020_000_028（APPLICATION_NOT_OWNER）
-        ProcurementApplicationDO application = applicationService.getApplicationForUser(
-                invoice.getApplicationId(), loginUserId, false);
+        // 写操作只允许申请人本人：非本人直接报 1_020_000_028（APPLICATION_NOT_OWNER）
+        ProcurementApplicationDO application = applicationService.getOwnedApplication(
+                invoice.getApplicationId(), loginUserId);
         if (!ProcurementBusinessStatusEnum.isEditable(application.getBusinessStatus())) {
             throw exception(INVOICE_DELETE_STATUS_INVALID, application.getApplicationNo());
         }
     }
 
     /**
-     * 下载权限：申请人本人，或拥有发票查询/审批权限（管理员）的人
+     * 下载权限（OA-07）：与申请列表/详情/统计共用同一读范围函数（ALL / DEPT / SELF）；
+     * 不在范围内按原语义报 INVOICE_PERMISSION_DENY（403）。
      */
-    private void validateReadable(ProcurementInvoiceDO invoice, Long loginUserId, boolean admin) {
-        if (admin) {
-            return;
-        }
+    private void validateReadable(ProcurementInvoiceDO invoice, Long loginUserId) {
         ProcurementApplicationDO application = applicationService.getApplication(invoice.getApplicationId());
         if (application == null) {
             throw exception(APPLICATION_NOT_EXISTS);
         }
-        if (loginUserId == null || !Objects.equals(application.getStartUserId(), loginUserId)) {
+        if (!applicationService.canReadApplication(application, loginUserId)) {
             throw exception(INVOICE_PERMISSION_DENY);
         }
     }

@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.foray.attendance.service.rule;
 
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.util.TenantUtils;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceChangeRecalcService;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleEffectPreviewRespVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.rule.vo.ForayAttendanceRuleSaveReqVO;
@@ -131,6 +132,10 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
      */
     @Resource
     private ForayAttendanceWeekService weekService;
+
+    /** 变更重算入口：规则新增/修改/删除事务提交后做有界分批重算。可空（既有单测不注入）。 */
+    @Resource
+    private ForayAttendanceChangeRecalcService changeRecalcService;
 
     // ==================== 档位解析（生产路径） ====================
 
@@ -441,6 +446,7 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
         replaceTargets(rule.getId(), rule.getAppliesTo(), reqVO.getTargets());
         log.info("[createRule][新建档位({}) grade={} appliesTo={} minutes={}]", rule.getId(), rule.getGrade(),
                 rule.getAppliesTo(), rule.getRequiredMinutesPerWeek());
+        recalcAfterRuleChange();
         return rule.getId();
     }
 
@@ -476,6 +482,7 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
         replaceTargets(exists.getId(), update.getAppliesTo(), reqVO.getTargets());
         log.info("[updateRule][更新档位({}) grade={} appliesTo={} minutes={} priority={}]", exists.getId(),
                 update.getGrade(), update.getAppliesTo(), update.getRequiredMinutesPerWeek(), update.getPriority());
+        recalcAfterRuleChange();
     }
 
     /**
@@ -504,6 +511,7 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
         // 唯一键 (tenant_id, rule_id, target_type, target_id) 会把新的插入顶掉。
         ruleTargetMapper.deleteByRuleId(id);
         log.info("[deleteRule][删除档位({}) grade={}]", id, rule.getGrade());
+        recalcAfterRuleChange();
     }
 
     /**
@@ -924,6 +932,14 @@ public class ForayAttendanceRuleServiceImpl implements ForayAttendanceRuleServic
 
     private static int nullToZero(Integer value) {
         return value == null ? 0 : value;
+    }
+
+
+    /** 规则变更后通知变更重算（事务提交后执行、有界分批；不影响规则本身已成功的事务）。 */
+    private void recalcAfterRuleChange() {
+        if (changeRecalcService != null) {
+            changeRecalcService.recalcForRuleChange();
+        }
     }
 
 }

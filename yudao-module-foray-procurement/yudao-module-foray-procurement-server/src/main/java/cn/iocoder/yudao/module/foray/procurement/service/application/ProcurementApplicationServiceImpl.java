@@ -4,6 +4,9 @@ import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementApplicationPageReqVO;
 import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementApplicationSaveVO;
+import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementApplicationStatisticsRespVO;
+import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementReconcileReqVO;
+import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementReconcileRespVO;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.application.ProcurementApplicationDO;
 import cn.iocoder.yudao.module.foray.procurement.dal.mysql.application.ProcurementApplicationMapper;
 import cn.iocoder.yudao.module.foray.procurement.dal.mysql.application.ProcurementInvoiceMapper;
@@ -12,6 +15,7 @@ import cn.iocoder.yudao.module.foray.procurement.service.code.ProcurementCodeSer
 import cn.iocoder.yudao.module.foray.procurement.service.item.ProcurementItemService;
 import cn.iocoder.yudao.module.foray.procurement.util.ForayProcurementCategoryEnum;
 import cn.iocoder.yudao.module.foray.procurement.util.ForayProcurementCode;
+import cn.iocoder.yudao.module.foray.procurement.util.ProcurementDataScope;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -19,11 +23,16 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
+import static cn.iocoder.yudao.framework.common.exception.enums.GlobalErrorCodeConstants.BAD_REQUEST;
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception0;
 import static cn.iocoder.yudao.module.foray.procurement.enums.ErrorCodeConstants.*;
 
 /**
@@ -55,6 +64,10 @@ public class ProcurementApplicationServiceImpl implements ProcurementApplication
     private ProcurementBpmGateway bpmGateway;
     @Resource
     private ProcurementApplicationDbAccess applicationDbAccess;
+    @Resource
+    private ProcurementDataScopeResolver dataScopeResolver;
+    @Resource
+    private ProcurementReconcileProcessor reconcileProcessor;
 
     // ========== 草稿维护 ==========
 
@@ -150,20 +163,49 @@ public class ProcurementApplicationServiceImpl implements ProcurementApplication
     }
 
     @Override
-    public ProcurementApplicationDO getApplicationForUser(Long id, Long loginUserId, boolean admin) {
+    public ProcurementApplicationDO getApplicationForUser(Long id, Long loginUserId) {
         ProcurementApplicationDO application = validateApplicationExists(id);
-        if (!admin) {
-            validateOwner(application, loginUserId);
+        if (!canReadApplication(application, loginUserId)) {
+            throw exception(APPLICATION_NOT_OWNER);
         }
         return application;
     }
 
     @Override
+    public ProcurementApplicationDO getOwnedApplication(Long id, Long loginUserId) {
+        ProcurementApplicationDO application = validateApplicationExists(id);
+        validateOwner(application, loginUserId);
+        return application;
+    }
+
+    @Override
+    public boolean canReadApplication(ProcurementApplicationDO application, Long loginUserId) {
+        if (application == null) {
+            return false;
+        }
+        return dataScopeResolver.resolve(loginUserId).canRead(application);
+    }
+
+    @Override
     public PageResult<ProcurementApplicationDO> getApplicationPage(ProcurementApplicationPageReqVO reqVO,
-                                                                   Long loginUserId, boolean admin) {
-        // 非管理员只能看到自己发起的单据：忽略前端传入的 startUserId，强制按登录用户收窄
-        Long scope = admin ? reqVO.getStartUserId() : loginUserId;
+                                                                   Long loginUserId) {
+        validateStatusFilter(reqVO);
+        ProcurementDataScope scope = dataScopeResolver.resolve(loginUserId);
         return applicationMapper.selectPage(reqVO, scope);
+    }
+
+    @Override
+    public ProcurementApplicationStatisticsRespVO getApplicationStatistics(ProcurementApplicationPageReqVO reqVO,
+                                                                           Long loginUserId) {
+        validateStatusFilter(reqVO);
+        ProcurementDataScope scope = dataScopeResolver.resolve(loginUserId);
+        Map<String, Object> row = applicationMapper.selectStatistics(reqVO, scope);
+        return buildStatistics(row);
+    }
+
+    @Override
+    public ProcurementReconcileRespVO reconcile(ProcurementReconcileReqVO reqVO, Long loginUserId) {
+        return reconcileProcessor.reconcile(reqVO, loginUserId);
     }
 
     @Override
@@ -174,6 +216,12 @@ public class ProcurementApplicationServiceImpl implements ProcurementApplication
         return applicationMapper.selectByIds(ids);
     }
 
+    @Override
+    public List<Long> getReadableApplicationIds(Long loginUserId) {
+        ProcurementDataScope scope = dataScopeResolver.resolve(loginUserId);
+        return applicationMapper.selectIdsByScope(scope);
+    }
+
     // ========== 审批流程 ==========
 
     @Override
@@ -181,12 +229,18 @@ public class ProcurementApplicationServiceImpl implements ProcurementApplication
     public String submitApplication(Long loginUserId, Long id, String reason) {
         ProcurementApplicationDO application = validateApplicationExists(id);
         validateOwner(application, loginUserId);
-        // 1. 状态前置校验：只有草稿 / 已驳回可以提交；已有流程实例的不允许再次提交
+        // 1. 状态前置校验：只有草稿 / 已驳回可以提交。
+        //    草稿必须没有实例号（异常数据直接拒绝，避免无条件覆盖）；
+        //    已驳回允许保留旧实例号，在提交时按「REJECTED + 旧实例号」做原子条件占位（OA-06），
+        //    旧实例的迟到事件因实例号不匹配会被忽略。
         if (!ProcurementBusinessStatusEnum.isEditable(application.getBusinessStatus())) {
             throw exception(APPLICATION_SUBMIT_STATUS_INVALID, application.getApplicationNo(),
                     application.getBusinessStatus());
         }
-        if (application.getProcessInstanceId() != null) {
+        String previousProcessInstanceId = application.getProcessInstanceId();
+        boolean fromDraft = Objects.equals(application.getBusinessStatus(),
+                ProcurementBusinessStatusEnum.DRAFT.getStatus());
+        if (fromDraft && previousProcessInstanceId != null) {
             throw exception(APPLICATION_SUBMIT_PROCESS_EXISTS, application.getApplicationNo());
         }
         // 2. 提交前重算金额，杜绝「草稿里金额被绕过接口改过」
@@ -204,9 +258,14 @@ public class ProcurementApplicationServiceImpl implements ProcurementApplication
                         .id(application.getId()).deptLeaderUserId(leader).build());
             }
         }
-        // 3. 防重复提交：条件占位（NULL → SUBMITTING），并同时把状态推进到 SUBMITTED
-        if (!applicationDbAccess.occupyProcessInstanceId(application.getId(),
-                ProcurementBpmGateway.PROCESS_INSTANCE_PLACEHOLDER)) {
+        // 3. 防重复提交：条件占位并同时把状态推进到 SUBMITTED。
+        //    草稿：NULL → SUBMITTING；已驳回：REJECTED + 旧实例号 → SUBMITTING（并发提交只有一个能占位成功）。
+        String placeholder = ProcurementBpmGateway.PROCESS_INSTANCE_PLACEHOLDER;
+        boolean occupied = fromDraft
+                ? applicationDbAccess.occupyProcessInstanceId(application.getId(), placeholder)
+                : applicationDbAccess.occupyProcessInstanceIdFromRejected(application.getId(),
+                previousProcessInstanceId, placeholder);
+        if (!occupied) {
             throw exception(APPLICATION_SUBMIT_PROCESS_EXISTS, application.getApplicationNo());
         }
         application.setProcessInstanceId(ProcurementBpmGateway.PROCESS_INSTANCE_PLACEHOLDER);
@@ -362,6 +421,91 @@ public class ProcurementApplicationServiceImpl implements ProcurementApplication
         Long current = loginUserId != null ? loginUserId : SecurityFrameworkUtils.getLoginUserId();
         if (current != null && !Objects.equals(application.getStartUserId(), current)) {
             throw exception(APPLICATION_NOT_OWNER);
+        }
+    }
+
+    /**
+     * 业务状态过滤校验（OA-04）：
+     * <ul>
+     *   <li>businessStatuses 为空 = 不过滤（按未出现处理）；</li>
+     *   <li>非空时每个值必须是 0..7，否则 400；</li>
+     *   <li>单值 businessStatus 与多值同时出现时，仅当多值恰为该单值（集合相同）才允许，否则 400。</li>
+     * </ul>
+     */
+    private static void validateStatusFilter(ProcurementApplicationPageReqVO reqVO) {
+        if (reqVO == null) {
+            return;
+        }
+        Integer single = reqVO.getBusinessStatus();
+        List<Integer> statuses = reqVO.getBusinessStatuses();
+        if (statuses != null && !statuses.isEmpty()) {
+            for (Integer status : statuses) {
+                if (ProcurementBusinessStatusEnum.valueOf(status) == null) {
+                    throw exception0(BAD_REQUEST.getCode(), "businessStatuses 含非法业务状态: " + status);
+                }
+            }
+            if (single != null && !(statuses.size() == 1 && Objects.equals(statuses.get(0), single))) {
+                throw exception0(BAD_REQUEST.getCode(), "businessStatus 与 businessStatuses 同时出现且集合不一致");
+            }
+            return;
+        }
+        if (single != null && ProcurementBusinessStatusEnum.valueOf(single) == null) {
+            throw exception0(BAD_REQUEST.getCode(), "businessStatus 非法: " + single);
+        }
+    }
+
+    /**
+     * 把单条聚合 SQL 的 Map 结果装配为固定 8 项状态计数 + 在途/已审批汇总（OA-05/12）。
+     */
+    private static ProcurementApplicationStatisticsRespVO buildStatistics(Map<String, Object> row) {
+        ProcurementApplicationStatisticsRespVO respVO = new ProcurementApplicationStatisticsRespVO();
+        List<ProcurementApplicationStatisticsRespVO.StatusCount> statusCounts = new ArrayList<>(8);
+        for (int status = 0; status < ProcurementBusinessStatusEnum.values().length; status++) {
+            statusCounts.add(new ProcurementApplicationStatisticsRespVO.StatusCount(status,
+                    longValue(row, "status" + status)));
+        }
+        respVO.setTotalCount(longValue(row, "totalCount"));
+        respVO.setStatusCounts(statusCounts);
+        respVO.setInFlightCount(longValue(row, "status1") + longValue(row, "status2"));
+        respVO.setApprovedCount(longValue(row, "status3") + longValue(row, "status6")
+                + longValue(row, "status7"));
+        Object amount = findValue(row, "approvedAmount");
+        BigDecimal approvedAmount = amount == null ? BigDecimal.ZERO : toDecimal(amount);
+        respVO.setApprovedAmount(approvedAmount.setScale(2, RoundingMode.HALF_UP).toPlainString());
+        return respVO;
+    }
+
+    private static Object findValue(Map<String, Object> row, String key) {
+        if (row == null) {
+            return null;
+        }
+        if (row.containsKey(key)) {
+            return row.get(key);
+        }
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(key)) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
+    private static long longValue(Map<String, Object> row, String key) {
+        Object value = findValue(row, key);
+        return value instanceof Number ? ((Number) value).longValue() : 0L;
+    }
+
+    private static BigDecimal toDecimal(Object value) {
+        if (value instanceof BigDecimal) {
+            return (BigDecimal) value;
+        }
+        if (value instanceof Number) {
+            return new BigDecimal(value.toString());
+        }
+        try {
+            return new BigDecimal(value.toString());
+        } catch (NumberFormatException ex) {
+            return BigDecimal.ZERO;
         }
     }
 

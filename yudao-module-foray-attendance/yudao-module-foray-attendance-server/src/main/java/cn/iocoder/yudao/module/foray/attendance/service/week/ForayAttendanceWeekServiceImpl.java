@@ -232,7 +232,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
     }
 
     /**
-     * 以指定租户为上下文结算某一周（Job 使用）。
+     * 以指定租户为上下文结算某一周（手动整租户入口）；场景按契约 §6.9 的手动规则逐用户判定。
      *
      * @param weekStart 考勤周内任意一天
      * @param source    触发来源
@@ -240,45 +240,257 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
      */
     public ForayAttendanceSettleResultRespVO settleWeekForTenant(LocalDate weekStart, Integer source, Long tenantId) {
         LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart);
-        LocalDateTime startTime = LocalDateTime.now(ForayAttendanceCalculator.ZONE);
-        ForayAttendanceSettleResultRespVO result = new ForayAttendanceSettleResultRespVO();
-        result.setWeekStartDate(start);
-        result.setTriggerSource(source);
-        result.setStartTime(startTime);
-        // 参与结算的人：本周有打卡的人 ∪ 本周有请假的人。只有这两类人的「出勤结论」才有意义；
-        // 从 system 模块拉全员名单是另一条代价很高的 RPC，而且会把从未使用过考勤的人全部算成「0 小时未达标」。
         List<Long> userIds = resolveSettleUserIds(start, tenantId);
+        return settleUsers(start, userIds, source, null, true);
+    }
+
+    @Override
+    public ForayAttendanceSettleResultRespVO settleNormalWeek(LocalDate weekStart) {
+        LocalDate lastWeek = ForayAttendanceCalculator.lastWeekStart(LocalDate.now(ForayAttendanceCalculator.ZONE));
+        LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart != null ? weekStart : lastWeek);
+        if (!start.equals(lastWeek)) {
+            // NORMAL 只结算上一自然周：传更早的周是补偿/手动入口的职责，不能在这里越界
+            throw exception(WEEK_START_INVALID);
+        }
+        List<Long> userIds = resolveSettleUserIds(start, TenantContextHolder.getTenantId());
+        return settleUsers(start, userIds, ForayAttendanceSettlementSourceEnum.JOB.getSource(),
+                ForayAttendanceSettleSceneEnum.NORMAL.getScene(), false);
+    }
+
+    @Override
+    public ForayAttendanceSettleResultRespVO settleCompensation(int lookbackWeeks, int batchSize) {
+        LocalDate today = LocalDate.now(ForayAttendanceCalculator.ZONE);
+        LocalDate lastWeek = ForayAttendanceCalculator.lastWeekStart(today);
+        int weeks = Math.max(1, Math.min(lookbackWeeks, MAX_COMPENSATION_LOOKBACK_WEEKS));
+        int limit = Math.max(1, batchSize);
+        // 先收集回看窗口内「有考勤数据但尚无任何结算版本」的用户周，按周从新到旧，保证有界
+        List<ForayAttendanceUserWeek> candidates = new ArrayList<>();
+        for (int i = 0; i < weeks; i++) {
+            LocalDate weekStart = lastWeek.minusWeeks(i);
+            for (Long userId : resolveSettleUserIds(weekStart, TenantContextHolder.getTenantId())) {
+                if (summaryMapper.selectLatestByUserIdAndWeekStart(userId, weekStart) == null) {
+                    candidates.add(new ForayAttendanceUserWeek(userId, weekStart));
+                }
+            }
+        }
+        List<ForayAttendanceUserWeek> batch = candidates.size() > limit ? candidates.subList(0, limit) : candidates;
+        int remaining = candidates.size() - batch.size();
+        // 按周分组结算，日志按周留痕；每个用户周只补算一次、绝不重算已有版本
+        Map<LocalDate, List<Long>> byWeek = new java.util.LinkedHashMap<>();
+        for (ForayAttendanceUserWeek target : batch) {
+            byWeek.computeIfAbsent(target.weekStartDate(), key -> new ArrayList<>()).add(target.userId());
+        }
+        ForayAttendanceSettleResultRespVO result = null;
+        for (Map.Entry<LocalDate, List<Long>> entry : byWeek.entrySet()) {
+            ForayAttendanceSettleResultRespVO weekResult = settleUsers(entry.getKey(), entry.getValue(),
+                    ForayAttendanceSettlementSourceEnum.JOB.getSource(),
+                    ForayAttendanceSettleSceneEnum.COMPENSATION.getScene(), false);
+            if (result == null) {
+                result = weekResult;
+            } else {
+                mergeResult(result, weekResult);
+            }
+        }
+        if (result == null) {
+            // 没有任何待补算用户周：仍写一条日志区分「跑了但没活」与「没跑」
+            result = new ForayAttendanceSettleResultRespVO();
+            LocalDateTime now = LocalDateTime.now(ForayAttendanceCalculator.ZONE);
+            result.setWeekStartDate(lastWeek);
+            result.setTriggerSource(ForayAttendanceSettlementSourceEnum.JOB.getSource());
+            result.setUserTotal(0);
+            result.setCreatedVersions(0);
+            result.setReusedVersions(0);
+            result.setFailedUsers(0);
+            result.setFailedUserIds(new ArrayList<>());
+            result.setStartTime(now);
+            result.setEndTime(now);
+            result.setItems(new ArrayList<>());
+            writeSettlementLog(lastWeek, ForayAttendanceSettlementSourceEnum.JOB.getSource(),
+                    0, 0, 0, new ArrayList<>(), now, now);
+        }
+        result.setSettleScene(ForayAttendanceSettleSceneEnum.COMPENSATION.getScene());
+        result.setRemaining(remaining);
+        return result;
+    }
+
+    @Override
+    public ForayAttendanceSettleResultRespVO recalculateSettledUserWeeks(Collection<ForayAttendanceUserWeek> targets) {
+        if (CollUtil.isEmpty(targets)) {
+            return emptyChangeRecalcResult();
+        }
+        // 只处理「已有结算版本」的用户周：未结算的周由读时/补偿入口负责，变更重算不得越界
+        Map<LocalDate, List<Long>> byWeek = new java.util.LinkedHashMap<>();
+        for (ForayAttendanceUserWeek target : targets) {
+            if (target == null || target.userId() == null || target.weekStartDate() == null) {
+                continue;
+            }
+            LocalDate weekStart = ForayAttendanceCalculator.weekStartOf(target.weekStartDate());
+            if (summaryMapper.selectLatestByUserIdAndWeekStart(target.userId(), weekStart) == null) {
+                continue;
+            }
+            byWeek.computeIfAbsent(weekStart, key -> new ArrayList<>()).add(target.userId());
+        }
+        if (byWeek.isEmpty()) {
+            return emptyChangeRecalcResult();
+        }
+        ForayAttendanceSettleResultRespVO result = null;
+        for (Map.Entry<LocalDate, List<Long>> entry : byWeek.entrySet()) {
+            java.util.List<Long> distinctUsers = entry.getValue().stream().distinct().toList();
+            ForayAttendanceSettleResultRespVO weekResult = settleUsers(entry.getKey(), distinctUsers,
+                    ForayAttendanceSettlementSourceEnum.JOB.getSource(),
+                    ForayAttendanceSettleSceneEnum.CHANGE_RECALC.getScene(), false);
+            if (result == null) {
+                result = weekResult;
+            } else {
+                mergeResult(result, weekResult);
+            }
+        }
+        result.setSettleScene(ForayAttendanceSettleSceneEnum.CHANGE_RECALC.getScene());
+        result.setRemaining(0);
+        return result;
+    }
+
+    private ForayAttendanceSettleResultRespVO emptyChangeRecalcResult() {
+        ForayAttendanceSettleResultRespVO result = new ForayAttendanceSettleResultRespVO();
+        LocalDateTime now = LocalDateTime.now(ForayAttendanceCalculator.ZONE);
+        result.setTriggerSource(ForayAttendanceSettlementSourceEnum.JOB.getSource());
+        result.setUserTotal(0);
+        result.setCreatedVersions(0);
+        result.setReusedVersions(0);
+        result.setFailedUsers(0);
+        result.setFailedUserIds(new ArrayList<>());
+        result.setItems(new ArrayList<>());
+        result.setStartTime(now);
+        result.setEndTime(now);
+        result.setSettleScene(ForayAttendanceSettleSceneEnum.CHANGE_RECALC.getScene());
+        result.setRemaining(0);
+        return result;
+    }
+
+    /** 补偿回看窗口硬上限：防止配置写大后变成全量历史扫描。 */
+    static final int MAX_COMPENSATION_LOOKBACK_WEEKS = 52;
+
+    /**
+     * 结算一批用户同一周的公共实现。
+     *
+     * @param start       考勤周周一
+     * @param userIds     用户列表
+     * @param source      触发来源
+     * @param fixedScene  固定场景（NORMAL/COMPENSATION/CHANGE_RECALC）；{@code null} 表示按手动规则逐用户判定
+     * @param manualRule  是否手动入口（场景按「已有版本→3、早于上一周且无版本→2、其余→1」判定）
+     */
+    private ForayAttendanceSettleResultRespVO settleUsers(LocalDate start, List<Long> userIds, Integer source,
+                                                         Integer fixedScene, boolean manualRule) {
+        LocalDateTime startTime = LocalDateTime.now(ForayAttendanceCalculator.ZONE);
         int created = 0;
         int reused = 0;
         List<Long> failed = new ArrayList<>();
+        List<ForayAttendanceSettleResultRespVO.Item> items = new ArrayList<>();
         for (Long userId : userIds) {
             try {
                 ForayAttendanceWeeklySummaryDO before = summaryMapper.selectLatestByUserIdAndWeekStart(userId, start);
                 ForayAttendanceWeeklySummaryDO after = settleUserWeek(userId, start, source);
-                if (before != null && after != null && before.getId() != null
-                        && before.getId().equals(after.getId())) {
+                boolean isReused = before != null && after != null && before.getId() != null
+                        && before.getId().equals(after.getId());
+                ForayAttendanceSettleResultRespVO.Item item = new ForayAttendanceSettleResultRespVO.Item(
+                        userId, start, null, false, false, false);
+                if (isReused) {
                     reused++;
+                    item.setReused(true);
                 } else {
                     created++;
+                    item.setCreated(true);
+                    item.setSettleScene(manualRule ? manualSceneOf(start, before) : fixedScene);
                 }
+                items.add(item);
             } catch (Exception ex) {
                 // 单用户失败隔离：整批不能因为一个人（数据脏、规则缺失等）而全挂
-                log.error("[settleWeekForTenant][用户({}) 周({}) 结算失败]", userId, start, ex);
+                log.error("[settleUsers][用户({}) 周({}) 结算失败]", userId, start, ex);
                 failed.add(userId);
+                items.add(new ForayAttendanceSettleResultRespVO.Item(userId, start, null, false, false, true));
             }
         }
         LocalDateTime endTime = LocalDateTime.now(ForayAttendanceCalculator.ZONE);
+        ForayAttendanceSettleResultRespVO result = new ForayAttendanceSettleResultRespVO();
+        result.setWeekStartDate(start);
+        result.setTriggerSource(source);
+        result.setStartTime(startTime);
+        result.setEndTime(endTime);
         result.setUserTotal(userIds.size());
         result.setCreatedVersions(created);
         result.setReusedVersions(reused);
         result.setFailedUsers(failed.size());
         result.setFailedUserIds(failed);
-        result.setEndTime(endTime);
+        result.setItems(items);
+        result.setRemaining(0);
+        result.setSettleScene(manualRule ? uniformSceneOf(items) : fixedScene);
+        writeSettlementLog(start, source, userIds.size(), created, reused, failed, startTime, endTime);
+        log.info("[settleUsers][周({}) 场景({}) 结算完成：人数 {}，新增版本 {}，复用 {}，失败 {}]",
+                start, result.getSettleScene(), userIds.size(), created, reused, failed.size());
+        return result;
+    }
+
+    /**
+     * 手动入口场景规则（契约 §6.9）：已有版本且产生新版本 → 3 变更重算；
+     * 无版本且目标周早于上一自然周 → 2 漏算补偿；其余 → 1 正常周结算；复用/失败无场景。
+     */
+    private static Integer manualSceneOf(LocalDate weekStart, ForayAttendanceWeeklySummaryDO before) {
+        if (before != null) {
+            return ForayAttendanceSettleSceneEnum.CHANGE_RECALC.getScene();
+        }
+        LocalDate lastWeek = ForayAttendanceCalculator.lastWeekStart(
+                LocalDate.now(ForayAttendanceCalculator.ZONE));
+        return weekStart.isBefore(lastWeek) ? ForayAttendanceSettleSceneEnum.COMPENSATION.getScene()
+                : ForayAttendanceSettleSceneEnum.NORMAL.getScene();
+    }
+
+    private static Integer uniformSceneOf(List<ForayAttendanceSettleResultRespVO.Item> items) {
+        Integer scene = null;
+        for (ForayAttendanceSettleResultRespVO.Item item : items) {
+            if (!Boolean.TRUE.equals(item.getCreated()) || item.getSettleScene() == null) {
+                continue;
+            }
+            if (scene == null) {
+                scene = item.getSettleScene();
+            } else if (!scene.equals(item.getSettleScene())) {
+                return null;
+            }
+        }
+        return scene;
+    }
+
+    private static void mergeResult(ForayAttendanceSettleResultRespVO target, ForayAttendanceSettleResultRespVO add) {
+        target.setUserTotal(nullSafe(target.getUserTotal()) + nullSafe(add.getUserTotal()));
+        target.setCreatedVersions(nullSafe(target.getCreatedVersions()) + nullSafe(add.getCreatedVersions()));
+        target.setReusedVersions(nullSafe(target.getReusedVersions()) + nullSafe(add.getReusedVersions()));
+        target.setFailedUsers(nullSafe(target.getFailedUsers()) + nullSafe(add.getFailedUsers()));
+        List<Long> failed = new ArrayList<>(target.getFailedUserIds() == null ? List.of() : target.getFailedUserIds());
+        if (add.getFailedUserIds() != null) {
+            failed.addAll(add.getFailedUserIds());
+        }
+        target.setFailedUserIds(failed);
+        List<ForayAttendanceSettleResultRespVO.Item> items =
+                new ArrayList<>(target.getItems() == null ? List.of() : target.getItems());
+        if (add.getItems() != null) {
+            items.addAll(add.getItems());
+        }
+        target.setItems(items);
+        target.setEndTime(add.getEndTime());
+        target.setStartTime(target.getStartTime() == null ? add.getStartTime() : target.getStartTime());
+        target.setWeekStartDate(null);
+    }
+
+    private static int nullSafe(Integer value) {
+        return value == null ? 0 : value;
+    }
+
+    private void writeSettlementLog(LocalDate start, Integer source, int userTotal, int created, int reused,
+                                    List<Long> failed, LocalDateTime startTime, LocalDateTime endTime) {
         // 批次日志：即使一个人都没结算，也要留一行——「Job 跑了但没数据」和「Job 没跑」必须能区分
         ForayAttendanceSettlementLogDO logDO = ForayAttendanceSettlementLogDO.builder()
                 .weekStartDate(start)
                 .triggerSource(source)
-                .userTotal(userIds.size())
+                .userTotal(userTotal)
                 .createdVersions(created)
                 .reusedVersions(reused)
                 .failedUserIds(CollUtil.isEmpty(failed) ? ""
@@ -288,9 +500,6 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                 .build();
         logDO.setCreateTime(endTime);
         settlementLogMapper.insert(logDO);
-        log.info("[settleWeekForTenant][周({}) 结算完成：人数 {}，新增版本 {}，复用 {}，失败 {}]",
-                start, userIds.size(), created, reused, failed.size());
-        return result;
     }
 
     /**
@@ -334,6 +543,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         respVO.setFailedUsers(0);
         respVO.setFailedUserIds(new ArrayList<>());
         respVO.setStartTime(LocalDateTime.now(ForayAttendanceCalculator.ZONE));
+        List<ForayAttendanceSettleResultRespVO.Item> items = new ArrayList<>();
         try {
             // 「新增 or 复用」用调用前后最新版本 id 是否变化判断，与整租户结算同一口径
             ForayAttendanceWeeklySummaryDO before = summaryMapper.selectLatestByUserIdAndWeekStart(userId, start);
@@ -341,12 +551,24 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
             boolean reused = before != null && before.getId() != null && before.getId().equals(after.getId());
             respVO.setCreatedVersions(reused ? 0 : 1);
             respVO.setReusedVersions(reused ? 1 : 0);
+            ForayAttendanceSettleResultRespVO.Item item = new ForayAttendanceSettleResultRespVO.Item(
+                    userId, start, null, !reused, reused, false);
+            if (!reused) {
+                // 手动入口：场景按 §6.9 的手动规则判定；复用不新建版本，场景为空
+                Integer scene = manualSceneOf(start, before);
+                item.setSettleScene(scene);
+                respVO.setSettleScene(scene);
+            }
+            items.add(item);
         } catch (Exception ex) {
             // 与整租户结算一致：单用户失败也只记录，不把整次请求打成 500
             log.error("[settleSingleUser][周({}) 用户({}) 结算失败]", start, userId, ex);
             respVO.setFailedUsers(1);
             respVO.setFailedUserIds(new ArrayList<>(List.of(userId)));
+            items.add(new ForayAttendanceSettleResultRespVO.Item(userId, start, null, false, false, true));
         }
+        respVO.setItems(items);
+        respVO.setRemaining(0);
         respVO.setEndTime(LocalDateTime.now(ForayAttendanceCalculator.ZONE));
         return respVO;
     }
@@ -356,16 +578,25 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         Long userId = SecurityFrameworkUtils.getLoginUserId();
         // 契约（Controller @Parameter）：weekStart 不传默认本周，这里按业务时区补齐，不能让 weekStartOf(null) 抛到 500
         LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart != null ? weekStart : LocalDate.now(ForayAttendanceCalculator.ZONE));
+        Integer settleScene = null;
         try {
             // 契约（spec §4）：本人某周「实时结算」——先 settle 生成/复用快照再返回。
             // settle 是幂等的：指纹未变直接复用已有版本，所以刷新页面不会涨版本号。
-            settleUserWeek(userId, start, ForayAttendanceSettlementSourceEnum.MANUAL.getSource());
+            // 读时自动结算场景：无版本→1 正常周结算；已有版本且指纹变化→3 变更重算；复用无场景。
+            ForayAttendanceWeeklySummaryDO before = summaryMapper.selectLatestByUserIdAndWeekStart(userId, start);
+            ForayAttendanceWeeklySummaryDO after = settleUserWeek(userId, start, ForayAttendanceSettlementSourceEnum.MANUAL.getSource());
+            if (after != null && (before == null || before.getId() == null || !before.getId().equals(after.getId()))) {
+                settleScene = before == null ? ForayAttendanceSettleSceneEnum.NORMAL.getScene()
+                        : ForayAttendanceSettleSceneEnum.CHANGE_RECALC.getScene();
+            }
         } catch (Exception ex) {
             // settle 失败（规则缺失、数据脏、并发冲突）时降级为下面的只读预览：看得到数字，
             // 但明确 settled=false。settleUserWeek 自身带事务，异常已回滚，这里只是读取。
             log.warn("[getMyWeek][用户({}) 周({}) 实时结算失败，降级为只读预览]", userId, start, ex);
         }
-        return buildWeekView(userId, start);
+        ForayAttendanceWeekRespVO view = buildWeekView(userId, start);
+        view.setSettleScene(settleScene);
+        return view;
     }
 
     @Override

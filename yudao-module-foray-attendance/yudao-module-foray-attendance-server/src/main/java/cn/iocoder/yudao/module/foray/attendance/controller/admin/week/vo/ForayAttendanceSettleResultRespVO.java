@@ -51,4 +51,43 @@ public class ForayAttendanceSettleResultRespVO {
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime endTime;
 
+    @Schema(description = "本次结算场景：1 正常周结算 / 2 漏算补偿 / 3 变更重算；复用或混合批次可能为空", example = "1")
+    private Integer settleScene;
+
+    @Schema(description = "补偿批次剩余未处理人数（仅漏算补偿批次）", example = "0")
+    private Integer remaining;
+
+    @Schema(description = "按用户明细（每项带自己的场景，混合批次不会错标）")
+    private java.util.List<Item> items;
+
+    /**
+     * 单个用户（单周）在本批次中的结算明细。
+     */
+    @Schema(description = "管理后台 - 考勤结算结果明细")
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class Item {
+
+        @Schema(description = "用户编号", example = "1")
+        private Long userId;
+
+        @Schema(description = "考勤周周一", example = "2026-11-30")
+        @JsonFormat(pattern = "yyyy-MM-dd")
+        private LocalDate weekStartDate;
+
+        @Schema(description = "本次结算场景：1 正常周结算 / 2 漏算补偿 / 3 变更重算；复用/失败为空", example = "1")
+        private Integer settleScene;
+
+        @Schema(description = "是否新增版本", example = "true")
+        private Boolean created;
+
+        @Schema(description = "是否复用已有版本（指纹未变）", example = "false")
+        private Boolean reused;
+
+        @Schema(description = "是否失败", example = "false")
+        private Boolean failed;
+
+    }
+
 }

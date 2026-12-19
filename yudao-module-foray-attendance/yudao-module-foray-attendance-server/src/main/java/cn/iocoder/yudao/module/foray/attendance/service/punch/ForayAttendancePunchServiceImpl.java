@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.foray.attendance.service.punch;
 import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceChangeRecalcService;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.punch.vo.ForayAttendancePunchCorrectReqVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.punch.vo.ForayAttendancePunchCreateReqVO;
@@ -64,6 +65,13 @@ public class ForayAttendancePunchServiceImpl implements ForayAttendancePunchServ
     @Resource
     private Clock clock;
 
+    /**
+     * 变更重算入口：打卡创建/更正事务提交后只重算受影响用户周（已结算且指纹变化才建新版本）。
+     * 可空（既有单测直接 new 或反射注入字段，不注入时视为无重算依赖）。
+     */
+    @Resource
+    private ForayAttendanceChangeRecalcService changeRecalcService;
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long createPunch(ForayAttendancePunchCreateReqVO reqVO) {
@@ -110,9 +118,18 @@ public class ForayAttendancePunchServiceImpl implements ForayAttendancePunchServ
             }
             log.warn("[createPunch][用户({}) 请求号({}) 并发撞唯一键，回落至已有记录({})]",
                     userId, clientRequestId, winner.getId());
+            recalcAfterPunch(userId, List.of(punch.getPunchTime().toLocalDate()));
             return winner.getId();
         }
+        recalcAfterPunch(userId, List.of(punch.getPunchTime().toLocalDate()));
         return punch.getId();
+    }
+
+    /** 打卡变更的事务提交后重算（见 {@link ForayAttendanceChangeRecalcService}）。 */
+    private void recalcAfterPunch(Long userId, List<LocalDate> weekSourceDates) {
+        if (changeRecalcService != null) {
+            changeRecalcService.recalcForUserWeeks(userId, weekSourceDates);
+        }
     }
 
     @Override
@@ -164,6 +181,9 @@ public class ForayAttendancePunchServiceImpl implements ForayAttendancePunchServ
         voidUpdate.setId(original.getId());
         voidUpdate.setStatus(ForayAttendancePunchStatusEnum.VOIDED.getStatus());
         punchMapper.updateById(voidUpdate);
+        // 更正涉及原记录与替代记录 -> 两边的受影响周都通知变更重算（同一周时自动去重）
+        recalcAfterPunch(original.getUserId(), List.of(original.getPunchTime().toLocalDate(),
+                replacement.getPunchTime().toLocalDate()));
         return replacement.getId();
     }
 

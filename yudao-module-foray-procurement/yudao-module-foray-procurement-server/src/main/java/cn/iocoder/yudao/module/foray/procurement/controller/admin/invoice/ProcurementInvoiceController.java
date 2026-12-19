@@ -3,7 +3,6 @@ package cn.iocoder.yudao.module.foray.procurement.controller.admin.invoice;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
-import cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService;
 import cn.iocoder.yudao.module.foray.procurement.controller.admin.invoice.vo.ProcurementInvoicePageReqVO;
 import cn.iocoder.yudao.module.foray.procurement.controller.admin.invoice.vo.ProcurementInvoiceRespVO;
 import cn.iocoder.yudao.module.foray.procurement.controller.admin.invoice.vo.ProcurementInvoiceSaveVO;
@@ -51,9 +50,6 @@ import static cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUti
 public class ProcurementInvoiceController {
 
     @Resource
-    private SecurityFrameworkService securityFrameworkService;
-
-    @Resource
     private ProcurementInvoiceService invoiceService;
 
     @PostMapping("/upload")
@@ -85,11 +81,10 @@ public class ProcurementInvoiceController {
     @PreAuthorize("@ss.hasPermission('foray:procurement:invoice:query') or @ss.hasPermission('foray:procurement:create')")
     public ResponseEntity<byte[]> downloadInvoice(@RequestParam("id") Long id,
                                                   @RequestParam(value = "applicationId", required = false) Long applicationId) {
-        boolean admin = securityFrameworkService.hasPermission("foray:procurement:query");
-        // 带 applicationId 时做双键校验，防止把别人的发票 id 拼进自己的申请路径下
+        // 读范围（ALL / DEPT / SELF）由 Service 内统一数据范围函数判定；带 applicationId 时再做双键校验
         byte[] content = applicationId != null
-                ? invoiceService.getInvoiceContentByApplication(getLoginUserId(), applicationId, id, admin)
-                : invoiceService.getInvoiceContent(getLoginUserId(), id, admin);
+                ? invoiceService.getInvoiceContentByApplication(getLoginUserId(), applicationId, id)
+                : invoiceService.getInvoiceContent(getLoginUserId(), id);
         ProcurementInvoiceDO invoice = invoiceService.getInvoice(id);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(invoice.getContentType()))
@@ -105,8 +100,7 @@ public class ProcurementInvoiceController {
     @PreAuthorize("@ss.hasPermission('foray:procurement:invoice:query') or @ss.hasPermission('foray:procurement:create')")
     public CommonResult<PageResult<ProcurementInvoiceRespVO>> getInvoicePage(
             @Valid ProcurementInvoicePageReqVO pageReqVO) {
-        PageResult<ProcurementInvoiceDO> pageResult = invoiceService.getInvoicePage(pageReqVO, getLoginUserId(),
-                securityFrameworkService.hasPermission("foray:procurement:query"));
+        PageResult<ProcurementInvoiceDO> pageResult = invoiceService.getInvoicePage(pageReqVO, getLoginUserId());
         return success(BeanUtils.toBean(pageResult, ProcurementInvoiceRespVO.class));
     }
 

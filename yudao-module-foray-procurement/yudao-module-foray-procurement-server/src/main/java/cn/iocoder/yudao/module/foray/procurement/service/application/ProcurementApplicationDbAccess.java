@@ -29,6 +29,24 @@ public class ProcurementApplicationDbAccess {
     }
 
     /**
+     * 已驳回单据重新提交时的条件占位：REJECTED 且实例号等于旧值才成功（OA-06）。
+     *
+     * @param oldProcessInstanceId 驳回时保留的旧实例号，可为 null
+     * @return true = 本次占用成功
+     */
+    public boolean occupyProcessInstanceIdFromRejected(Long id, String oldProcessInstanceId, String placeholder) {
+        return applicationMapper.updateProcessInstanceIdFromRejected(id, oldProcessInstanceId, placeholder) > 0;
+    }
+
+    /**
+     * 对账修复：占位值回填为 BPM 真实实例号并同步业务状态。
+     */
+    public boolean fillPlaceholderProcessInstance(Long id, String placeholder, String processInstanceId,
+                                                  Integer businessStatus) {
+        return applicationMapper.updatePlaceholderToInstance(id, placeholder, processInstanceId, businessStatus) > 0;
+    }
+
+    /**
      * 回填真实流程实例号
      */
     public boolean fillProcessInstanceId(Long id, String placeholder, String processInstanceId) {

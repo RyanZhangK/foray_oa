@@ -108,6 +108,8 @@ easy-trans:
 
 xxl:
   job:
+    # 调度源互斥：与 foray.scheduler.in-process.enabled 不得同时为 true，否则启动失败（见 ForayJobSchedulerModeValidator）
+    enabled: ${FORAY_XXL_JOB_ENABLED:false} # 默认关闭 XXL-Job 调度中心，由进程内调度器触发；接入调度中心后改为 true 并关闭 in-process
     executor:
       appname: ${spring.application.name} # 执行器 AppName
       logpath: ${user.home}/logs/xxl-job/${spring.application.name} # 执行器运行日志文件存储磁盘路径

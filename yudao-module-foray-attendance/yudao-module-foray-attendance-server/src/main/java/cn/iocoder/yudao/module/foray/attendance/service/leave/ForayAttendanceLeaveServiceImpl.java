@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.foray.attendance.service.leave;
 
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceChangeRecalcService;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.leave.vo.ForayAttendanceLeaveCreateReqVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.leave.vo.ForayAttendanceLeavePageReqVO;
@@ -43,6 +44,10 @@ public class ForayAttendanceLeaveServiceImpl implements ForayAttendanceLeaveServ
     @Resource
     private ForayAttendanceLeaveMapper leaveMapper;
 
+    /** 变更重算入口：请假创建/删除事务提交后只重算受影响用户周。可空（既有单测不注入）。 */
+    @Resource
+    private ForayAttendanceChangeRecalcService changeRecalcService;
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int createLeave(ForayAttendanceLeaveCreateReqVO reqVO) {
@@ -82,6 +87,14 @@ public class ForayAttendanceLeaveServiceImpl implements ForayAttendanceLeaveServ
                 throw exception(LEAVE_ALREADY_EXISTS);
             }
         }
+        if (created > 0 && changeRecalcService != null) {
+            // 请假跨越的每一周都受影响：把区间内所有周一交给变更重算，已结算且指纹变化才建新版本
+            List<LocalDate> weekStarts = new ArrayList<>();
+            for (LocalDate day = start; !day.isAfter(end); day = day.plusDays(1)) {
+                weekStarts.add(ForayAttendanceCalculator.weekStartOf(day));
+            }
+            changeRecalcService.recalcForUserWeeks(userId, weekStarts);
+        }
         return created;
     }
 
@@ -105,6 +118,9 @@ public class ForayAttendanceLeaveServiceImpl implements ForayAttendanceLeaveServ
             throw exception(LEAVE_NOT_OWNER);
         }
         leaveMapper.deleteById(id);
+        if (changeRecalcService != null) {
+            changeRecalcService.recalcForUserWeeks(leave.getUserId(), List.of(leave.getLeaveDate()));
+        }
     }
 
     @Override
