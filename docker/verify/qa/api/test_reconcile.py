@@ -205,6 +205,12 @@ syn_before=sql(SYN_RANGE)
 # 200 candidates are bounded-scanned. Pre-existing candidates (fixtures status 1/2 with NULL pid,
 # earlier test apps, the new qa9002 todo app) are legitimately UNKNOWN/unchanged/repaired; only the
 # synthetic rows beyond the 200 are guaranteed untouched. Do not assume the 200 are all synthetic.
+pre30001 = app(30001)
+pid30001 = pre30001[3] if pre30001 else None
+a30001_before = audit_count(30001)
+check("R32a pre-browser todo 30001 baseline before bounded scans: in-flight fixture with real pid and no audit",
+      pre30001 is not None and pre30001[2] in ('1','2') and pid30001 not in (None,'NULL','SUBMITTING') and a30001_before == 0,
+      (pre30001, a30001_before))
 r=rec({"dryRun":True}); d=r.get("data") or {}; items=d.get("items",[])
 syn=[it for it in items if it.get("id",0)>=390001]
 check("R32 bounded dryRun: checked=200, remaining=cand-200, synthetic-in-scan all UNKNOWN, pre-candidates included, no write/audit, synthetic rows untouched",
@@ -212,6 +218,25 @@ check("R32 bounded dryRun: checked=200, remaining=cand-200, synthetic-in-scan al
       (d.get("checked"),d.get("remaining"),d.get("repaired"),d.get("unchanged"),d.get("unknown"),d.get("conflicts"),len(syn),cand,pre))
 r=rec({"dryRun":False}); d2=r.get("data") or {}; items2=d2.get("items",[])
 syn2=[it for it in items2 if it.get("id",0)>=390001]
+# Capture the pre-browser todo's actual post-scan state and audit BEFORE cleanup. If the bounded
+# actual scan legitimately repaired 30001 (status1+real pid -> 2) there must be exactly one audit
+# row with matching from/to/result; otherwise status/pid stay and audit stays 0. Cleanup later
+# removes only that QA audit; it must not be used to hide an unverified repair.
+it30001 = next((x for x in items2 if x.get("id") == 30001), None)
+res30001 = it30001.get("result") if it30001 else "NOT_SCANNED"
+post30001 = app(30001)
+a30001_after = audit_count(30001)
+if res30001 == "REPAIRED":
+    audit30001 = sql("SELECT CONCAT(from_status,',',to_status,',',result,',',IFNULL(bpm_process_instance_id,'')) FROM foray_procurement_reconcile_audit WHERE application_id=30001 AND deleted=0 ORDER BY id DESC LIMIT 1")
+    e30001 = post30001 is not None and post30001[2] == '2' and post30001[3] == pid30001 and a30001_after == 1 and audit30001 == "%s,2,REPAIRED,%s" % (pre30001[2], pid30001)
+elif res30001 in ("UNCHANGED", "UNKNOWN", "NOT_SCANNED", "AMBIGUOUS", "ORPHAN_BPM_INSTANCE", "CONFLICT"):
+    audit30001 = ""
+    e30001 = post30001 == pre30001 and post30001[3] == pid30001 and a30001_after == 0
+else:
+    audit30001 = ""
+    e30001 = False
+check("R33a pre-browser todo 30001 pre-cleanup evidence: result=%s status %s->%s pid_same=%s audit=%d (expected audit row only for REPAIRED)" % (res30001, pre30001[2], post30001[2] if post30001 else '?', bool(post30001 and post30001[3]==pid30001), a30001_after),
+      e30001, {"result": res30001, "before": pre30001, "after": post30001, "audit_count": a30001_after, "audit_row": audit30001, "pid": pid30001})
 check("R33 bounded actual: checked=200, remaining=cand-200, synthetic-in-scan all UNKNOWN; only pre-candidates may be repaired; synthetic/beyond-scan rows and their audits untouched",
       ok(r) and d2.get("checked")==200 and d2.get("remaining")==cand-200 and len(items2)==200 and len(syn2)>0 and len(syn2)<220 and all(x.get("result")=="UNKNOWN" for x in syn2) and d2.get("unknown")==len([x for x in items2 if x.get("result")=="UNKNOWN"]) and app(aid9a)[2]=='1' and app(aid9b)[2]=='1' and syn_before==sql(SYN_RANGE) and int(one(AUDIT_SYN))==0 and audit_count()>=a_all,
       (d2.get("checked"),d2.get("remaining"),d2.get("repaired"),d2.get("unchanged"),d2.get("unknown"),d2.get("conflicts"),len(syn2),cand,audit_count(),pre))
@@ -219,5 +244,10 @@ sql("DELETE FROM foray_procurement_application WHERE id BETWEEN 390001 AND 39022
 check("R34 synthetic scan rows cleaned", one("SELECT COUNT(*) FROM foray_procurement_application WHERE id BETWEEN 390001 AND 390220")=='0')
 cleanup_test_apps()
 check("R35 cleanup: QA test apps/audits/items removed, 138 fixtures remain", one("SELECT COUNT(*) FROM foray_procurement_application")=='138' and one("SELECT COUNT(*) FROM foray_procurement_reconcile_audit")=='0' and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138")=='0')
+post_clean_30001 = app(30001)
+post_clean_task = one("SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' AND ASSIGNEE_='9002' AND STATE_='created'" % pid30001)
+check("R35a pre-browser todo preserved after cleanup: 30001 still in flight with same real pid, qa9002 task intact, audit cleaned, items intact",
+      post_clean_30001 is not None and post_clean_30001[2] in ('1','2') and post_clean_30001[3] == pid30001 and post_clean_task == '1' and audit_count(30001) == 0 and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id=30001 AND deleted=0") == '2',
+      {"app": post_clean_30001, "task": post_clean_task, "audit30001": audit_count(30001)})
 
 sys.exit(save_results("results_reconcile.json") and 1 or 0)
