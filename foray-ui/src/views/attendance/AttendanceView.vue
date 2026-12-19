@@ -74,7 +74,8 @@ function onResize() {
   viewportWidth.value = window.innerWidth
 }
 
-import { useRoute } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
+const router = useRouter()
 const requested = String(useRoute().query.weekStart ?? '')
 const monday = new Date(`${requested}T00:00:00`)
 const weekOffset = ref(/^\d{4}-\d{2}-\d{2}$/.test(requested) && monday.getDay()===1 ? Math.round((monday.getTime()-startOfWeek(new Date()).getTime())/604800000):0)
@@ -409,6 +410,10 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
     ElMessage({ type: 'info', message: '那天不在本周里。切到对应的一周再补。', duration: 3000 })
     return
   }
+  if (!userStore.permissions.includes('foray:attendance:punch:correct')) {
+    void router.push({path:'/requests', query:{date:workDate,weekStart:weekStartIso.value}})
+    return
+  }
   punchTarget.workDate = workDate
   punchTarget.punches = dayPunches
   punchDialogOpen.value = true
@@ -427,6 +432,7 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
       :notice="noticeText"
     >
       <template #actions>
+          <RouterLink :to="{path:'/requests',query:{weekStart:weekStartIso}}">请假与补卡申请</RouterLink>
         <DsSegmentedControl
           :model-value="weekOffset"
           :options="weekOptions"

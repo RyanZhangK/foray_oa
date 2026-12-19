@@ -15,7 +15,7 @@ import { punchApi, type AttendancePunchVO, type PunchType } from '@/api/attendan
 import { useMockMode } from '@/mock/mode'
 import { formatSpan, formatTime } from '@/utils/format'
 import { clockOf, nextPunchAction, todayTimeline } from './helpers'
-import AttendancePunchDialog from './AttendancePunchDialog.vue'
+
 
 const props = withDefaults(
   defineProps<{
@@ -138,13 +138,6 @@ function punchErrorMessage(error: unknown): string {
   return message || '请求没有完成，稍后再试。'
 }
 
-/** 补卡：今天还没有打卡、或还没签退时都值得开（新增补录 / 更正那条签到） */
-const punchDialogOpen = ref(false)
-
-function onCorrectionSaved() {
-  emit('changed')
-}
-
 function entryTone(entry: { open: boolean }): StatusTone {
   return entry.open ? 'progress' : 'neutral'
 }
@@ -197,7 +190,7 @@ function entryTone(entry: { open: boolean }): StatusTone {
       >
         签退
       </el-button>
-      <el-button size="small" text class="today__btn-ghost" @click="punchDialogOpen = true">补卡</el-button>
+      <RouterLink :to="{path:'/requests',query:{date:todayIso,weekStart}}">补卡</RouterLink>
     </div>
 
     <p v-if="openText" class="today__open">{{ openText }}</p>
@@ -232,16 +225,6 @@ function entryTone(entry: { open: boolean }): StatusTone {
         到实验室后点「签到」，离开时点「签退」，工时就会自己长出来。忘了点也没关系，可以在周表里补卡。
       </p>
     </div>
-
-    <AttendancePunchDialog
-      v-model="punchDialogOpen"
-      :work-date="todayIso"
-      :punches="punches"
-      :user-id="userId"
-      :week-start="weekStart"
-      @saved="onCorrectionSaved"
-      @corrected="onCorrectionSaved"
-    />
 
     <p class="today__foot">
       {{ punchHint }} 现在是 {{ clockOf() }}。今天记下的时长，会在下一次周结算时算进去。
