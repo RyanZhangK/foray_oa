@@ -29,4 +29,8 @@ public class NoticeSaveReqVO {
     @Schema(description = "状态，参见 CommonStatusEnum 枚举类", requiredMode = Schema.RequiredMode.REQUIRED, example = "1")
     private Integer status;
 
+    private Boolean important;
+    private Boolean pinned;
+    private java.time.LocalDateTime publishAt;
+    private java.util.List<Long> fileIds;
 }
