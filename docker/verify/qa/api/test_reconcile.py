@@ -9,7 +9,12 @@ for u in (9001,9002,9006,'admin'):
 T={u:tok(u) for u in (9001,9002,9006,'admin')}
 
 def cleanup_test_apps():
-    for t in ("foray_procurement_reconcile_audit","foray_procurement_item","foray_procurement_invoice"):
+    # 30001 is the pre-browser fixture draft promoted to a real qa9002 todo (not a test app):
+    # keep it and its items for the browser phase, but the bounded actual scan may legitimately
+    # repair it (1->2) and write an audit row; remove only that QA-generated audit so the
+    # post-test baseline stays "138 apps / 0 audits" and the pre-browser todo remains intact.
+    sql("DELETE FROM foray_procurement_reconcile_audit WHERE application_id>30138 OR application_id=30001")
+    for t in ("foray_procurement_item","foray_procurement_invoice"):
         sql(f"DELETE FROM {t} WHERE application_id>30138")
     sql("DELETE FROM foray_procurement_application WHERE id>30138")
 
