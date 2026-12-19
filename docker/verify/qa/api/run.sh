@@ -58,19 +58,31 @@ else
   echo "PASSED: migration"
 fi
 
-# 0.1) 将增量迁移应用到业务库（init 基线为迁移前状态，模拟真实升级；两个迁移均幂等）。
+# 0.1) 将增量迁移的 UP 段应用到业务库（init 基线为迁移前状态，模拟真实升级；两个迁移均幂等）。
 #      test_migration 只在临时库验证；业务库不应用则审计表/等级列等增量对象缺失。
+#      注意：只执行 `-- DOWN` 之前的 UP 段，绝不能整文件执行（否则会连 DOWN 的撤表/回滚一起跑）。
 echo "===== migrate-main ====="
 python3 - "$ROOT_DIR" > "$QA_EVIDENCE_DIR/migrate-main.log" 2>&1 <<'PY'
-import os, sys
+import os, re, sys
 sys.path.insert(0, os.getcwd())
 from lib import sql, DB_NAME
 root = sys.argv[1]
 for rel in ("sql/mysql/foray_procurement_reconcile.sql", "sql/mysql/foray_attendance_rule_grades.sql"):
     with open(os.path.join(root, rel), encoding="utf-8") as f:
-        text = f.read().replace("USE foray_oa;", "USE `%s`;" % DB_NAME)
-    sql(text)
-    print("applied to main DB:", rel)
+        text = f.read()
+    m = re.search(r"(?m)^-- DOWN", text)
+    if not m:
+        raise SystemExit("no UP/DOWN boundary in " + rel)
+    up = text[:m.start()]
+    # 静态断言：UP 段内不得再出现 DOWN 标记，也不得包含删表/删列/删库语句。
+    if re.search(r"(?m)^-- DOWN", up):
+        raise SystemExit("DOWN marker found inside UP section in " + rel)
+    bad = re.search(r"(?i)\bDROP\s+(TABLE|COLUMN|DATABASE)\b|\bTRUNCATE\s+TABLE\b", up)
+    if bad:
+        raise SystemExit("destructive DDL %r found inside UP section in %s" % (bad.group(0), rel))
+    up = up.replace("USE foray_oa;", "USE `%s`;" % DB_NAME)
+    sql(up)
+    print("applied UP section to main DB:", rel)
 print("MAIN_MIGRATIONS_OK")
 PY
 if [ $? -ne 0 ]; then
