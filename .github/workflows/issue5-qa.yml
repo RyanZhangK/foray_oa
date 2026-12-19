@@ -116,6 +116,7 @@ jobs:
       - name: 下载平台表 SQL（固定 commit + SHA256 校验）
         run: |
           set -o pipefail
+          python3 docker/verify/qa/api/oa_migrations.py stage
           bash docker/fetch-platform-schema.sh 2>&1 | tail -n 20
 
       - name: 生成隔离环境变量（仅合成随机口令，不落证据）
