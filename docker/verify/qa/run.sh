@@ -4,6 +4,9 @@
 # 仅用于 github Actions ubuntu runner 上的临时 Compose 项目：
 #   - 先等 4 个服务 healthy、后端 health UP、BPM 流程 foray_procurement 已部署；
 #   - 按仓库根 cwd 依次调用 docker/verify/qa/api/run.sh 与 docker/verify/qa/browser/run.sh；
+#   - API 入口在夹具及浏览器前置数据准备完成后写出本次专属 ready 标志 $QA_READY_FLAG；
+#     仅标志存在时，API 普通断言失败也继续收集浏览器诊断；任一阶段失败最终仍失败；
+#     基础设施/准备失败（API 未写标志）直接失败，不启动浏览器；
 #   - 退出时把 server 日志最后 300 行脱敏后写到 $EVIDENCE_DIR/api/server-tail.log。
 # 不部署、不连接 NAS/生产；不打印 ENV_FILE 内容；不在此脚本内 down 栈（由 workflow always 清理）。
 #
@@ -16,11 +19,17 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env.qa}"
 PROJECT="${COMPOSE_PROJECT_NAME:-${PROJECT:-foray-qa}}"
 EVIDENCE_DIR="${EVIDENCE_DIR:-$ROOT_DIR/artifacts/qa}"
+mkdir -p "$EVIDENCE_DIR"
+EVIDENCE_DIR="$(cd "$EVIDENCE_DIR" && pwd)"
+QA_RUN_ID="${QA_RUN_ID:-${GITHUB_RUN_ID:-local}-$$}"
+QA_READY_FLAG="${QA_READY_FLAG:-$EVIDENCE_DIR/.qa-ready-${QA_RUN_ID}}"
 export ENV_FILE PROJECT
 export COMPOSE_PROJECT_NAME="$PROJECT"
-export EVIDENCE_DIR
+export EVIDENCE_DIR QA_RUN_ID QA_READY_FLAG
 
 mkdir -p "$EVIDENCE_DIR/api" "$EVIDENCE_DIR/browser"
+# 本次专属标志必须由 API 入口新建；清除外部传入的同名残留，避免旧文件放行浏览器。
+rm -f "$QA_READY_FLAG"
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 fail() { log "FAIL: $*"; exit 1; }
@@ -151,6 +160,10 @@ BROWSER_RUNNER="$ROOT_DIR/docker/verify/qa/browser/run.sh"
 [ -f "$BROWSER_RUNNER" ] || fail "缺少浏览器验收入口：$BROWSER_RUNNER"
 
 log "第一阶段：QA API/DB 业务验证（$API_RUNNER）"
+# 不用 `if ! ...` 包裹，避免丢失真实退出码；API 普通业务断言失败由 ready 标志区分：
+# 标志存在表示夹具与浏览器前置数据已就绪，即使 API 失败也继续收集浏览器诊断；
+# 标志不存在则按基础设施/准备失败处理，立即失败且不启动浏览器。
+set +e
 QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" \
   EVIDENCE_DIR="$EVIDENCE_DIR" \
   FORAY_API_URL="$FORAY_API_URL" \
@@ -159,8 +172,21 @@ QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" \
   FORAY_SERVER_PORT="$SERVER_PORT" \
   FORAY_HTTP_PORT="$HTTP_PORT" \
   bash "$API_RUNNER"
+API_RC=$?
+set -e
+
+if [ ! -f "$QA_READY_FLAG" ]; then
+  fail "API 阶段未创建本次 ready 标志（api exit=$API_RC, flag=$QA_READY_FLAG）；按基础设施/准备失败处理，不启动浏览器诊断"
+fi
+
+if [ "$API_RC" -eq 0 ]; then
+  log "第一阶段 API/DB 通过；ready 标志已就绪，继续浏览器阶段"
+else
+  log "第一阶段 API/DB 存在失败（exit=$API_RC）；ready 标志已就绪，继续收集浏览器诊断（最终仍将失败）"
+fi
 
 log "第二阶段：浏览器页面验收（$BROWSER_RUNNER）"
+set +e
 QA_EVIDENCE_DIR="$EVIDENCE_DIR/browser" \
   EVIDENCE_DIR="$EVIDENCE_DIR" \
   FORAY_API_URL="$FORAY_API_URL" \
@@ -169,5 +195,14 @@ QA_EVIDENCE_DIR="$EVIDENCE_DIR/browser" \
   FORAY_SERVER_PORT="$SERVER_PORT" \
   FORAY_HTTP_PORT="$HTTP_PORT" \
   bash "$BROWSER_RUNNER"
+BROWSER_RC=$?
+set -e
+
+if [ "$BROWSER_RC" -ne 0 ]; then
+  log "FAIL: 浏览器阶段失败（exit=$BROWSER_RC）"
+fi
+if [ "$API_RC" -ne 0 ] || [ "$BROWSER_RC" -ne 0 ]; then
+  fail "QA 未全部通过（api exit=$API_RC, browser exit=$BROWSER_RC）；证据已保留"
+fi
 
 log "QA 全部通过（api + browser）"
