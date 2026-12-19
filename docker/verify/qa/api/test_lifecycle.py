@@ -21,6 +21,13 @@ def cleanup_lifecycle():
         print("CLEANUP_WARN", type(ex).__name__)
 atexit.register(cleanup_lifecycle)
 
+def iso_baseline():
+    """场景隔离后的 DB 基线：138 单（deleted=0）/276 项，且无 id>30138 的测试单/明细残留。"""
+    return (one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0")=='138'
+            and one("SELECT COUNT(*) FROM foray_procurement_item")=='276'
+            and one("SELECT COUNT(*) FROM foray_procurement_application WHERE id>30138")=='0'
+            and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138")=='0')
+
 def create_app(tag, items=None, uid=9001):
     body={"season":"2027赛季","category1":"标准件","remark":f"QA-{tag}-中文备注",
           "items":items or [{"materialName":"中文办公椅","spec":"规格A","unit":"把","quantity":2,"unitPrice":12.34,"remark":"第一项-中文"},
@@ -113,6 +120,9 @@ check("L20 cancelled task gone from 9002 todo", find_task(9002,pid1) is None)
 rc=secs(aid); check("L21 cancel again -> error, status still5", rc.get("code")!=0 and app(aid)[2]=='5', (rc.get("code"),rc.get("msg")))
 rs=submit(aid); check("L22 submit cancelled -> error, status still5, pid unchanged", rs.get("code")!=0 and app(aid)[2]=='5' and app(aid)[3]==pid1, (rs.get("code"),rs.get("msg")))
 ra=approve(9002,t1id); check("L23 approve old task after cancel -> error, status still5", ra.get("code")!=0 and app(aid)[2]=='5', (ra.get("code"),ra.get("msg")))
+cleanup_lifecycle()
+check("L23b 场景隔离：cancel 场景清理后回到 138 单/276 项基线", iso_baseline(),
+      (one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0"), one("SELECT COUNT(*) FROM foray_procurement_item")))
 
 # ===== reject + resubmit =====
 r=create_app("生命周期2"); aid2=r["data"]; created.append(aid2)
@@ -148,6 +158,9 @@ check("L33 concurrent approve replay: one wins, final APPROVED(3), BPM APPROVE(2
 ra=approve(9002,tnewid,"重放审批"); check("L34 replay approve completed task -> error, status stays3", ra.get("code")!=0 and app(aid2)[2]=='3', (ra.get("code"),ra.get("msg")))
 rs=submit(aid2); check("L35 submit approved -> error, status stays3", rs.get("code")!=0 and app(aid2)[2]=='3', (rs.get("code"),rs.get("msg")))
 rc=secs(aid2); check("L36 cancel approved -> error, status stays3", rc.get("code")!=0 and app(aid2)[2]=='3', (rc.get("code"),rc.get("msg")))
+cleanup_lifecycle()
+check("L36b 场景隔离：reject/resubmit 场景清理后回到 138 单/276 项基线", iso_baseline(),
+      (one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0"), one("SELECT COUNT(*) FROM foray_procurement_item")))
 
 # ===== concurrent draft submit =====
 r=create_app("生命周期3-并发草稿"); aid3=r["data"]; created.append(aid3)
@@ -160,6 +173,9 @@ a=app(aid3)
 insts=sql(f"SELECT COUNT(*) FROM ACT_HI_PROCINST WHERE BUSINESS_KEY_=(SELECT application_no FROM foray_procurement_application WHERE id={aid3})")
 check("L37 concurrent draft submit: exactly one success, one BPM instance, local pid in BPM, status in flight", succ==1 and insts=='1' and a[3] not in ('NULL','SUBMITTING') and a[2] in ('1','2') and proc(a[3]) is not None, (succ,[(x.get("code"),x.get("msg")) for x in rrs],a,insts))
 rc=secs(aid3); check("L38 cancel concurrency app ok", ok(rc) and app(aid3)[2]=='5', rc.get("code"))
+cleanup_lifecycle()
+check("L38b 场景隔离：并发提交场景清理后回到 138 单/276 项基线", iso_baseline(),
+      (one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0"), one("SELECT COUNT(*) FROM foray_procurement_item")))
 
 # ===== concurrent rejected resubmit =====
 r=create_app("生命周期4-并发驳回"); aid4=r["data"]; created.append(aid4)
@@ -177,6 +193,9 @@ insts=dbvals(f"SELECT STATE_,ID_ FROM ACT_HI_PROCINST WHERE BUSINESS_KEY_=(SELEC
 running=[x for x in insts if x[0]=='running']
 check("L40 concurrent rejected resubmit: exactly one success, 2 total instances, one new running, app pid=that instance", succ==1 and len(insts)==2 and len(running)==1 and a[3]==running[0][1] and a[2] in ('1','2'), (succ,[(x.get("code"),x.get("msg")) for x in rrs],a,insts))
 rc=secs(aid4); check("L41 cancel app4 ok", ok(rc) and app(aid4)[2]=='5', rc.get("code"))
+cleanup_lifecycle()
+check("L41b 场景隔离：并发驳回重提场景清理后回到 138 单/276 项基线", iso_baseline(),
+      (one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0"), one("SELECT COUNT(*) FROM foray_procurement_item")))
 
 # ===== delete / owner rules =====
 r=create_app("生命周期5-删除", uid=9005); aid5=r["data"]; created.append(aid5)
@@ -195,6 +214,9 @@ check("L47 owner 9005 update own draft ok, total 10.00", ok(r7) and app(aid5)[6]
 rd=call("DELETE","/foray/procurement/application/delete",token=T[9005],params={"id":aid5})
 check("L48 owner 9005 delete draft ok", ok(rd), (rd.get("code"),rd.get("msg")))
 check("L49 deleted draft logical deleted=1 and get denied/not exists", sql(f"SELECT deleted FROM foray_procurement_application WHERE id={aid5}")=='1' and call("GET","/foray/procurement/application/get",token=T[9005],params={"id":aid5}).get("code")!=0, call("GET","/foray/procurement/application/get",token=T[9005],params={"id":aid5}).get("code"))
+cleanup_lifecycle()
+check("L49b 场景隔离：删除/归属场景清理后回到 138 单/276 项基线", iso_baseline(),
+      (one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0"), one("SELECT COUNT(*) FROM foray_procurement_item")))
 
 # ===== amount-change re-approval (OA-06 #5) =====
 r=create_app("生命周期7-改额再审批"); aid7=r["data"]; created.append(aid7)
@@ -212,52 +234,69 @@ check("L52 resubmit new instance: total 100.00, BPM vars old 54.68/new 100.00, o
 ra=approve(9002,tb7,"按新金额同意"); time.sleep(0.3)
 st=call("GET","/foray/procurement/application/statistics",token=T[9001])
 check("L53 approve new amount: app APPROVED(3), stats 9001 self reflect 100.00 in approvedAmount", ok(ra) and app(aid7)[2]=='3' and bstatus(pb7)==2 and ok(st) and str(st["data"].get("approvedAmount"))!='0', (ra.get("code"),app(aid7),st.get("data")))
+cleanup_lifecycle()
+check("L53b 场景隔离：改额再审批场景清理后回到 138 单/276 项基线", iso_baseline(),
+      (one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0"), one("SELECT COUNT(*) FROM foray_procurement_item")))
 # update in-flight is forbidden
 r=create_app("生命周期8-在途改"); aid8=r["data"]; created.append(aid8)
 p8=submit(aid8)["data"]; time.sleep(0.3)
 up8=call("PUT","/foray/procurement/application/update",token=T[9001],body={"id":aid8,"season":"2027赛季","category1":"标准件","remark":"在途改","items":[{"materialName":"x","unit":"个","quantity":1,"unitPrice":1}]})
 check("L54 update in-flight app -> error, total unchanged 54.68", up8.get("code")!=0 and app(aid8)[6]=='54.68' and app(aid8)[2] in ('1','2'), (up8.get("code"),up8.get("msg"),app(aid8)))
 secs(aid8); time.sleep(0.2)
+cleanup_lifecycle()
 
-# ===== t47: scope=3 本部门无负责人 → 上级(父部门)负责人审批 =====
+# ===== t47 场景（隔离）：scope=3 本部门无负责人 → 上级(父部门)负责人审批 =====
 # qa9009: dept 9004 'QA三部' leader_user_id=NULL, 父部门 9002 'QA二部' 负责人 9008; role data_scope=3 (DEPT).
 # 独立回归：真实业务状态/分配（app.dept_leader_user_id、BPM 任务 assignee、变量 deptLeaderUserId、ACT_RU_TASK），
 # 且不得放宽 9002/9005 的读范围、不得污染 9002 待办或 138 总量。
-# 先清理 L01–L54 产生的本部门测试单，并确认 138 基线后再断言：否则 9002/9005 会读到 100+ 测试单，L61 必红。
-cleanup_lifecycle()
-prep_pid = one("SELECT process_instance_id FROM foray_procurement_application WHERE id=30001")
-todo9002_before = todo_ids(9002)
-todo9008_before = todo_ids(9008)
+# 分场景隔离并明确基线：进入前清理 L01–L54 测试单、等 BPM 收敛，抓取显式基线 base（138 数据量/五身份+9007 统计/
+# 9002/9005/9008 读范围/9002+9008 待办集合）；场景内各阶段只与 base 比对，结束后清理并逐项回到 base。
+def t47_snapshot():
+    """t47 基线快照：138 数据量、五身份+9007 统计、9002/9005/9008 读范围、9002/9008 待办集合。"""
+    s = {"stats": {}, "pages": {}, "todo": {}}
+    for u in (9001, 9002, 9003, 9004, 9005, 9007):
+        rp = call("GET", "/foray/procurement/application/statistics", token=T[u])
+        s["stats"][u] = str((rp.get("data") or {}).get("totalCount")) if ok(rp) else None
+    for u in (9002, 9005, 9008):
+        rp = call("GET", "/foray/procurement/application/page", token=T[u], params={"pageNo": 1, "pageSize": 100})
+        s["pages"][u] = str((rp.get("data") or {}).get("total")) if ok(rp) else None
+    s["todo"][9002] = todo_ids(9002)
+    s["todo"][9008] = todo_ids(9008)
+    s["apps"] = one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0")
+    s["items"] = one("SELECT COUNT(*) FROM foray_procurement_item")
+    s["apps_extra"] = one("SELECT COUNT(*) FROM foray_procurement_application WHERE id>30138")
+    s["items_extra"] = one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138")
+    return s
 for _ in range(50):  # 等 BPM 把 L54 取消的任务移出 9002 待办，只留 30001 的浏览器前置任务
+    prep_pid = one("SELECT process_instance_id FROM foray_procurement_application WHERE id=30001")
     t_prep = find_task(9002, prep_pid) if prep_pid not in (None, 'NULL') else None
-    todo9002_before = todo_ids(9002)
-    todo9008_before = todo_ids(9008)
-    if t_prep is not None and len(todo9002_before or []) == 1 and len(todo9008_before or []) == 0:
+    if t_prep is not None and len(todo_ids(9002) or []) == 1 and len(todo_ids(9008) or []) == 0:
         break
     time.sleep(0.2)
-prep_stats = {}
-for u in (9001, 9002, 9003, 9004, 9005, 9007):
-    rp = call("GET", "/foray/procurement/application/statistics", token=T[u])
-    prep_stats[u] = str((rp.get("data") or {}).get("totalCount")) if ok(rp) else None
-rp2p = call("GET", "/foray/procurement/application/page", token=T[9002], params={"pageNo": 1, "pageSize": 100})
-rp5p = call("GET", "/foray/procurement/application/page", token=T[9005], params={"pageNo": 1, "pageSize": 100})
-check("L54b t47 前置：清理 L01–L54 测试单后 138 基线 = 138 单/276 项、无 >30138 残留、五身份 60/100/138/138/100、9007=38、9002/9005 读 100；9002 预置待办非空（30001 任务）且 9008 待办为空",
-      one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0") == '138'
-      and one("SELECT COUNT(*) FROM foray_procurement_item") == '276'
-      and one("SELECT COUNT(*) FROM foray_procurement_application WHERE id>30138") == '0'
-      and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138") == '0'
-      and prep_stats.get(9001) == '60' and prep_stats.get(9002) == '100' and prep_stats.get(9003) == '138'
-      and prep_stats.get(9004) == '138' and prep_stats.get(9005) == '100' and prep_stats.get(9007) == '38'
-      and str((rp2p.get("data") or {}).get("total")) == '100' and str((rp5p.get("data") or {}).get("total")) == '100'
-      and prep_pid not in (None, 'NULL') and len(todo9002_before or []) >= 1 and find_task(9002, prep_pid) is not None
-      and len(todo9008_before or []) == 0,
-      (prep_stats, prep_pid, todo9002_before, todo9008_before))
+base = t47_snapshot()
+todo9002_before = base["todo"][9002]
+todo9008_before = base["todo"][9008]
+check("L54b t47 场景隔离基线：清理 L01–L54 测试单后 = 138 单/276 项、无 >30138 残留；五身份 60/100/138/138/100、9007=38；9002/9005/9008 读 100/100/38；9002 预置待办非空（30001 任务）且 9008 待办为空",
+      base["apps"] == '138' and base["items"] == '276' and base["apps_extra"] == '0' and base["items_extra"] == '0'
+      and base["stats"].get(9001) == '60' and base["stats"].get(9002) == '100' and base["stats"].get(9003) == '138'
+      and base["stats"].get(9004) == '138' and base["stats"].get(9005) == '100' and base["stats"].get(9007) == '38'
+      and base["pages"].get(9002) == '100' and base["pages"].get(9005) == '100' and base["pages"].get(9008) == '38'
+      and prep_pid not in (None, 'NULL') and len(base["todo"][9002] or []) >= 1 and find_task(9002, prep_pid) is not None
+      and len(base["todo"][9008] or []) == 0,
+      (base, prep_pid))
 r = create_app("生命周期9-上级审批", uid=9009); aid9 = r.get("data")
 check("L55 9009 (dept 9004 no dept leader) create draft ok", ok(r) and isinstance(aid9, int), (r.get("code"), r.get("msg")))
 time.sleep(0.2)
 a9 = app(aid9) if aid9 else None
-check("L56 draft DB: status0, owner9009, dept9004 (leaderless), leader resolved 9008 (parent dept 9002 leader), no pid",
-      a9 is not None and a9[2]=='0' and a9[3]=='NULL' and a9[4]=='9004' and a9[5]=='9008' and a9[7]=='9009', a9)
+par9 = one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9004")
+parleader9 = one("SELECT leader_user_id FROM system_dept WHERE id=(SELECT parent_id FROM system_dept WHERE id=9004)")
+check("L56 draft DB: status0, owner9009, dept9004 (leaderless, parent 9002 leader 9008), leader resolved 9008 = parent dept leader, no pid",
+      a9 is not None and a9[2]=='0' and a9[3]=='NULL' and a9[4]=='9004' and a9[5]=='9008' and a9[7]=='9009'
+      and par9=='9002:NULL' and parleader9=='9008', (a9, par9, parleader9))
+snap_d = t47_snapshot()
+check("L56b 阶段隔离（草稿）：9001–9005/9007 统计、9002/9005/9008 读范围、9002/9008 待办均与基线一致（仅新增 9009 草稿）",
+      snap_d["stats"] == base["stats"] and snap_d["pages"] == base["pages"] and snap_d["todo"] == base["todo"],
+      (snap_d["stats"], snap_d["pages"], snap_d["todo"]))
 p9 = None
 if aid9:
     r = call("POST","/foray/procurement/application/submit",token=T[9009],body={"id":aid9,"reason":"QA上级审批-中文"})
@@ -275,6 +314,12 @@ if p9:
     check("L59 9008 (parent dept leader) todo sees the task; 9002 (dept 9001) does not; 9002 todo set unchanged",
           find_task(9008,p9) is not None and find_task(9002,p9) is None and todo_ids(9002)==todo9002_before,
           (find_task(9008,p9) is not None, find_task(9002,p9) is not None, todo_ids(9002), todo9002_before))
+    snap_s = t47_snapshot()
+    check("L59b 阶段隔离（在途）：9001–9005/9007 统计与 9002/9005/9008 读范围仍等于基线；9002 待办等于基线；9008 待办 = 基线 + 仅 aid9 新任务",
+          snap_s["stats"] == base["stats"] and snap_s["pages"] == base["pages"]
+          and snap_s["todo"][9002] == base["todo"][9002]
+          and snap_s["todo"][9008] == sorted((base["todo"][9008] or []) + [str(t9[0][0])]),
+          (snap_s["stats"], snap_s["pages"], snap_s["todo"], base["todo"], t9[0][0] if t9 else None))
     rp9 = call("GET","/foray/procurement/application/page",token=T[9009],params={"pageNo":1,"pageSize":10})
     rows9 = (rp9.get("data") or {}).get("list") or []
     check("L60 9009 scope=3 reads own dept only: total=1 and row id=aid9",
@@ -296,25 +341,32 @@ if p9:
               ok(ra) and a9a is not None and a9a[2]=='3' and bstatus(p9)==2 and p9a is not None and p9a[1]=='completed'
               and len(t9a)>=1 and t9a[0][1]=='completed' and find_task(9008,p9) is None,
               (ra.get("code"),ra.get("msg"),a9a,bstatus(p9),p9a,t9a))
+        snap_a = t47_snapshot()
+        rp9a = call("GET","/foray/procurement/application/page",token=T[9009],params={"pageNo":1,"pageSize":10})
+        rows9a = (rp9a.get("data") or {}).get("list") or []
+        check("L62b 阶段隔离（已审批）：9001–9005/9007 统计、9002/9005/9008 读范围、9002/9008 待办回到基线；9009 仍只见本部门 aid9（total=1）",
+              snap_a["stats"] == base["stats"] and snap_a["pages"] == base["pages"] and snap_a["todo"] == base["todo"]
+              and ok(rp9a) and (rp9a.get("data") or {}).get("total")==1 and [x.get("id") for x in rows9a]==[aid9],
+              (snap_a["stats"], snap_a["pages"], snap_a["todo"], rp9a.get("code"), (rp9a.get("data") or {}).get("total")))
         check("L63 9009 scope=3 statistics after approval: totalCount=1, inFlightCount=0, approvedCount=1, approvedAmount=54.68",
               ok(st9) and str(st9["data"].get("totalCount"))=='1' and str(st9["data"].get("inFlightCount"))=='0'
               and str(st9["data"].get("approvedCount"))=='1' and str(st9["data"].get("approvedAmount"))=='54.68',
               st9.get("data"))
 
-# ===== t47 invariants: 清理本脚本测试单后，138 总量/原五身份/9007 部门身份/待办基线均不受污染 =====
+# ===== t47 invariants: 清理本场景测试单后，138 总量/原五身份/9007 部门身份/待办基线均回到 base =====
 cleanup_lifecycle()
-time.sleep(0.4)
-ids9002 = todo_ids(9002); ids9008 = todo_ids(9008)
-stats = {}
-for u in (9001,9002,9003,9004,9005,9007):
-    r = call("GET","/foray/procurement/application/statistics",token=T[u])
-    stats[u] = str((r.get("data") or {}).get("totalCount")) if ok(r) else None
-check("L64 after cleanup: 138 applications, five identities totals 60/100/138/138/100, 9007 dept identity still 38",
-      one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0")=='138'
-      and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138")=='0'
-      and stats.get(9001)=='60' and stats.get(9002)=='100' and stats.get(9003)=='138'
-      and stats.get(9004)=='138' and stats.get(9005)=='100' and stats.get(9007)=='38',
-      stats)
+for _ in range(50):  # 等 BPM 收敛，确保 9002/9008 待办回到基线
+    post = t47_snapshot()
+    if post["apps"] == '138' and post["todo"] == base["todo"]:
+        break
+    time.sleep(0.2)
+ids9002 = post["todo"][9002]; ids9008 = post["todo"][9008]
+check("L64 after cleanup: post snapshot == t47 baseline (138 apps/276 items, no >30138 leftovers, five identities 60/100/138/138/100, 9007=38, 9002/9005/9008 read 100/100/38, 9002/9008 todo sets == baseline)",
+      post["apps"] == '138' and post["items"] == '276' and post["apps_extra"] == '0' and post["items_extra"] == '0'
+      and post["stats"] == base["stats"] and post["pages"] == base["pages"] and post["todo"] == base["todo"]
+      and base["stats"].get(9001) == '60' and base["stats"].get(9002) == '100' and base["stats"].get(9003) == '138'
+      and base["stats"].get(9004) == '138' and base["stats"].get(9005) == '100' and base["stats"].get(9007) == '38',
+      (post, base))
 check("L65 todo data uncorrupted: 9002 todo baseline non-empty and equals pre-regression set (incl. browser pre-seeded 30001 task), 9008 todo empty",
       len(todo9002_before or [])>=1 and len(ids9002 or [])>=1 and ids9002==todo9002_before and ids9008==todo9008_before,
       (todo9002_before, ids9002, ids9008))
