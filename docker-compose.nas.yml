@@ -8,7 +8,7 @@
 #   - 宿主 80/443 归 fnOS 面板，前端改走 18080；
 #   - 平台表（yudao）按 utf8mb4_bin 建，库端字符集会要一致，否则中文比较/排序与唯一键行为漂移；
 #   - Redis 必须带口令；
-#   - 数据卷绑到 /vol1/1000/foray-oa（命名卷跟着 compose 项目名走，换目录就丢数据）；
+#   - 数据卷/日志绑到 FORAY_DEPLOY_ROOT（真实部署根目录只放未跟踪的 .env.nas，模板里是占位）；
 #   - 库端口不对外暴露；
 #   - 前端镜像改用仓库根上下文构建，免得把 node_modules 装进镜像层。
 
@@ -27,7 +27,7 @@ services:
       - --default-time-zone=+08:00
       - --sql-mode=ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
     volumes:
-      - ${FORAY_DEPLOY_ROOT:-/vol1/1000/foray-oa}/data/mysql:/var/lib/mysql
+      - ${FORAY_DEPLOY_ROOT:?请在 .env.nas 里设置 FORAY_DEPLOY_ROOT 为实际部署根目录}/data/mysql:/var/lib/mysql
       # 增量迁移不放这里：数据卷非空时镜像不会执行，见 docker/mysql/init/README.md
       - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
     ports: !reset []
@@ -44,7 +44,7 @@ services:
     environment:
       FORAY_REDIS_PASSWORD: ${FORAY_REDIS_PASSWORD:?请在 .env.nas 里设置 FORAY_REDIS_PASSWORD}
     volumes:
-      - ${FORAY_DEPLOY_ROOT:-/vol1/1000/foray-oa}/data/redis:/data
+      - ${FORAY_DEPLOY_ROOT:?请在 .env.nas 里设置 FORAY_DEPLOY_ROOT 为实际部署根目录}/data/redis:/data
 
   server:
     logging:
@@ -57,7 +57,7 @@ services:
       TZ: Asia/Shanghai
       FORAY_REDIS_PASSWORD: ${FORAY_REDIS_PASSWORD:?请在 .env.nas 里设置 FORAY_REDIS_PASSWORD}
     volumes:
-      - ${FORAY_DEPLOY_ROOT:-/vol1/1000/foray-oa}/logs:/logs
+      - ${FORAY_DEPLOY_ROOT:?请在 .env.nas 里设置 FORAY_DEPLOY_ROOT 为实际部署根目录}/logs:/logs
     ports: !reset []
 
   ui:

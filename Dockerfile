@@ -39,13 +39,21 @@ RUN mvn -B -pl foray-server -am -DskipTests package
 FROM eclipse-temurin:17-jre
 WORKDIR /app
 
+# 构建版本信息：不带参数时也有明确占位；CI 构建时传入 commit SHA 与构建时间
+ARG BUILD_REVISION=unknown
+ARG BUILD_TIME=unknown
+LABEL org.opencontainers.image.title="foray-oa-server" \
+      org.opencontainers.image.revision="${BUILD_REVISION}" \
+      org.opencontainers.image.created="${BUILD_TIME}"
+
 # 时区与中文环境（考勤/日程大量依赖本地日期与中文字体无关，但时区必须正确）
 ENV TZ=Asia/Shanghai \
     LANG=C.UTF-8 \
     JAVA_OPTS="-Xms256m -Xmx768m -Dfile.encoding=UTF-8"
 
+# tzdata 保证本地时区；curl 供 compose healthcheck 探测 /actuator/health
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tzdata \
+ && apt-get install -y --no-install-recommends tzdata curl \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /build/foray-server/target/foray-server.jar /app/foray-server.jar

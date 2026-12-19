@@ -6,12 +6,16 @@
 #   3) 浏览器打开 http://localhost:8080
 #
 # 首次启动 MySQL 会执行 docker/mysql/init 下的脚本（基础建表）。
+# 平台表（yudao）需先运行 docker/fetch-platform-schema.sh 生成 00-yudao-schema.sql；
 # 增量迁移脚本不在这里执行，见 README「数据库」一节。
+#
+# 隔离演练：用 -p <project> 指定独立项目名，并设置 FORAY_CONTAINER_PREFIX（如 foray-verify-）
+# 可避免容器名冲突；端口、卷、容器名均按项目隔离。
 
 services:
   mysql:
     image: mysql:8.0
-    container_name: foray-mysql
+    container_name: ${FORAY_CONTAINER_PREFIX:-foray-}mysql
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 里设置 MYSQL_ROOT_PASSWORD}
@@ -28,24 +32,35 @@ services:
       # 只在数据卷为空（首次启动）时执行
       - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      # 口令走 MYSQL_PWD，不出现在进程参数里
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -uroot --silent"]
       interval: 10s
       timeout: 5s
       retries: 20
       start_period: 40s
     ports:
       # 只在本机暴露，方便用客户端连上去跑迁移脚本；不需要就注释掉
-      - "127.0.0.1:3306:3306"
+      - "${FORAY_MYSQL_BIND:-127.0.0.1}:${FORAY_MYSQL_PORT:-3306}:3306"
 
   redis:
     image: redis:7-alpine
-    container_name: foray-redis
+    container_name: ${FORAY_CONTAINER_PREFIX:-foray-}redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      # 基础模板与 NAS 覆盖层共用：非空即启用 requirepass；留空仅限本机/内网调试
+      FORAY_REDIS_PASSWORD: ${FORAY_REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$FORAY_REDIS_PASSWORD" ]; then
+          exec redis-server --appendonly yes --requirepass "$$FORAY_REDIS_PASSWORD"
+        fi
+        exec redis-server --appendonly yes
     volumes:
       - redis-data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ -n \"$$FORAY_REDIS_PASSWORD\" ]; then redis-cli --no-auth-warning -a \"$$FORAY_REDIS_PASSWORD\" ping | grep -q PONG; else redis-cli ping | grep -q PONG; fi"]
       interval: 10s
       timeout: 3s
       retries: 20
@@ -55,7 +70,7 @@ services:
       context: .
       dockerfile: Dockerfile
     image: foray-oa-server:local
-    container_name: foray-server
+    container_name: ${FORAY_CONTAINER_PREFIX:-foray-}server
     restart: unless-stopped
     depends_on:
       mysql:
@@ -63,7 +78,8 @@ services:
       redis:
         condition: service_healthy
     environment:
-      SPRING_PROFILES_ACTIVE: nas
+      TZ: Asia/Shanghai
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-nas}
       FORAY_DB_HOST: mysql
       FORAY_DB_PORT: 3306
       FORAY_DB_NAME: ${FORAY_DB_NAME:-foray_oa}
@@ -73,26 +89,41 @@ services:
       FORAY_REDIS_PORT: 6379
       FORAY_REDIS_PASSWORD: ${FORAY_REDIS_PASSWORD:-}
       FORAY_REDIS_DATABASE: 0
+      # 部署环境强制关闭 mock 登录；不通过环境变量开放，避免模板误配
       FORAY_SECURITY_MOCK_ENABLE: "false"
-      FORAY_XXL_JOB_ENABLED: "false"
-      FORAY_IN_PROCESS_JOB_ENABLED: "true"
+      FORAY_XXL_JOB_ENABLED: ${FORAY_XXL_JOB_ENABLED:-false}
+      FORAY_IN_PROCESS_JOB_ENABLED: ${FORAY_IN_PROCESS_JOB_ENABLED:-true}
     volumes:
       - ./logs:/logs
     ports:
       # 直连后端时用；正常访问走 ui 的 8080
-      - "48080:48080"
+      - "${FORAY_SERVER_BIND:-127.0.0.1}:${FORAY_SERVER_PORT:-48080}:48080"
+    healthcheck:
+      # 镜像内已安装 curl；只探测本机 actuator health，不依赖业务数据/外部网络
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:48080/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 90s
 
   ui:
     build:
       context: ./foray-ui
       dockerfile: Dockerfile
     image: foray-oa-ui:local
-    container_name: foray-ui
+    container_name: ${FORAY_CONTAINER_PREFIX:-foray-}ui
     restart: unless-stopped
     depends_on:
-      - server
+      server:
+        condition: service_healthy
     ports:
-      - "8080:80"
+      - "${FORAY_HTTP_BIND:-0.0.0.0}:${FORAY_HTTP_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
 volumes:
   mysql-data:
