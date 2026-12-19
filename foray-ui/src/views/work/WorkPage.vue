@@ -34,7 +34,9 @@ const { data, error, loading, retry } = useResource(
 <template>
   <section aria-live="polite" v-loading="loading">
     <el-alert v-if="error" type="error" :closable="false"
-      >{{ error }} <el-button @click="retry">重试</el-button></el-alert
+      >
+{{ error }} <el-button @click="retry">重试</el-button>
+</el-alert
     >
     <template v-if="data">
       <el-empty v-if="!data.list.length" description="暂无记录" />

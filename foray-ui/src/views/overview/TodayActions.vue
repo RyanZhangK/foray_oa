@@ -50,7 +50,8 @@ function confirmPunch() {
   <el-space wrap>
     <el-button v-if="error" @click="retry">{{ error }} · 重试</el-button>
     <el-button v-else type="primary" :loading="busy || !data" @click="confirmPunch"
-      >今日{{ data }}
+      >
+今日{{ data }}
     </el-button>
     <span v-if="failure" role="alert">{{ failure }}，请重试</span>
     <el-button v-if="todoError" @click="reload">待办未知 · 重试</el-button>
