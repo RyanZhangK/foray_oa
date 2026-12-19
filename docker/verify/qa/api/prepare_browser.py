@@ -67,9 +67,13 @@ a = app(APP_ID)
 t = todo(9002)
 lst = (t.get("data") or {}).get("list") or []
 mine = [x for x in lst if x.get("processInstanceId") == pid]
+# todo-page 的 assigneeUser 在该产品接口当前返回 null（归属由查询身份 + ACT_RU_TASK.ASSIGNEE_ 共同证明）；
+# 不把未填充的展示字段当作归属依据。中文任务名/流程名与 taskDefinitionKey 仍要求真实返回。
 check("PREP qa9002 sees the real todo (BPM running, app in flight, task assigned 9002, Chinese task metadata present)",
       a is not None and a[2] in ('1', '2') and a[3] == pid and bstatus(pid) == 1 and len(mine) == 1
-      and str(((mine[0].get("assigneeUser") or {}).get("id"))) == '9002'
+      and mine[0].get("name") == "部门负责人审批" and mine[0].get("taskDefinitionKey") == "deptLeaderApprove"
+      and ((mine[0].get("processInstance") or {}).get("name") == "采购申请审批")
+      and str((t.get("data") or {}).get("total")) == '1'
       and one("SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' AND ASSIGNEE_='9002' AND STATE_='created'" % pid) == '1'
       and one("SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' AND STATE_='created'" % pid) == '1',
       (a, bstatus(pid), mine[:1], (t.get("data") or {}).get("total")))
