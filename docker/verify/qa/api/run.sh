@@ -58,6 +58,27 @@ else
   echo "PASSED: migration"
 fi
 
+# 0.1) 将增量迁移应用到业务库（init 基线为迁移前状态，模拟真实升级；两个迁移均幂等）。
+#      test_migration 只在临时库验证；业务库不应用则审计表/等级列等增量对象缺失。
+echo "===== migrate-main ====="
+python3 - "$ROOT_DIR" > "$QA_EVIDENCE_DIR/migrate-main.log" 2>&1 <<'PY'
+import os, sys
+sys.path.insert(0, os.getcwd())
+from lib import sql, DB_NAME
+root = sys.argv[1]
+for rel in ("sql/mysql/foray_procurement_reconcile.sql", "sql/mysql/foray_attendance_rule_grades.sql"):
+    with open(os.path.join(root, rel), encoding="utf-8") as f:
+        text = f.read().replace("USE foray_oa;", "USE `%s`;" % DB_NAME)
+    sql(text)
+    print("applied to main DB:", rel)
+print("MAIN_MIGRATIONS_OK")
+PY
+if [ $? -ne 0 ]; then
+  echo "FATAL: applying incremental migrations to main DB failed; see api/migrate-main.log"
+  exit 1
+fi
+echo "main DB migrations applied"
+
 # 1) 生成并加载本轮日期锚定的夹具（每次执行都从同一基线重建业务数据）。
 echo "===== fixtures ====="
 if ! python3 gen_fixtures.py > "$QA_EVIDENCE_DIR/fixtures.log" 2>&1; then
