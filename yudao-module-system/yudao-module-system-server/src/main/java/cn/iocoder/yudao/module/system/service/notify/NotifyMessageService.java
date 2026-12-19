@@ -31,6 +31,19 @@ public interface NotifyMessageService {
                              NotifyTemplateDO template, String templateContent, Map<String, Object> templateParams);
 
     /**
+     * 创建带分类与业务深链的站内信（OA-18）
+     *
+     * @param category 消息分类：NOTICE / TODO / REMINDER；为空时按 REMINDER
+     * @param businessType 深链类型白名单；非法则深链整体置空
+     * @param businessId 深链编号
+     */
+    default Long createNotifyMessage(Long userId, Integer userType, NotifyTemplateDO template, String templateContent,
+                                     Map<String, Object> templateParams, String category,
+                                     String businessType, String businessId) {
+        return createNotifyMessage(userId, userType, template, templateContent, templateParams);
+    }
+
+    /**
      * 获得站内信分页
      *
      * @param pageReqVO 分页查询
