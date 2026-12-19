@@ -13,6 +13,11 @@ from datetime import date, datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# Flowable 8.0.0 实测：ACT_RU_TASK.STATE_ / ACT_HI_TASKINST.STATE_ 的待办状态为小写 created。
+# 任务归属用 ACT_RU_TASK.ASSIGNEE_ + ACT_RU_TASK.ID_（与 todo-page 返回的 id/pid 联查）证明，
+# 不依赖 todo-page 当前未填充的 assigneeUser 展示字段。
+TASK_STATE_CREATED = "created"
+
 def err_brief(e, limit=300):
     """Exception summary safe for logs: never repr() a bytes-bearing error.
 

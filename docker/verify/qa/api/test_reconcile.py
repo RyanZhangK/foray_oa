@@ -35,7 +35,7 @@ def bstatus(pid):
     r=call("GET","/bpm/process-instance/get",token=T["admin"],params={"id":pid})
     return (r.get("data") or {}).get("status") if ok(r) else None
 def task_ru(pid):
-    rows=dbvals(f"SELECT ID_ FROM ACT_RU_TASK WHERE PROC_INST_ID_='{pid}' AND STATE_='created'")
+    rows=dbvals(f"SELECT ID_ FROM ACT_RU_TASK WHERE PROC_INST_ID_='{pid}' AND STATE_='{TASK_STATE_CREATED}'")
     return rows[0][0] if rows else None
 def approve(pid):
     tid=task_ru(pid); assert tid, "no task for "+pid
@@ -208,9 +208,12 @@ syn_before=sql(SYN_RANGE)
 pre30001 = app(30001)
 pid30001 = pre30001[3] if pre30001 else None
 a30001_before = audit_count(30001)
-check("R32a pre-browser todo 30001 baseline before bounded scans: in-flight fixture with real pid and no audit",
-      pre30001 is not None and pre30001[2] in ('1','2') and pid30001 not in (None,'NULL','SUBMITTING') and a30001_before == 0,
-      (pre30001, a30001_before))
+task30001_rows = dbvals("SELECT CONCAT(ID_,',',PROC_INST_ID_,',',ASSIGNEE_,',',STATE_) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' ORDER BY ID_" % pid30001) if pid30001 not in (None,'NULL','SUBMITTING') else []
+task30001_row = task30001_rows[0] if len(task30001_rows)==1 else None
+check("R32a pre-browser todo 30001 baseline before bounded scans: in-flight fixture with real pid, exactly one ACT_RU_TASK assignee=9002 state=created, no audit",
+      pre30001 is not None and pre30001[2] in ('1','2') and pid30001 not in (None,'NULL','SUBMITTING') and a30001_before == 0
+      and task30001_row is not None and task30001_row.endswith(',%s,9002,%s' % (pid30001,TASK_STATE_CREATED)),
+      (pre30001, a30001_before, task30001_row))
 r=rec({"dryRun":True}); d=r.get("data") or {}; items=d.get("items",[])
 syn=[it for it in items if it.get("id",0)>=390001]
 check("R32 bounded dryRun: checked=200, remaining=cand-200, synthetic-in-scan all UNKNOWN, pre-candidates included, no write/audit, synthetic rows untouched",
@@ -245,9 +248,12 @@ check("R34 synthetic scan rows cleaned", one("SELECT COUNT(*) FROM foray_procure
 cleanup_test_apps()
 check("R35 cleanup: QA test apps/audits/items removed, 138 fixtures remain", one("SELECT COUNT(*) FROM foray_procurement_application")=='138' and one("SELECT COUNT(*) FROM foray_procurement_reconcile_audit")=='0' and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138")=='0')
 post_clean_30001 = app(30001)
-post_clean_task = one("SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' AND ASSIGNEE_='9002' AND STATE_='created'" % pid30001)
-check("R35a pre-browser todo preserved after cleanup: 30001 still in flight with same real pid, qa9002 task intact, audit cleaned, items intact",
-      post_clean_30001 is not None and post_clean_30001[2] in ('1','2') and post_clean_30001[3] == pid30001 and post_clean_task == '1' and audit_count(30001) == 0 and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id=30001 AND deleted=0") == '2',
-      {"app": post_clean_30001, "task": post_clean_task, "audit30001": audit_count(30001)})
+post_clean_task_rows = dbvals("SELECT CONCAT(ID_,',',PROC_INST_ID_,',',ASSIGNEE_,',',STATE_) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' ORDER BY ID_" % pid30001)
+post_clean_task = post_clean_task_rows[0] if len(post_clean_task_rows)==1 else None
+check("R35a pre-browser todo preserved after cleanup: 30001 still in flight with same real pid, same ACT_RU_TASK id/assignee=9002/state=created (same condition as prep/R32a), audit cleaned, items intact",
+      post_clean_30001 is not None and post_clean_30001[2] in ('1','2') and post_clean_30001[3] == pid30001
+      and post_clean_task is not None and post_clean_task == task30001_row and post_clean_task.endswith(',%s,9002,%s' % (pid30001,TASK_STATE_CREATED))
+      and audit_count(30001) == 0 and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id=30001 AND deleted=0") == '2',
+      {"app": post_clean_30001, "task": post_clean_task, "expected_task": task30001_row, "audit30001": audit_count(30001)})
 
 sys.exit(save_results("results_reconcile.json") and 1 or 0)

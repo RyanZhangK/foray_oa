@@ -67,16 +67,22 @@ a = app(APP_ID)
 t = todo(9002)
 lst = (t.get("data") or {}).get("list") or []
 mine = [x for x in lst if x.get("processInstanceId") == pid]
-# todo-page 的 assigneeUser 在该产品接口当前返回 null（归属由查询身份 + ACT_RU_TASK.ASSIGNEE_ 共同证明）；
-# 不把未填充的展示字段当作归属依据。中文任务名/流程名与 taskDefinitionKey 仍要求真实返回。
-check("PREP qa9002 sees the real todo (BPM running, app in flight, task assigned 9002, Chinese task metadata present)",
+# todo-page 的 assigneeUser 在该产品接口当前返回 null（归属由查询身份 + ACT_RU_TASK.ASSIGNEE_ 证明）；
+# 不把未填充的展示字段当作归属依据。按接口返回任务 id + pid 联查 ACT_RU_TASK 实际 assignee/state，
+# 并保留 SQL 原值（含 STATE_ 大小写）作为证据；中文任务名/流程名与 taskDefinitionKey 仍要求真实返回。
+task_id = mine[0].get("id") if len(mine) == 1 else None
+task_row = dbvals("SELECT CONCAT(ID_,',',PROC_INST_ID_,',',ASSIGNEE_,',',STATE_) FROM ACT_RU_TASK WHERE ID_='%s' AND PROC_INST_ID_='%s'" % (task_id, pid)) if task_id else []
+task_state = one("SELECT STATE_ FROM ACT_RU_TASK WHERE ID_='%s' AND PROC_INST_ID_='%s'" % (task_id, pid)) if task_id else None
+active = one("SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' AND ASSIGNEE_='9002' AND STATE_='%s'" % (pid, TASK_STATE_CREATED))
+check("PREP qa9002 sees the real todo (BPM running, app in flight, task id+pid joined to ACT_RU_TASK assignee=9002 state=created; Chinese task metadata present)",
       a is not None and a[2] in ('1', '2') and a[3] == pid and bstatus(pid) == 1 and len(mine) == 1
       and mine[0].get("name") == "部门负责人审批" and mine[0].get("taskDefinitionKey") == "deptLeaderApprove"
       and ((mine[0].get("processInstance") or {}).get("name") == "采购申请审批")
       and str((t.get("data") or {}).get("total")) == '1'
-      and one("SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' AND ASSIGNEE_='9002' AND STATE_='created'" % pid) == '1'
-      and one("SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' AND STATE_='created'" % pid) == '1',
-      (a, bstatus(pid), mine[:1], (t.get("data") or {}).get("total")))
+      and len(task_row) == 1 and task_row[0] == "%s,%s,9002,%s" % (task_id, pid, TASK_STATE_CREATED)
+      and task_state == TASK_STATE_CREATED and active == '1'
+      and one("SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='%s' AND STATE_='%s'" % (pid, TASK_STATE_CREATED)) == '1',
+      (a, bstatus(pid), mine[:1], (t.get("data") or {}).get("total"), task_id, task_row, task_state, active))
 
 after = {
     "apps": one("SELECT COUNT(*) FROM foray_procurement_application"),

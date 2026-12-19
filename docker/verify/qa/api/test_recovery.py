@@ -84,9 +84,9 @@ def main():
     ck("fixture: 3 attendance baseline summaries", one("SELECT COUNT(*) FROM foray_attendance_weekly_summary") == "3")
     ck("fixture: 16 punches / 1 leave / 0 settlement logs",
        one("SELECT CONCAT((SELECT COUNT(*) FROM foray_attendance_punch),'/',(SELECT COUNT(*) FROM foray_attendance_leave),'/',(SELECT COUNT(*) FROM foray_attendance_settlement_log))") == "16/1/0")
-    pre = one("SELECT CONCAT(IF(a.business_status IN (1,2),'inflight','bad'),'/',IFNULL(a.process_instance_id,'NULL'),'/',(SELECT COUNT(*) FROM ACT_RU_TASK t WHERE t.PROC_INST_ID_=a.process_instance_id AND t.ASSIGNEE_='9002' AND t.STATE_='created')) FROM foray_procurement_application a WHERE a.id=30001")
-    ck("pre-browser todo preserved: fixture 30001 in flight with real qa9002 BPM task (not cleaned by tests/recovery)",
-       pre is not None and pre.startswith("inflight/") and pre.endswith("/1") and "NULL" not in pre and "SUBMITTING" not in pre, pre)
+    pre = one("SELECT CONCAT(IF(a.business_status IN (1,2),'inflight','bad'),'/',IFNULL(a.process_instance_id,'NULL'),'/',(SELECT COUNT(*) FROM ACT_RU_TASK t WHERE t.PROC_INST_ID_=a.process_instance_id AND t.ASSIGNEE_='9002' AND t.STATE_='%s'),'/',(SELECT IFNULL(MIN(t.STATE_),'') FROM ACT_RU_TASK t WHERE t.PROC_INST_ID_=a.process_instance_id AND t.ASSIGNEE_='9002')) FROM foray_procurement_application a WHERE a.id=30001" % TASK_STATE_CREATED)
+    ck("pre-browser todo preserved: fixture 30001 in flight with real qa9002 BPM task state=created (same condition as prep/R35a; not cleaned by tests/recovery)",
+       pre is not None and pre.startswith("inflight/") and pre.endswith("/1/" + TASK_STATE_CREATED) and "NULL" not in pre and "SUBMITTING" not in pre, pre)
 
     tmpdir = tempfile.mkdtemp(prefix="qa-recovery-")
     dump = os.path.join(tmpdir, "backup.sql")
