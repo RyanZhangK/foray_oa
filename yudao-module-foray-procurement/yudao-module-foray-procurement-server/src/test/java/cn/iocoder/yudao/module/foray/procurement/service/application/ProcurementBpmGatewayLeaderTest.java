@@ -15,6 +15,8 @@ import cn.iocoder.yudao.module.foray.procurement.enums.ErrorCodeConstants;
 import cn.iocoder.yudao.module.foray.procurement.enums.ProcurementProcessConstants;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
+import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
+import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import feign.RequestTemplate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,6 +63,8 @@ class ProcurementBpmGatewayLeaderTest {
     @Mock
     private DeptApi deptApi;
     @Mock
+    private AdminUserApi adminUserApi;
+    @Mock
     private ProcurementApplicationDbAccess applicationDbAccess;
 
     @InjectMocks
@@ -87,6 +91,90 @@ class ProcurementBpmGatewayLeaderTest {
 
     private static DataPermission callerContext() {
         return CallerDataPermissionMarker.class.getAnnotation(DataPermission.class);
+    }
+
+    @Test
+    void self_leader_falls_back_to_parent_leader_and_never_assigns_applicant() {
+        when(deptApi.getDept(DEPT_ID)).thenReturn(CommonResult.success(dept(DEPT_ID, PARENT_DEPT_ID, START_USER_ID)));
+        when(deptApi.getDept(PARENT_DEPT_ID)).thenReturn(CommonResult.success(dept(PARENT_DEPT_ID, 0L, PARENT_LEADER_ID)));
+        when(adminUserApi.getUser(PARENT_LEADER_ID)).thenReturn(CommonResult.success(user(PARENT_LEADER_ID, 0)));
+        when(bpmProcessInstanceApi.createProcessInstance(eq(START_USER_ID), any(BpmProcessInstanceCreateReqDTO.class)))
+                .thenReturn(CommonResult.success("pi-self-fallback"));
+        ProcurementApplicationDO application = ProcurementApplicationDO.builder()
+                .applicationNo("2027-BZJ-0002").deptId(DEPT_ID).startUserId(START_USER_ID)
+                .deptLeaderUserId(START_USER_ID)
+                .totalAmount(new BigDecimal("100.00")).build();
+
+        // 持久化的负责人是发起人本人（部门负责人变更）：不能自审，走上级回退
+        String processInstanceId = gateway.startProcess(application, START_USER_ID);
+
+        assertEquals("pi-self-fallback", processInstanceId);
+        ArgumentCaptor<BpmProcessInstanceCreateReqDTO> reqCaptor = ArgumentCaptor.forClass(BpmProcessInstanceCreateReqDTO.class);
+        verify(bpmProcessInstanceApi).createProcessInstance(eq(START_USER_ID), reqCaptor.capture());
+        assertEquals(PARENT_LEADER_ID,
+                reqCaptor.getValue().getVariables().get(ProcurementProcessConstants.VARIABLE_DEPT_LEADER_USER_ID));
+    }
+
+    @Test
+    void disabled_leader_is_rejected_before_creating_process() {
+        when(adminUserApi.getUser(LEADER_ID)).thenReturn(CommonResult.success(user(LEADER_ID, 1)));
+        ProcurementApplicationDO application = ProcurementApplicationDO.builder()
+                .applicationNo("2027-BZJ-0003").deptId(DEPT_ID).startUserId(START_USER_ID)
+                .deptLeaderUserId(LEADER_ID)
+                .totalAmount(new BigDecimal("100.00")).build();
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> gateway.startProcess(application, LEADER_ID));
+
+        assertEquals(ErrorCodeConstants.APPLICATION_NO_DEPT_LEADER.getCode(), ex.getCode());
+        verify(bpmProcessInstanceApi, org.mockito.Mockito.never()).createProcessInstance(any(), any());
+    }
+
+    @Test
+    void missing_leader_user_is_rejected_before_creating_process() {
+        when(adminUserApi.getUser(LEADER_ID)).thenReturn(CommonResult.success(null));
+        ProcurementApplicationDO application = ProcurementApplicationDO.builder()
+                .applicationNo("2027-BZJ-0004").deptId(DEPT_ID).startUserId(START_USER_ID)
+                .deptLeaderUserId(LEADER_ID)
+                .totalAmount(new BigDecimal("100.00")).build();
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> gateway.startProcess(application, LEADER_ID));
+
+        assertEquals(ErrorCodeConstants.APPLICATION_NO_DEPT_LEADER.getCode(), ex.getCode());
+        verify(bpmProcessInstanceApi, org.mockito.Mockito.never()).createProcessInstance(any(), any());
+    }
+
+    @Test
+    void leader_validation_keeps_tenant_and_ignores_data_permission() {
+        DataPermission caller = callerContext();
+        DataPermissionContextHolder.add(caller);
+        AtomicReference<DataPermission> permissionDuringQuery = new AtomicReference<>();
+        AtomicReference<Long> tenantDuringQuery = new AtomicReference<>();
+        when(adminUserApi.getUser(LEADER_ID)).thenAnswer(invocation -> {
+            permissionDuringQuery.set(DataPermissionContextHolder.get());
+            tenantDuringQuery.set(TenantContextHolder.getTenantId());
+            return CommonResult.success(user(LEADER_ID, 0));
+        });
+        when(bpmProcessInstanceApi.createProcessInstance(eq(START_USER_ID), any(BpmProcessInstanceCreateReqDTO.class)))
+                .thenReturn(CommonResult.success("pi-tenant"));
+        ProcurementApplicationDO application = ProcurementApplicationDO.builder()
+                .applicationNo("2027-BZJ-0005").deptId(DEPT_ID).startUserId(START_USER_ID)
+                .deptLeaderUserId(LEADER_ID)
+                .totalAmount(new BigDecimal("100.00")).build();
+
+        assertEquals("pi-tenant", gateway.startProcess(application, LEADER_ID));
+
+        assertEquals(Boolean.FALSE, permissionDuringQuery.get().enable());
+        assertEquals(TENANT_ID, tenantDuringQuery.get());
+        assertSame(caller, DataPermissionContextHolder.get());
+        assertEquals(TENANT_ID, TenantContextHolder.getTenantId());
+        assertFalse(TenantContextHolder.isIgnore());
+    }
+
+    private static AdminUserRespDTO user(Long id, Integer status) {
+        AdminUserRespDTO dto = new AdminUserRespDTO();
+        dto.setId(id);
+        dto.setStatus(status);
+        return dto;
     }
 
     private static DeptRespDTO dept(Long id, Long parentId, Long leaderUserId) {
@@ -203,6 +291,7 @@ class ProcurementBpmGatewayLeaderTest {
     void start_process_uses_persisted_application_dept_and_start_user() {
         // 申请人和部门来源：取自持久化申请记录（服务端可信字段），而不是请求入参或登录用户
         when(deptApi.getDept(DEPT_ID)).thenReturn(CommonResult.success(dept(DEPT_ID, PARENT_DEPT_ID, LEADER_ID)));
+        when(adminUserApi.getUser(LEADER_ID)).thenReturn(CommonResult.success(user(LEADER_ID, 0)));
         when(bpmProcessInstanceApi.createProcessInstance(eq(START_USER_ID), any(BpmProcessInstanceCreateReqDTO.class)))
                 .thenReturn(CommonResult.success("pi-1"));
         ProcurementApplicationDO application = ProcurementApplicationDO.builder()

@@ -95,12 +95,14 @@ class ProcurementContractTest {
         // 写一个看似生效的表达式反而会误导后来的人以为这里有用。
         assertEquals("", task.getAttributeNS("http://flowable.org/bpmn", "assignee"),
                 "不允许使用 flowable:assignee，候选人必须由 candidateStrategy 决定");
-        // 37=START_USER_DEPT_LEADER（单个部门负责人），candidateParam 是部门层级。
-        // 不能写 38=START_USER_DEPT_LEADER_MULTI：它的 validateParam 要求「部门ID|层级」两段，
-        // 只写 "1" 会在部署阶段直接抛参数格式不匹配。
-        assertEquals("37", firstChildText(task, "http://flowable.org/bpmn", "candidateStrategy"),
-                "必须使用 START_USER_DEPT_LEADER(37)，其 candidateParam 才是单值部门层级");
-        assertEquals("1", firstChildText(task, "http://flowable.org/bpmn", "candidateParam"));
+        // 60=EXPRESSION：读取采购网关在发起前解析并校验后写入的服务端可信流程变量 deptLeaderUserId。
+        // 不能用 37=START_USER_DEPT_LEADER：它在任务创建时按发起人部门重新解析负责人，不走采购的
+        // 上级回退/负责人有效性校验，也可能把发起人本人指派为审批人（自审）；37 正是 L58 无受理人的根因。
+        // 也不能用 38=START_USER_DEPT_LEADER_MULTI：它的 validateParam 要求「部门ID|层级」两段。
+        assertEquals("60", firstChildText(task, "http://flowable.org/bpmn", "candidateStrategy"),
+                "必须使用 EXPRESSION(60)，由采购网关校验后的服务端可信变量决定审批人");
+        assertEquals("${deptLeaderUserId}", firstChildText(task, "http://flowable.org/bpmn", "candidateParam"),
+                "表达式必须读取采购流程变量 deptLeaderUserId（Long，由网关解析并校验）");
         // 发起与结束节点齐全，且没有任何「自动通过」网关
         assertEquals(1, document.getElementsByTagNameNS("http://www.omg.org/spec/BPMN/20100524/MODEL", "startEvent")
                 .getLength());

@@ -25,6 +25,7 @@ import cn.iocoder.yudao.module.foray.procurement.service.item.ProcurementItemSer
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
+import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -100,6 +101,8 @@ class ProcurementApplicationServiceImplTest {
     private ProcurementApplicationDbAccess applicationDbAccess;
     @Mock
     private BpmProcessInstanceApi bpmProcessInstanceApi;
+    @Mock
+    private AdminUserApi adminUserApi;
     @Mock
     private ProcurementDataScopeResolver dataScopeResolver;
     @Mock
@@ -707,6 +710,8 @@ class ProcurementApplicationServiceImplTest {
         // 校验 Gateway 自己组装 BPM 入参的逻辑（金额以字符串进流程变量、businessKey=申请编号）
         ProcurementBpmGateway gateway = new ProcurementBpmGateway();
         org.springframework.test.util.ReflectionTestUtils.setField(gateway, "bpmProcessInstanceApi", bpmProcessInstanceApi);
+        org.springframework.test.util.ReflectionTestUtils.setField(gateway, "adminUserApi", adminUserApi);
+        when(adminUserApi.getUser(LEADER_ID)).thenReturn(CommonResult.success(enabledUser(LEADER_ID)));
         ProcurementApplicationDO application = draft(LOGIN_USER_ID);
         application.setTotalAmount(new BigDecimal("88.50"));
         BpmProcessInstanceCreateReqDTO expected = new BpmProcessInstanceCreateReqDTO()
@@ -734,6 +739,8 @@ class ProcurementApplicationServiceImplTest {
     void bpm_gateway_throws_when_bpm_returns_error() throws Exception {
         ProcurementBpmGateway gateway = new ProcurementBpmGateway();
         org.springframework.test.util.ReflectionTestUtils.setField(gateway, "bpmProcessInstanceApi", bpmProcessInstanceApi);
+        org.springframework.test.util.ReflectionTestUtils.setField(gateway, "adminUserApi", adminUserApi);
+        when(adminUserApi.getUser(LEADER_ID)).thenReturn(CommonResult.success(enabledUser(LEADER_ID)));
         when(bpmProcessInstanceApi.createProcessInstance(anyLong(), any()))
                 .thenReturn(CommonResult.error(1, "审批人为空"));
 
@@ -766,6 +773,13 @@ class ProcurementApplicationServiceImplTest {
     }
 
     // ========== 测试辅助 ==========
+
+    private static AdminUserRespDTO enabledUser(Long userId) {
+        AdminUserRespDTO user = new AdminUserRespDTO();
+        user.setId(userId);
+        user.setStatus(cn.iocoder.yudao.framework.common.enums.CommonStatusEnum.ENABLE.getStatus());
+        return user;
+    }
 
     private static ProcurementApplicationDO draft(Long startUserId) {
         return application(startUserId, ProcurementBusinessStatusEnum.DRAFT.getStatus(), null, null);
