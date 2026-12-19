@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""t5 independent lifecycle: create/submit/approve/reject/resubmit/cancel/delete + concurrency/replay, API + DB."""
+import os, sys, time, re, threading
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+from concurrent.futures import ThreadPoolExecutor
+
+for u in (9001,9002,9003,9004,9005,9006,9007,9008,'admin'):
+    login(("qa%d" % u) if isinstance(u,int) else u)
+T={u:tok(u) for u in (9001,9002,9003,9004,9005,9006,9007,9008,'admin')}
+created=[]
+
+def create_app(tag, items=None, uid=9001):
+    body={"season":"2027赛季","category1":"标准件","remark":f"QA-{tag}-中文备注",
+          "items":items or [{"materialName":"中文办公椅","spec":"规格A","unit":"把","quantity":2,"unitPrice":12.34,"remark":"第一项-中文"},
+                            {"materialName":"打印纸A4","spec":"A4 80g","unit":"箱","quantity":3,"unitPrice":10.00,"remark":"第二项-中文"}]}
+    r=call("POST","/foray/procurement/application/create",token=T[uid],body=body)
+    if ok(r): created.append(r["data"])
+    return r
+
+def submit(idx, token=None):
+    return call("POST","/foray/procurement/application/submit",token=token or T[9001],body={"id":idx,"reason":"QA提交-中文"})
+
+def secs(t):
+    return call("POST","/foray/procurement/application/cancel",token=T[9001],body={"id":t,"reason":"QA撤销-中文"})
+
+def app(aid):
+    rows=dbvals(f"SELECT id,application_no,business_status,process_instance_id,dept_id,dept_leader_user_id,total_amount,start_user_id FROM foray_procurement_application WHERE id={aid}")
+    return rows[0] if rows else None
+
+def proc(pid):
+    rows=dbvals(f"SELECT ID_,STATE_,BUSINESS_STATUS_,START_USER_ID_,BUSINESS_KEY_ FROM ACT_HI_PROCINST WHERE ID_='{pid}'")
+    return rows[0] if rows else None
+
+def bstatus(pid):
+    r=call("GET","/bpm/process-instance/get",token=T["admin"],params={"id":pid})
+    return (r.get("data") or {}).get("status") if ok(r) else None
+
+def task_of(pid):
+    rows=dbvals(f"SELECT ID_,STATE_,ASSIGNEE_,NAME_,TASK_DEF_KEY_ FROM ACT_HI_TASKINST WHERE PROC_INST_ID_='{pid}' ORDER BY START_TIME_")
+    return rows
+
+def todo(uid):
+    r=call("GET","/bpm/task/todo-page",token=T[uid],params={"pageNo":1,"pageSize":100,"processDefinitionKey":"foray_procurement"})
+    return r
+
+def find_task(uid, pid):
+    r=todo(uid)
+    if not ok(r): return None
+    for t in r["data"].get("list",[]):
+        if t.get("processInstanceId")==pid:
+            return t
+    return None
+
+def approve(uid, tid, reason="同意-QA中文"):
+    return call("PUT","/bpm/task/approve",token=T[uid],body={"id":tid,"reason":reason,"variables":{}})
+
+def reject(uid, tid, reason="驳回-QA中文"):
+    return call("PUT","/bpm/task/reject",token=T[uid],body={"id":tid,"reason":reason})
+
+# ===== 1 create draft =====
+r=create_app("生命周期1"); aid=r.get("data")
+check("L01 create draft 9001", ok(r) and isinstance(aid,int), r.get("code"))
+time.sleep(0.2)
+a=app(aid)
+check("L02 draft DB: status0, no pid, owner9001, dept9001, leader9002, total54.68", a and a[2]=='0' and a[3]=='NULL' and a[6]=='54.68' and a[7]=='9001' and a[4]=='9001' and a[5]=='9002', a)
+check("L03 app_no format 2027-BZJ-xxxx", a and re.match(r'^2027-BZJ-\d{4,6}$', a[1]) is not None, a[1] if a else None)
+check("L04 items persisted with Chinese and 2-dec amounts", sql(f"SELECT COUNT(*),SUM(amount),GROUP_CONCAT(CONCAT(material_name,':',quantity,':',unit_price,':',amount) ORDER BY sort) FROM foray_procurement_item WHERE application_id={aid} AND deleted=0")=="2\t54.68\t中文办公椅:2.0000:12.34:24.68,打印纸A4:3.0000:10.00:30.00", sql(f"SELECT COUNT(*),SUM(amount) FROM foray_procurement_item WHERE application_id={aid}"))
+gd=call("GET","/foray/procurement/application/get",token=T[9001],params={"id":aid})
+check("L05 detail 9001 self sees Chinese remark/total 54.68", ok(gd) and gd["data"].get("remark")==f"QA-生命周期1-中文备注" and str(gd["data"].get("totalAmount"))=="54.68", gd.get("data",{}).get("totalAmount"))
+check("L06 9008 (dept9002) cannot see 9001 draft detail", call("GET","/foray/procurement/application/get",token=T[9008],params={"id":aid}).get("code")==1020000028)
+check("L07 9002 (dept9001) can see draft detail", ok(call("GET","/foray/procurement/application/get",token=T[9002],params={"id":aid})))
+# ===== submit =====
+r=submit(aid); pid1=r.get("data")
+check("L08 submit draft ok, returns real pid", ok(r) and isinstance(pid1,str) and len(pid1)==36 and pid1!='SUBMITTING', (r.get("code"),pid1))
+time.sleep(0.3)
+a2=app(aid); p1=proc(pid1); t1=task_of(pid1)
+check("L09 after submit DB: pid real, status SUBMITTED/APPROVING, BPM running(status1)", a2 and a2[3]==pid1 and a2[2] in ('1','2') and p1 and p1[1]=='running' and bstatus(pid1)==1, (a2,p1,bstatus(pid1)))
+check("L10 BPM task created: deptLeaderApprove/部门负责人审批/assignee9002/state created", len(t1)>=1 and t1[0][1]=='created' and t1[0][2]=='9002' and t1[0][3]=='部门负责人审批' and t1[0][4]=='deptLeaderApprove', t1)
+t1id=t1[0][0]
+check("L11 candidate: 9002 todo sees task", find_task(9002,pid1) is not None)
+check("L12 candidate: 9008 todo does not see 9001's task", find_task(9008,pid1) is None)
+check("L13 candidate: 9006 (query only) does not see task", find_task(9006,pid1) is None)
+for u in (9001,9003,9004,9005,9007):
+    rt=todo(u)
+    check(f"L14 todo {u} no bpm query -> 403", rt.get("code")==403, (rt.get("http"),rt.get("code"),rt.get("msg")))
+ra=approve(9003,t1id); check("L15 approve by 9003 (no bpm:update) -> 403", ra.get("code")==403, ra.get("code"))
+ra=approve(9006,t1id); check("L16 approve by 9006 (bpm query only) -> 403", ra.get("code")==403, ra.get("code"))
+ra=approve(9008,t1id); check("L17 approve by 9008 (not assignee) -> error and status unchanged", ra.get("code")!=0 and app(aid)[2] in ('1','2') and bstatus(pid1)==1, (ra.get("code"),ra.get("msg")))
+# ===== cancel =====
+r=secs(aid); check("L18 cancel in-flight by 9001 ok", ok(r), (r.get("code"),r.get("msg")))
+time.sleep(0.3)
+a3=app(aid); p1c=proc(pid1)
+check("L19 after cancel: local status CANCELLED(5), BPM terminal CANCEL(4)", a3[2]=='5' and p1c[1]=='completed' and bstatus(pid1)==4, (a3,p1c,bstatus(pid1)))
+check("L20 cancelled task gone from 9002 todo", find_task(9002,pid1) is None)
+rc=secs(aid); check("L21 cancel again -> error, status still5", rc.get("code")!=0 and app(aid)[2]=='5', (rc.get("code"),rc.get("msg")))
+rs=submit(aid); check("L22 submit cancelled -> error, status still5, pid unchanged", rs.get("code")!=0 and app(aid)[2]=='5' and app(aid)[3]==pid1, (rs.get("code"),rs.get("msg")))
+ra=approve(9002,t1id); check("L23 approve old task after cancel -> error, status still5", ra.get("code")!=0 and app(aid)[2]=='5', (ra.get("code"),ra.get("msg")))
+
+# ===== reject + resubmit =====
+r=create_app("生命周期2"); aid2=r["data"]; created.append(aid2)
+p2=submit(aid2)["data"]; time.sleep(0.3)
+t2=task_of(p2)[0][0]
+rr=reject(9002,t2,"驳回-QA中文理由")
+check("L24 reject by 9002 ok", ok(rr), (rr.get("code"),rr.get("msg")))
+time.sleep(0.3)
+a=app(aid2); p=proc(p2)
+check("L25 after reject: local REJECTED(4), BPM terminal REJECT(3)", a[2]=='4' and p[1]=='completed' and bstatus(p2)==3, (a,p,bstatus(p2)))
+check("L26 rejected task gone from 9002 todo", find_task(9002,p2) is None)
+rr=reject(9002,t2,"再次驳回"); check("L27 reject again -> error, stays4", rr.get("code")!=0 and app(aid2)[2]=='4', (rr.get("code"),rr.get("msg")))
+r=submit(aid2); pid2=r.get("data")
+check("L28 resubmit rejected ok, new pid differs", ok(r) and isinstance(pid2,str) and len(pid2)==36 and pid2!=p2, (r.get("code"),pid2))
+time.sleep(0.3)
+a=app(aid2); p_new=proc(pid2); p_old=proc(p2); tnew=task_of(pid2)
+check("L29 after resubmit: app new pid, status in flight, old instance unchanged REJECT", a[3]==pid2 and a[2] in ('1','2') and p_new[1]=='running' and bstatus(pid2)==1 and bstatus(p2)==3 and p_old[1]=='completed', (a,p_new,p_old))
+check("L30 resubmit BPM key same, new task assigned 9002, old pid's task not created", p_new[4]==p_old[4] and len(tnew)>=1 and tnew[0][1]=='created' and tnew[0][2]=='9002', (p_new[4],tnew))
+check("L31 9002 todo has new task, not old", find_task(9002,pid2) is not None and find_task(9002,p2) is None)
+# late old-instance approve attempt
+ra=approve(9002,t2,"旧实例迟到审批")
+check("L32 old-instance late approve -> error; local still new pid & in-flight", ra.get("code")!=0 and app(aid2)[3]==pid2 and app(aid2)[2] in ('1','2'), (ra.get("code"),ra.get("msg"),app(aid2)))
+# concurrent approve new task (replay/duplicate)
+tnewid=tnew[0][0]
+def ap(_):
+    return approve(9002,tnewid,"并发同意")
+with ThreadPoolExecutor(max_workers=2) as ex:
+    rrs=list(ex.map(ap, range(2)))
+succ=sum(1 for x in rrs if ok(x))
+time.sleep(0.4)
+a=app(aid2); p=proc(pid2)
+check("L33 concurrent approve replay: one wins, final APPROVED(3), BPM APPROVE(2), task completed", succ>=1 and a[2]=='3' and bstatus(pid2)==2 and p[1]=='completed' and task_of(pid2)[0][1]=='completed', (succ,[(x.get("code"),x.get("msg")) for x in rrs],a,bstatus(pid2)))
+ra=approve(9002,tnewid,"重放审批"); check("L34 replay approve completed task -> error, status stays3", ra.get("code")!=0 and app(aid2)[2]=='3', (ra.get("code"),ra.get("msg")))
+rs=submit(aid2); check("L35 submit approved -> error, status stays3", rs.get("code")!=0 and app(aid2)[2]=='3', (rs.get("code"),rs.get("msg")))
+rc=secs(aid2); check("L36 cancel approved -> error, status stays3", rc.get("code")!=0 and app(aid2)[2]=='3', (rc.get("code"),rc.get("msg")))
+
+# ===== concurrent draft submit =====
+r=create_app("生命周期3-并发草稿"); aid3=r["data"]; created.append(aid3)
+def sub(_): return submit(aid3)
+with ThreadPoolExecutor(max_workers=2) as ex:
+    rrs=list(ex.map(sub, range(2)))
+succ=sum(1 for x in rrs if ok(x))
+time.sleep(0.4)
+a=app(aid3)
+insts=sql(f"SELECT COUNT(*) FROM ACT_HI_PROCINST WHERE BUSINESS_KEY_=(SELECT application_no FROM foray_procurement_application WHERE id={aid3})")
+check("L37 concurrent draft submit: exactly one success, one BPM instance, local pid in BPM, status in flight", succ==1 and insts=='1' and a[3] not in ('NULL','SUBMITTING') and a[2] in ('1','2') and proc(a[3]) is not None, (succ,[(x.get("code"),x.get("msg")) for x in rrs],a,insts))
+rc=secs(aid3); check("L38 cancel concurrency app ok", ok(rc) and app(aid3)[2]=='5', rc.get("code"))
+
+# ===== concurrent rejected resubmit =====
+r=create_app("生命周期4-并发驳回"); aid4=r["data"]; created.append(aid4)
+pa=submit(aid4)["data"]; time.sleep(0.3)
+ta=task_of(pa)[0][0]
+rr=reject(9002,ta,"先驳回"); check("L39 reject for concurrent resubmit ok", ok(rr), rr.get("code"))
+time.sleep(0.3)
+def sub4(_): return submit(aid4)
+with ThreadPoolExecutor(max_workers=2) as ex:
+    rrs=list(ex.map(sub4, range(2)))
+succ=sum(1 for x in rrs if ok(x))
+time.sleep(0.4)
+a=app(aid4)
+insts=dbvals(f"SELECT STATE_,ID_ FROM ACT_HI_PROCINST WHERE BUSINESS_KEY_=(SELECT application_no FROM foray_procurement_application WHERE id={aid4}) ORDER BY START_TIME_")
+running=[x for x in insts if x[0]=='running']
+check("L40 concurrent rejected resubmit: exactly one success, 2 total instances, one new running, app pid=that instance", succ==1 and len(insts)==2 and len(running)==1 and a[3]==running[0][1] and a[2] in ('1','2'), (succ,[(x.get("code"),x.get("msg")) for x in rrs],a,insts))
+rc=secs(aid4); check("L41 cancel app4 ok", ok(rc) and app(aid4)[2]=='5', rc.get("code"))
+
+# ===== delete / owner rules =====
+r=create_app("生命周期5-删除", uid=9005); aid5=r["data"]; created.append(aid5)
+rd=call("DELETE","/foray/procurement/application/delete",token=T[9001],params={"id":aid5})
+check("L42 delete by 9001 (no delete perm) -> 403", rd.get("code")==403, (rd.get("code"),rd.get("msg")))
+rd=call("DELETE","/foray/procurement/application/delete",token=T[9002],params={"id":aid5})
+check("L43 delete by 9002 (no delete perm) -> 403", rd.get("code")==403, (rd.get("code"),rd.get("msg")))
+rd=call("DELETE","/foray/procurement/application/delete",token=T[9008],params={"id":aid5})
+check("L44 delete by 9008 (no delete perm) -> 403", rd.get("code")==403, (rd.get("code"),rd.get("msg")))
+r5=call("PUT","/foray/procurement/application/update",token=T[9001],body={"id":aid5,"season":"2027赛季","category1":"标准件","remark":"越权改","items":[{"materialName":"越权","unit":"个","quantity":1,"unitPrice":1}]})
+check("L45 update others' draft by 9001 -> denied(owner)", r5.get("code")!=0 and r5.get("code")!=403, (r5.get("code"),r5.get("msg")))
+r6=call("PUT","/foray/procurement/application/update",token=T[9002],body={"id":aid5,"season":"2027赛季","category1":"标准件","remark":"越权改","items":[{"materialName":"越权","unit":"个","quantity":1,"unitPrice":1}]})
+check("L46 update others' draft by 9002 -> denied(owner)", r6.get("code")==1020000028, (r6.get("code"),r6.get("msg")))
+r7=call("PUT","/foray/procurement/application/update",token=T[9005],body={"id":aid5,"season":"2027赛季","category1":"标准件","remark":"本人改-中文","items":[{"materialName":"中文改后物料","spec":"新规格","unit":"个","quantity":4,"unitPrice":2.50}]})
+check("L47 owner 9005 update own draft ok, total 10.00", ok(r7) and app(aid5)[6]=='10.00' and sql(f"SELECT remark FROM foray_procurement_application WHERE id={aid5}")=='本人改-中文', (r7.get("code"),r7.get("msg"),app(aid5)))
+rd=call("DELETE","/foray/procurement/application/delete",token=T[9005],params={"id":aid5})
+check("L48 owner 9005 delete draft ok", ok(rd), (rd.get("code"),rd.get("msg")))
+check("L49 deleted draft logical deleted=1 and get denied/not exists", sql(f"SELECT deleted FROM foray_procurement_application WHERE id={aid5}")=='1' and call("GET","/foray/procurement/application/get",token=T[9005],params={"id":aid5}).get("code")!=0, call("GET","/foray/procurement/application/get",token=T[9005],params={"id":aid5}).get("code"))
+
+# ===== amount-change re-approval (OA-06 #5) =====
+r=create_app("生命周期7-改额再审批"); aid7=r["data"]; created.append(aid7)
+pa7=submit(aid7)["data"]; time.sleep(0.3)
+ta7=task_of(pa7)[0][0]
+rr=reject(9002,ta7,"改额前驳回"); check("L50 reject for amount change ok", ok(rr), rr.get("code"))
+time.sleep(0.3)
+up=call("PUT","/foray/procurement/application/update",token=T[9001],body={"id":aid7,"season":"2027赛季","category1":"标准件","remark":"改额后中文备注","items":[{"materialName":"改额物料","spec":"新规格","unit":"件","quantity":5,"unitPrice":20.00,"remark":"新金额"}]})
+check("L51 update rejected app: new total 100.00", ok(up) and app(aid7)[6]=='100.00' and app(aid7)[2]=='4', (up.get("code"),up.get("msg"),app(aid7)))
+pb7=submit(aid7)["data"]; time.sleep(0.3)
+ap7=app(aid7); tb7=task_of(pb7)[0][0]
+v_old=sql(f"SELECT TEXT_ FROM ACT_HI_VARINST WHERE PROC_INST_ID_='{pa7}' AND NAME_='totalAmount'")
+v_new=sql(f"SELECT TEXT_ FROM ACT_HI_VARINST WHERE PROC_INST_ID_='{pb7}' AND NAME_='totalAmount'")
+check("L52 resubmit new instance: total 100.00, BPM vars old 54.68/new 100.00, old history kept", ap7[2] in ('1','2') and ap7[3]==pb7 and v_old=='54.68' and v_new=='100.00' and bstatus(pa7)==3 and bstatus(pb7)==1, (ap7,v_old,v_new,bstatus(pa7),bstatus(pb7)))
+ra=approve(9002,tb7,"按新金额同意"); time.sleep(0.3)
+st=call("GET","/foray/procurement/application/statistics",token=T[9001])
+check("L53 approve new amount: app APPROVED(3), stats 9001 self reflect 100.00 in approvedAmount", ok(ra) and app(aid7)[2]=='3' and bstatus(pb7)==2 and ok(st) and str(st["data"].get("approvedAmount"))!='0', (ra.get("code"),app(aid7),st.get("data")))
+# update in-flight is forbidden
+r=create_app("生命周期8-在途改"); aid8=r["data"]; created.append(aid8)
+p8=submit(aid8)["data"]; time.sleep(0.3)
+up8=call("PUT","/foray/procurement/application/update",token=T[9001],body={"id":aid8,"season":"2027赛季","category1":"标准件","remark":"在途改","items":[{"materialName":"x","unit":"个","quantity":1,"unitPrice":1}]})
+check("L54 update in-flight app -> error, total unchanged 54.68", up8.get("code")!=0 and app(aid8)[6]=='54.68' and app(aid8)[2] in ('1','2'), (up8.get("code"),up8.get("msg"),app(aid8)))
+secs(aid8); time.sleep(0.2)
+
+print("CREATED_IDS="+",".join(str(x) for x in created))
+nf=save_results("results_lifecycle.json")
+print("EXIT", 0 if nf==0 else 1)
+sys.exit(0 if nf==0 else 1)

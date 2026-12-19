@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""t5 independent reconcile: repair/placeholder/orphan/ambiguous/conflict/unknown/dryRun/idempotent/bounded/perms."""
+import os, sys, time, re, json
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lib import *
+
+for u in (9001,9002,9006,'admin'):
+    login(("qa%d" % u) if isinstance(u,int) else u)
+T={u:tok(u) for u in (9001,9002,9006,'admin')}
+
+def cleanup_test_apps():
+    for t in ("foray_procurement_reconcile_audit","foray_procurement_item","foray_procurement_invoice"):
+        sql(f"DELETE FROM {t} WHERE application_id>30138")
+    sql("DELETE FROM foray_procurement_application WHERE id>30138")
+
+cleanup_test_apps()
+
+def create_app(tag, uid=9001):
+    body={"season":"2027赛季","category1":"标准件","remark":f"QA-{tag}-中文备注",
+          "items":[{"materialName":"中文办公椅","spec":"规格A","unit":"把","quantity":2,"unitPrice":12.34,"remark":"第一项-中文"},
+                   {"materialName":"打印纸A4","spec":"A4 80g","unit":"箱","quantity":3,"unitPrice":10.00,"remark":"第二项-中文"}]}
+    r=call("POST","/foray/procurement/application/create",token=T[uid],body=body)
+    return r
+
+def submit(idx, token=None):
+    return call("POST","/foray/procurement/application/submit",token=token or T[9001],body={"id":idx,"reason":"QA提交-中文"})
+def cancel(idx, token=None):
+    return call("POST","/foray/procurement/application/cancel",token=token or T[9001],body={"id":idx,"reason":"QA撤销-中文"})
+def bstatus(pid):
+    r=call("GET","/bpm/process-instance/get",token=T["admin"],params={"id":pid})
+    return (r.get("data") or {}).get("status") if ok(r) else None
+def task_ru(pid):
+    rows=dbvals(f"SELECT ID_ FROM ACT_RU_TASK WHERE PROC_INST_ID_='{pid}' AND STATE_='created'")
+    return rows[0][0] if rows else None
+def approve(pid):
+    tid=task_ru(pid); assert tid, "no task for "+pid
+    return call("PUT","/bpm/task/approve",token=T[9002],body={"id":tid,"reason":"同意-QA中文","variables":{}})
+def reject(pid):
+    tid=task_ru(pid); assert tid, "no task for "+pid
+    return call("PUT","/bpm/task/reject",token=T[9002],body={"id":tid,"reason":"驳回-QA中文"})
+def app(aid):
+    rows=dbvals(f"SELECT id,application_no,business_status,IFNULL(process_instance_id,'NULL'),total_amount,start_user_id FROM foray_procurement_application WHERE id={aid}")
+    return rows[0] if rows else None
+def audit_count(aid=None):
+    w=f" WHERE application_id={aid}" if aid else ""
+    return int(one(f"SELECT COUNT(*) FROM foray_procurement_reconcile_audit{w}"))
+def rec(body, token=None, uid=9006):
+    return call("POST","/foray/procurement/application/reconcile",token=token or T[uid],body=body)
+def inst_count(bk):
+    return int(one(f"SELECT COUNT(*) FROM ACT_HI_PROCINST WHERE BUSINESS_KEY_='{bk}'"))
+def cancelled_apps():
+    return one("SELECT COUNT(*) FROM foray_procurement_application WHERE id>30138")
+
+# ---- R1 permission matrix ----
+for u in (9001,9002,9003,9004,9005,9007,9008):
+    login("qa%d"%u); T[u]=tok(u)
+    r=rec({"dryRun":True},T[u])
+    check(f"R01 reconcile by {u} -> 403", r.get("code")==403, (r.get("http"),r.get("code"),r.get("msg")))
+r=rec({"id":99999999,"dryRun":True},T[9006]); check("R02 missing id -> 1020000001", r.get("code")==1020000001 and "不存在" in r.get("msg",""), (r.get("code"),r.get("msg")))
+
+# ---- R2 in-flight running: dryRun then repair then unchanged ----
+aid=create_app("对账R2").get("data"); pid=submit(aid).get("data"); time.sleep(0.2)
+check("R03 R2 submitted status1 + BPM running", app(aid)[2]=='1' and bstatus(pid)==1, app(aid))
+a0=audit_count(aid); b0=inst_count(app(aid)[1])
+r=rec({"id":aid,"dryRun":True}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R04 dryRun in-flight -> REPAIRED 1->2, no DB write, no audit, BPM status1", ok(r) and it.get("result")=="REPAIRED" and it.get("fromStatus")==1 and it.get("toStatus")==2 and it.get("bpmStatus")==1 and it.get("bpmProcessInstanceId")==pid and app(aid)[2]=='1' and audit_count(aid)==a0 and bstatus(pid)==1, (it, app(aid), audit_count(aid)))
+r=rec({"id":aid}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R05 actual in-flight -> REPAIRED, local2, pid same, audit+1 with old pid", ok(r) and it.get("result")=="REPAIRED" and app(aid)[2]=='2' and app(aid)[3]==pid and audit_count(aid)==a0+1 and inst_count(app(aid)[1])==b0, (it, app(aid), audit_count(aid)))
+row=dbvals(f"SELECT from_status,to_status,result,bpm_process_instance_id,process_instance_id FROM foray_procurement_reconcile_audit WHERE application_id={aid}")
+check("R06 audit row records 1->2 REPAIRED and bpm pid; no new BPM instance", len(row)==1 and row[0]==['1','2','REPAIRED',pid,pid] and inst_count(app(aid)[1])==b0, row)
+r=rec({"id":aid}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R07 replay -> UNCHANGED, repaired0, audit unchanged, status2", ok(r) and it.get("result")=="UNCHANGED" and r["data"].get("repaired")==0 and audit_count(aid)==a0+1 and app(aid)[2]=='2', (it, r["data"], audit_count(aid)))
+
+# ---- R3 terminal approve lost event ----
+aid3=create_app("对账R3").get("data"); pid3=submit(aid3).get("data"); time.sleep(0.2); approve(pid3); time.sleep(0.2)
+check("R08 R3 approved: local3/BPM2", app(aid3)[2]=='3' and bstatus(pid3)==2, (app(aid3),bstatus(pid3)))
+sql(f"UPDATE foray_procurement_application SET business_status=1 WHERE id={aid3}")
+a0=audit_count(aid3)
+r=rec({"id":aid3,"dryRun":True}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R09 dryRun lost approve -> REPAIRED 1->3, stays1, no audit", ok(r) and it.get("result")=="REPAIRED" and it.get("fromStatus")==1 and it.get("toStatus")==3 and app(aid3)[2]=='1' and audit_count(aid3)==a0, (it,app(aid3)))
+r=rec({"id":aid3}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R10 actual lost approve -> REPAIRED 1->3, local3, BPM2, audit+1", ok(r) and it.get("result")=="REPAIRED" and app(aid3)[2]=='3' and bstatus(pid3)==2 and audit_count(aid3)==a0+1, (it,app(aid3),bstatus(pid3)))
+r=rec({"id":aid3}); check("R11 replay lost approve -> UNCHANGED, audit same", ok(r) and r["data"]["repaired"]==0 and app(aid3)[2]=='3' and audit_count(aid3)==a0+1, r["data"])
+
+# ---- R4 terminal reject lost ----
+aid4=create_app("对账R4").get("data"); pid4=submit(aid4).get("data"); time.sleep(0.2); reject(pid4); time.sleep(0.2)
+check("R12 R4 rejected: local4/BPM3", app(aid4)[2]=='4' and bstatus(pid4)==3, (app(aid4),bstatus(pid4)))
+sql(f"UPDATE foray_procurement_application SET business_status=1 WHERE id={aid4}")
+a0=audit_count(aid4)
+r=rec({"id":aid4}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R13 lost reject -> REPAIRED 1->4, local4, audit+1", ok(r) and it.get("result")=="REPAIRED" and it.get("fromStatus")==1 and it.get("toStatus")==4 and app(aid4)[2]=='4' and audit_count(aid4)==a0+1, (it,app(aid4)))
+r=rec({"id":aid4}); check("R14 replay reject -> UNCHANGED", ok(r) and r["data"]["repaired"]==0 and app(aid4)[2]=='4' and audit_count(aid4)==a0+1, r["data"])
+
+# ---- R5 terminal cancel lost ----
+aid5=create_app("对账R5").get("data"); pid5=submit(aid5).get("data"); time.sleep(0.2); cancel(aid5); time.sleep(0.2)
+check("R15 R5 cancelled: local5/BPM4", app(aid5)[2]=='5' and bstatus(pid5)==4, (app(aid5),bstatus(pid5)))
+sql(f"UPDATE foray_procurement_application SET business_status=1 WHERE id={aid5}")
+a0=audit_count(aid5)
+r=rec({"id":aid5}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R16 lost cancel -> REPAIRED 1->5, local5, audit+1", ok(r) and it.get("result")=="REPAIRED" and it.get("fromStatus")==1 and it.get("toStatus")==5 and app(aid5)[2]=='5' and audit_count(aid5)==a0+1, (it,app(aid5)))
+r=rec({"id":aid5}); check("R17 replay cancel -> UNCHANGED", ok(r) and r["data"]["repaired"]==0 and app(aid5)[2]=='5' and audit_count(aid5)==a0+1, r["data"])
+
+# ---- R6 placeholder with running BPM ----
+aid6=create_app("对账R6").get("data"); pid6=submit(aid6).get("data"); time.sleep(0.2); bk6=app(aid6)[1]
+sql(f"UPDATE foray_procurement_application SET process_instance_id='SUBMITTING' WHERE id={aid6}")
+a0=audit_count(aid6); i0=inst_count(bk6)
+r=rec({"id":aid6,"dryRun":True}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R18 placeholder dryRun -> REPAIRED to2, stays SUBMITTING, no audit, no new instance", ok(r) and it.get("result")=="REPAIRED" and it.get("toStatus")==2 and it.get("bpmProcessInstanceId")==pid6 and app(aid6)[3]=='SUBMITTING' and app(aid6)[2]=='1' and audit_count(aid6)==a0 and inst_count(bk6)==i0, (it,app(aid6)))
+r=rec({"id":aid6}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R19 placeholder actual -> REPAIRED, pid filled, status2, audit+1, BPM running", ok(r) and it.get("result")=="REPAIRED" and it.get("fromStatus")==1 and it.get("toStatus")==2 and it.get("bpmProcessInstanceId")==pid6 and app(aid6)[3]==pid6 and app(aid6)[2]=='2' and audit_count(aid6)==a0+1 and inst_count(bk6)==i0 and bstatus(pid6)==1, (it,app(aid6),audit_count(aid6)))
+row=dbvals(f"SELECT from_status,to_status,result,process_instance_id,bpm_process_instance_id FROM foray_procurement_reconcile_audit WHERE application_id={aid6}")
+check("R20 placeholder audit row 1->2 with bpm pid (old placeholder recorded)", len(row)==1 and row[0]==['1','2','REPAIRED','SUBMITTING',pid6], row)
+r=rec({"id":aid6}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R21 placeholder replay -> UNCHANGED, repaired0, app2", ok(r) and it.get("result")=="UNCHANGED" and r["data"]["repaired"]==0 and app(aid6)[2]=='2', it)
+
+# ---- R7 placeholder no BPM instance -> UNKNOWN no rollback ----
+aid7=create_app("对账R7").get("data"); bk7=app(aid7)[1]
+sql(f"UPDATE foray_procurement_application SET business_status=1, process_instance_id='SUBMITTING' WHERE id={aid7}")
+a0=audit_count(aid7)
+r=rec({"id":aid7}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R22 placeholder no BPM -> UNKNOWN, stays status1/SUBMITTING, no audit", ok(r) and it.get("result")=="UNKNOWN" and app(aid7)[2]=='1' and app(aid7)[3]=='SUBMITTING' and audit_count(aid7)==a0 and inst_count(bk7)==0, (it,app(aid7)))
+
+# ---- R8 placeholder ambiguous multiple terminal instances ----
+aid8=create_app("对账R8").get("data"); pid8a=submit(aid8).get("data"); time.sleep(0.2); reject(pid8a); time.sleep(0.2)
+r=submit(aid8); pid8b=r.get("data"); time.sleep(0.2); approve(pid8b); time.sleep(0.2)
+bk8=app(aid8)[1]; a0=audit_count(aid8)
+check("R23 R8 two terminal instances, local3", inst_count(bk8)==2 and app(aid8)[2]=='3' and bstatus(pid8a)==3 and bstatus(pid8b)==2, (inst_count(bk8),app(aid8)))
+sql(f"UPDATE foray_procurement_application SET business_status=1, process_instance_id='SUBMITTING' WHERE id={aid8}")
+r=rec({"id":aid8}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R24 placeholder multiple terminal -> AMBIGUOUS, no write, no audit, 2 instances", ok(r) and it.get("result")=="AMBIGUOUS" and app(aid8)[2]=='1' and app(aid8)[3]=='SUBMITTING' and audit_count(aid8)==a0 and inst_count(bk8)==2, (it,app(aid8)))
+sql(f"UPDATE foray_procurement_application SET business_status=3, process_instance_id='{pid8b}' WHERE id={aid8}")
+
+# ---- R9 metadata mismatch -> AMBIGUOUS ----
+aid9a=create_app("对账R9a").get("data"); pida=submit(aid9a).get("data"); time.sleep(0.2)
+aid9b=create_app("对账R9b").get("data"); pidb=submit(aid9b).get("data"); time.sleep(0.2)
+a0=audit_count(aid9a)
+sql(f"UPDATE foray_procurement_application SET process_instance_id='{pidb}' WHERE id={aid9a}")
+r=rec({"id":aid9a}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R25 mismatched pid -> AMBIGUOUS, no write, audit unchanged, other app untouched", ok(r) and it.get("result")=="AMBIGUOUS" and app(aid9a)[3]==pidb and app(aid9a)[2]=='1' and audit_count(aid9a)==a0 and app(aid9b)[2]=='1' and app(aid9b)[3]==pidb, (it,app(aid9a),app(aid9b)))
+sql(f"UPDATE foray_procurement_application SET process_instance_id='{pida}' WHERE id={aid9a}")
+
+# ---- R10 orphan active instance ----
+aid10a=create_app("对账R10a").get("data"); pid10a=submit(aid10a).get("data"); time.sleep(0.2)
+a0=audit_count(aid10a)
+sql(f"UPDATE foray_procurement_application SET business_status=0, process_instance_id=NULL WHERE id={aid10a}")
+r=rec({"id":aid10a}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R26 draft local + running BPM -> ORPHAN, no attach, BPM still running, no audit", ok(r) and it.get("result")=="ORPHAN_BPM_INSTANCE" and app(aid10a)[2]=='0' and app(aid10a)[3]=='NULL' and bstatus(pid10a)==1 and audit_count(aid10a)==a0, (it,app(aid10a)))
+sql(f"UPDATE foray_procurement_application SET business_status=1, process_instance_id='{pid10a}' WHERE id={aid10a}")
+cancel(aid10a); time.sleep(0.2)
+aid10b=create_app("对账R10b").get("data"); pid10b=submit(aid10b).get("data"); time.sleep(0.2); approve(pid10b); time.sleep(0.2)
+a0=audit_count(aid10b)
+sql(f"UPDATE foray_procurement_application SET business_status=0, process_instance_id=NULL WHERE id={aid10b}")
+r=rec({"id":aid10b}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R27 draft local + approved BPM -> ORPHAN, no attach, BPM stays approved, no audit", ok(r) and it.get("result")=="ORPHAN_BPM_INSTANCE" and app(aid10b)[2]=='0' and app(aid10b)[3]=='NULL' and bstatus(pid10b)==2 and audit_count(aid10b)==a0, (it,app(aid10b)))
+sql(f"UPDATE foray_procurement_application SET business_status=3, process_instance_id='{pid10b}' WHERE id={aid10b}")
+
+# ---- R11 conflict terminal mismatch ----
+aid11a=create_app("对账R11a").get("data"); pid11a=submit(aid11a).get("data"); time.sleep(0.2); reject(pid11a); time.sleep(0.2)
+a0=audit_count(aid11a)
+sql(f"UPDATE foray_procurement_application SET business_status=7 WHERE id={aid11a}")
+r=rec({"id":aid11a}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R28 local CLOSED7 vs BPM REJECT -> CONFLICT, stays7, no audit", ok(r) and it.get("result")=="CONFLICT" and app(aid11a)[2]=='7' and audit_count(aid11a)==a0, (it,app(aid11a)))
+sql(f"UPDATE foray_procurement_application SET business_status=4 WHERE id={aid11a}")
+aid11b=create_app("对账R11b").get("data"); pid11b=submit(aid11b).get("data"); time.sleep(0.2); cancel(aid11b); time.sleep(0.2)
+a0=audit_count(aid11b)
+sql(f"UPDATE foray_procurement_application SET business_status=4 WHERE id={aid11b}")
+r=rec({"id":aid11b}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R29 local REJECTED4 vs BPM CANCEL -> CONFLICT, stays4, audit unchanged", ok(r) and it.get("result")=="CONFLICT" and app(aid11b)[2]=='4' and audit_count(aid11b)==a0, (it,app(aid11b)))
+sql(f"UPDATE foray_procurement_application SET business_status=5 WHERE id={aid11b}")
+
+# ---- R12 unknown: missing pid / blank pid / id missing ----
+aid12=create_app("对账R12").get("data"); pid12=submit(aid12).get("data"); time.sleep(0.2)
+a0=audit_count(aid12)
+sql(f"UPDATE foray_procurement_application SET process_instance_id='QA-NO-SUCH-PID' WHERE id={aid12}")
+r=rec({"id":aid12}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R30 in-flight unknown pid -> UNKNOWN, no write, audit unchanged", ok(r) and it.get("result")=="UNKNOWN" and app(aid12)[3]=='QA-NO-SUCH-PID' and app(aid12)[2]=='1' and audit_count(aid12)==a0, (it,app(aid12)))
+sql(f"UPDATE foray_procurement_application SET process_instance_id='{pid12}' WHERE id={aid12}")
+aid13=create_app("对账R13").get("data")
+sql(f"UPDATE foray_procurement_application SET business_status=1, process_instance_id=NULL WHERE id={aid13}")
+a0=audit_count(aid13)
+r=rec({"id":aid13}); it=(r.get("data") or {}).get("items",[{}])[0]
+check("R31 in-flight blank pid -> UNKNOWN, stays1/null, audit unchanged", ok(r) and it.get("result")=="UNKNOWN" and app(aid13)[2]=='1' and app(aid13)[3]=='NULL' and audit_count(aid13)==a0, (it,app(aid13)))
+
+# ---- R13 bounded scan with synthetic >200 candidates ----
+cancel(aid12); time.sleep(0.2)
+vals=[]
+for i in range(220):
+    n=390000+i+1
+    vals.append(f"({n},'QA-SCAN-{i+1}','2027赛季','标准件',0.00,1,'qa-missing-scan-{i+1}',9001,9001,9002,'qa',NOW(),'qa',NOW(),0,0)")
+sql("INSERT INTO foray_procurement_application(id,application_no,season,category1,total_amount,business_status,process_instance_id,start_user_id,dept_id,dept_leader_user_id,creator,create_time,updater,update_time,deleted,tenant_id) VALUES "+",".join(vals))
+CAND="SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0 AND (business_status IN (1,2) OR (business_status IN (0,4,5) AND process_instance_id IS NOT NULL))"
+cand=int(one(CAND))
+a_all=int(one("SELECT COUNT(*) FROM foray_procurement_reconcile_audit"))
+other=f"SELECT COUNT(*),SUM(business_status),SUM(IFNULL(process_instance_id,'')) FROM foray_procurement_application WHERE id NOT IN ({aid9a},{aid9b})"
+snap=sql(other)
+r=rec({"dryRun":True}); d=r.get("data") or {}; items=d.get("items",[])
+syn=[it for it in items if it.get("id",0)>=390001]
+check("R32 bounded dryRun: checked=200, remaining=cand-200, all 200 UNKNOWN (fixtures35+Synthetic165), no write/audit, test-app candidates beyond scan untouched",
+      ok(r) and d.get("checked")==200 and d.get("remaining")==cand-200 and len(items)==200 and d.get("repaired")==0 and d.get("unchanged")==0 and d.get("unknown")==200 and d.get("conflicts")==0 and len(syn)==165 and all(x.get("result")=="UNKNOWN" for x in syn) and app(aid9a)[2]=='1' and app(aid9b)[2]=='1' and audit_count()==a_all and snap==sql(other),
+      (d.get("checked"),d.get("remaining"),d.get("repaired"),d.get("unchanged"),d.get("unknown"),d.get("conflicts"),len(syn),cand))
+r=rec({"dryRun":False}); d2=r.get("data") or {}; items2=d2.get("items",[])
+syn2=[it for it in items2 if it.get("id",0)>=390001]
+check("R33 bounded actual: checked=200, remaining=cand-200, all 200 UNKNOWN, repaired=0, no DB/audit writes; test-app candidates beyond scan untouched",
+      ok(r) and d2.get("checked")==200 and d2.get("remaining")==cand-200 and d2.get("repaired")==0 and d2.get("unchanged")==0 and d2.get("unknown")==200 and d2.get("conflicts")==0 and len(syn2)==165 and all(x.get("result")=="UNKNOWN" for x in syn2) and app(aid9a)[2]=='1' and app(aid9b)[2]=='1' and audit_count()==a_all and snap==sql(other),
+      (d2.get("checked"),d2.get("remaining"),d2.get("repaired"),d2.get("unchanged"),d2.get("unknown"),d2.get("conflicts"),len(syn2),cand,audit_count()))
+sql("DELETE FROM foray_procurement_application WHERE id BETWEEN 390001 AND 390220")
+check("R34 synthetic scan rows cleaned", one("SELECT COUNT(*) FROM foray_procurement_application WHERE id BETWEEN 390001 AND 390220")=='0')
+cleanup_test_apps()
+check("R35 cleanup: QA test apps/audits/items removed, 138 fixtures remain", one("SELECT COUNT(*) FROM foray_procurement_application")=='138' and one("SELECT COUNT(*) FROM foray_procurement_reconcile_audit")=='0' and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138")=='0')
+
+sys.exit(save_results("results_reconcile.json") and 1 or 0)

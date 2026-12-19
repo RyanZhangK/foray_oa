@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Foray OA Issue 5 QA - API/DB 业务验证入口（t24）
+#
+# 由 docker/verify/qa/run.sh 在隔离 Compose 栈 health/BPM 就绪后调用。
+# 只连接本 Compose 栈的 MySQL/后端，不使用生产配置或真实数据。
+# 输出：$QA_EVIDENCE_DIR 下的 results_*.json / *.log；根证据目录 migration.log、recovery.log。
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$HERE"
+ROOT_DIR="$(cd "$HERE/../../../.." && pwd)"
+
+# 允许直接调用：若父入口未加载 ENV_FILE，这里加载一次（内容不打印、不 set -x）。
+if [ -n "${ENV_FILE:-}" ] && [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
+
+ROOT_EVIDENCE="${EVIDENCE_DIR:-$ROOT_DIR/artifacts/qa}"
+QA_EVIDENCE_DIR="${QA_EVIDENCE_DIR:-$ROOT_EVIDENCE/api}"
+mkdir -p "$QA_EVIDENCE_DIR" "$ROOT_EVIDENCE"
+export QA_EVIDENCE_DIR EVIDENCE_DIR="$ROOT_EVIDENCE" ROOT_EVIDENCE
+# docker compose 命令可能在子目录执行（如 test_scheduler/test_recovery 的恢复校验）
+export COMPOSE_FILE="$ROOT_DIR/docker-compose.yml"
+export TZ=Asia/Shanghai
+
+# 与后端/MySQL 保持同一业务时区，避免跨日时日期锚点与 Java 侧不一致。
+export QA_API_BASE="${QA_API_BASE:-${FORAY_API_URL:-http://127.0.0.1:${FORAY_SERVER_PORT:-48080}}/admin-api}"
+export QA_MIGRATION_LOG="$ROOT_EVIDENCE/migration.log"
+export QA_RECOVERY_LOG="$ROOT_EVIDENCE/recovery.log"
+echo "QA API root=$ROOT_DIR evidence=$QA_EVIDENCE_DIR root_evidence=$ROOT_EVIDENCE api=$QA_API_BASE"
+
+FAILED=()
+run_py() { # name script [extra args...]
+  local name="$1"; shift
+  local log="$QA_EVIDENCE_DIR/${name}.log"
+  echo "===== $name ====="
+  python3 "$@" > >(tee "$log") 2>&1
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAILED: $name (exit=$rc)"
+    FAILED+=("$name")
+  else
+    echo "PASSED: $name"
+  fi
+}
+
+# 0) 空库迁移测试：隔离临时库，不影响业务库。
+echo "===== migration ====="
+python3 test_migration.py > >(tee "$QA_EVIDENCE_DIR/test_migration.log") 2>&1
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "FAILED: migration (exit=$rc)"
+  FAILED+=("migration")
+else
+  echo "PASSED: migration"
+fi
+
+# 1) 生成并加载本轮日期锚定的夹具（每次执行都从同一基线重建业务数据）。
+echo "===== fixtures ====="
+if ! python3 gen_fixtures.py > "$QA_EVIDENCE_DIR/fixtures.log" 2>&1; then
+  echo "FATAL: fixture generation failed; see api/fixtures.log"
+  exit 1
+fi
+python3 - <<'PY' > "$QA_EVIDENCE_DIR/fixtures-load.log" 2>&1
+import os, sys
+sys.path.insert(0, os.getcwd())
+from lib import sql, EVIDENCE
+p = os.path.join(EVIDENCE, "fixtures.sql")
+data = open(p, encoding="utf-8").read()
+sql(data)
+print("fixtures loaded, bytes=%d" % len(data))
+PY
+if [ $? -ne 0 ]; then
+  echo "FATAL: fixture load failed; see api/fixtures-load.log"
+  exit 1
+fi
+echo "fixtures loaded"
+
+# 2) 业务回归：日程 1000 历史/窗口/隐私 + 采购 138 混合/统计/五身份/并发重放。
+run_py test_read run_dated.py test_read.py
+run_py test_lifecycle run_dated.py test_lifecycle.py
+run_py test_invoice run_dated.py test_invoice.py
+run_py test_reconcile run_dated.py test_reconcile.py
+run_py test_attendance run_dated.py test_attendance.py
+
+# 3) 调度：短 cron 启动隔离实例验证 NORMAL/COMPENSATION/提醒/互斥；会暂停主 server 避免抢任务。
+run_py test_scheduler test_scheduler.py
+
+# 4) 当前运行栈的备份恢复校验（不修改业务库；完整失败回滚演练见 release-drill/t23 证据）。
+run_py test_recovery test_recovery.py
+
+echo "===== QA API SUMMARY ====="
+if [ "${#FAILED[@]}" -gt 0 ]; then
+  echo "FAILED: ${FAILED[*]}"
+  exit 1
+fi
+echo "ALL API/DB CHECKS PASSED"
