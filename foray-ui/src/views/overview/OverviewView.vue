@@ -14,6 +14,7 @@
  *   - 隐藏/显示：卡片右上角「⋯」或页头「布局」；顺序与隐藏都持久化；「重置布局」需点两次确认。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import TodayActions from './TodayActions.vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -364,7 +365,7 @@ function onHandleDrop() {
 const router = useRouter()
 const userStore = useUserStore()
 
-const todoRange = ref<'week' | 'today'>('week')
+const todoRange = ref<'week' | 'today'>('today')
 const todoOptions = [
   { label: '本周', value: 'week' },
   { label: '今天', value: 'today' },
@@ -387,7 +388,7 @@ function goApprovalCenter() {
   void router.push({ path: '/procurement', query: { businessStatus: '1,2' } })
 }
 
-const now = new Date()
+const now = new Date(new Date().toLocaleString('sv-SE', {timeZone:'Asia/Shanghai'}).replace(' ', 'T'))
 const todayIso = toISODate(now)
 const weekStart = startOfWeek(now)
 const weekEnd = addDays(weekStart, 6)
@@ -1070,7 +1071,8 @@ const gridStyle = computed(() => {
       :notice="`${accountName}的账号，${formatWeekday(weekStart)}到${formatWeekday(weekEnd)}`"
     >
       <template #actions>
-        <RouterLink to="/attendance" class="overview__link">看考勤</RouterLink>
+        <TodayActions :today="todayIso" @punched="loadWeek" />
+        <RouterLink :to="{path:'/attendance',query:{weekStart:toISODate(weekStart)}}" class="overview__link">看本周缺口</RouterLink>
         <RouterLink to="/procurement" class="overview__link">看采购</RouterLink>
         <OverviewMenu scope="page" :hidden="layout.hidden" @toggle="toggleCard" @reset="resetLayout" />
       </template>

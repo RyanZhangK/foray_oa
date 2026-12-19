@@ -74,7 +74,10 @@ function onResize() {
   viewportWidth.value = window.innerWidth
 }
 
-const weekOffset = ref(0)
+import { useRoute } from 'vue-router'
+const requested = String(useRoute().query.weekStart ?? '')
+const monday = new Date(`${requested}T00:00:00`)
+const weekOffset = ref(/^\d{4}-\d{2}-\d{2}$/.test(requested) && monday.getDay()===1 ? Math.round((monday.getTime()-startOfWeek(new Date()).getTime())/604800000):0)
 const loading = ref(false)
 const week = ref<AttendanceWeekVO | null>(null)
 /** 周数据加载失败过：区分"还没加载 / 真的没有"两种空态文案 */
