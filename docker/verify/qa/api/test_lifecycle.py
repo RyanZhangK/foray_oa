@@ -223,8 +223,35 @@ secs(aid8); time.sleep(0.2)
 # qa9009: dept 9004 'QA三部' leader_user_id=NULL, 父部门 9002 'QA二部' 负责人 9008; role data_scope=3 (DEPT).
 # 独立回归：真实业务状态/分配（app.dept_leader_user_id、BPM 任务 assignee、变量 deptLeaderUserId、ACT_RU_TASK），
 # 且不得放宽 9002/9005 的读范围、不得污染 9002 待办或 138 总量。
+# 先清理 L01–L54 产生的本部门测试单，并确认 138 基线后再断言：否则 9002/9005 会读到 100+ 测试单，L61 必红。
+cleanup_lifecycle()
+prep_pid = one("SELECT process_instance_id FROM foray_procurement_application WHERE id=30001")
 todo9002_before = todo_ids(9002)
 todo9008_before = todo_ids(9008)
+for _ in range(50):  # 等 BPM 把 L54 取消的任务移出 9002 待办，只留 30001 的浏览器前置任务
+    t_prep = find_task(9002, prep_pid) if prep_pid not in (None, 'NULL') else None
+    todo9002_before = todo_ids(9002)
+    todo9008_before = todo_ids(9008)
+    if t_prep is not None and len(todo9002_before or []) == 1 and len(todo9008_before or []) == 0:
+        break
+    time.sleep(0.2)
+prep_stats = {}
+for u in (9001, 9002, 9003, 9004, 9005, 9007):
+    rp = call("GET", "/foray/procurement/application/statistics", token=T[u])
+    prep_stats[u] = str((rp.get("data") or {}).get("totalCount")) if ok(rp) else None
+rp2p = call("GET", "/foray/procurement/application/page", token=T[9002], params={"pageNo": 1, "pageSize": 100})
+rp5p = call("GET", "/foray/procurement/application/page", token=T[9005], params={"pageNo": 1, "pageSize": 100})
+check("L54b t47 前置：清理 L01–L54 测试单后 138 基线 = 138 单/276 项、无 >30138 残留、五身份 60/100/138/138/100、9007=38、9002/9005 读 100；9002 预置待办非空（30001 任务）且 9008 待办为空",
+      one("SELECT COUNT(*) FROM foray_procurement_application WHERE deleted=0") == '138'
+      and one("SELECT COUNT(*) FROM foray_procurement_item") == '276'
+      and one("SELECT COUNT(*) FROM foray_procurement_application WHERE id>30138") == '0'
+      and one("SELECT COUNT(*) FROM foray_procurement_item WHERE application_id>30138") == '0'
+      and prep_stats.get(9001) == '60' and prep_stats.get(9002) == '100' and prep_stats.get(9003) == '138'
+      and prep_stats.get(9004) == '138' and prep_stats.get(9005) == '100' and prep_stats.get(9007) == '38'
+      and str((rp2p.get("data") or {}).get("total")) == '100' and str((rp5p.get("data") or {}).get("total")) == '100'
+      and prep_pid not in (None, 'NULL') and len(todo9002_before or []) >= 1 and find_task(9002, prep_pid) is not None
+      and len(todo9008_before or []) == 0,
+      (prep_stats, prep_pid, todo9002_before, todo9008_before))
 r = create_app("生命周期9-上级审批", uid=9009); aid9 = r.get("data")
 check("L55 9009 (dept 9004 no dept leader) create draft ok", ok(r) and isinstance(aid9, int), (r.get("code"), r.get("msg")))
 time.sleep(0.2)
@@ -288,14 +315,15 @@ check("L64 after cleanup: 138 applications, five identities totals 60/100/138/13
       and stats.get(9001)=='60' and stats.get(9002)=='100' and stats.get(9003)=='138'
       and stats.get(9004)=='138' and stats.get(9005)=='100' and stats.get(9007)=='38',
       stats)
-check("L65 todo data uncorrupted: 9002 todo set equals pre-regression baseline (incl. browser pre-seeded task), 9008 todo empty",
-      ids9002==todo9002_before and ids9008==todo9008_before, (ids9002, todo9002_before, ids9008, todo9008_before))
-check("L66 fixture identities: 9001 SELF(5), 9007 dept identity(2), 9009 scope=3 on leaderless dept 9004 whose parent 9002 leader is 9008",
+check("L65 todo data uncorrupted: 9002 todo baseline non-empty and equals pre-regression set (incl. browser pre-seeded 30001 task), 9008 todo empty",
+      len(todo9002_before or [])>=1 and len(ids9002 or [])>=1 and ids9002==todo9002_before and ids9008==todo9008_before,
+      (todo9002_before, ids9002, ids9008))
+check("L66 fixture identities: 9001 SELF(5), 9007 dept identity(2), 9009 scope=3 on leaderless dept 9004 (parent 9002, leader 9008); dept tree parent relation 9004->9002->root",
       sql("SELECT GROUP_CONCAT(CONCAT(id,':',data_scope) ORDER BY id) FROM system_role WHERE id IN (9001,9007,9009)")=='9001:5,9007:2,9009:3'
-      and one("SELECT leader_user_id FROM system_dept WHERE id=9004")=='NULL'
+      and one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9004")=='9002:NULL'
       and one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9002")=='0:9008',
       (sql("SELECT GROUP_CONCAT(CONCAT(id,':',data_scope) ORDER BY id) FROM system_role WHERE id IN (9001,9007,9009)"),
-       one("SELECT leader_user_id FROM system_dept WHERE id=9004"), one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9002")))
+       one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9004"), one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9002")))
 
 print("CREATED_IDS="+",".join(str(x) for x in created))
 nf=save_results("results_lifecycle.json")
