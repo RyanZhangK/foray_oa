@@ -4,12 +4,11 @@
 - 环境：**GitHub Actions ubuntu runner + 临时 Docker Compose 项目**（独立 project name / 卷 / 端口，合成数据，
   只读权限，无生产配置/secrets，不部署）。本地只做静态校验与工具链验证；本机没有 Docker daemon 权限时，
   不得用本地结果替代容器实测。
-- 状态：**待证（隔离构建待重跑）**。截至 2026-12-19，本机 `docker compose config -q` 通过（基础模板与 NAS 覆盖层）；
-  Docker 构建/启动/恢复演练未在本机执行（无 Docker daemon 权限）。Actions run `50467423686`（`88c93bf`）已跑到
-  「后端镜像干净构建（验收命令）」并失败：Dockerfile 构建阶段未把根 `lombok.config` 拷入容器，`accessors.chain=true`
-  失效导致链式 setter 编译报错（`void cannot be dereferenced`）。已修复 Dockerfile；重跑 run `50480830333`（`a187032`）已通过镜像构建与 Compose 健康检查，
-  演练因 `01-yudao-bpm-schema.sql` 的 `ERROR 1118 Row size too large` 失败（已改为 text），待再次重推重跑；
-  历史 run 不替代本次。
+- 状态：**OA-19 隔离验证通过（run `50482521112`，head `3e6fc32`）**。干净构建、后端镜像、前端镜像、版本清单、
+  Compose 隔离栈（4 容器 `healthy`）、备份恢复、迁移幂等/回滚与失败回滚均通过，演练日志 `DRILL_OK`。
+  历史失败与修复保留在 §4.2；workflow 的 `BUILD_TIME` 原使用不存在的 `github.run_started_at` 上下文导致清单
+  `build_time` 为空、镜像 `created` 标签为空，已改为运行期 UTC 时间并待重推取得带时间戳的最终证据。
+  OA-01/02 的轮换/HTTPS 实际核验仍需另行授权，见 `security-baseline-checklist.md`。
 
 ## 1. 自动验证入口
 
@@ -133,10 +132,10 @@
 | shell 脚本语法 | 通过 | `bash -n docker/fetch-platform-schema.sh docker/verify/release-drill.sh` |
 | init 副本一致性 | 通过 | 六个 `foray_*.sql` 与 `sql/mysql/` `cmp` 无差异（2026-12-19） |
 | 脱敏 | 通过（仓库当前树） | `.env.nas.example` 无真实地址/主机名/路径；README 用 `<NAS_HOST>`/`<server-host>`/`/path/to/foray-oa` 占位；见 `security-baseline-checklist.md` B4/B5 |
-| Docker 镜像构建 | **通过（Actions 隔离）** | run `50480830333`（`a187032`）step「后端镜像干净构建（验收命令）」、版本标签构建与前端镜像构建均成功；本机 Docker daemon 权限仍被拒 |
-| Compose 栈启动/健康检查 | **通过（Actions 隔离）** | run `50480830333` 临时 Compose 项目 4 容器均 `healthy`，见 `container-health.txt`/`compose-ps.txt` |
-| 备份恢复/迁移/失败回滚 | **待证（隔离环境）** | run `50480830333` 演练失败于 BPM 自动部署校验（`01-yudao-bpm-schema.sql` 行宽 `ERROR 1118`，后续 foray 表未建）；已改 text，待重跑 |
-| GitHub Actions 实跑 | **待证（构建/健康已过，演练失败已修）** | run `50480830333` 构建与 Compose 健康通过，演练失败；修复 `01-yudao-bpm-schema.sql` 后待重推重跑 |
+| Docker 镜像构建 | **通过（Actions 隔离）** | run `50482521112`（`3e6fc32`）step「后端镜像干净构建（验收命令）」、版本标签构建与前端镜像构建均成功；本机 Docker daemon 权限仍被拒 |
+| Compose 栈启动/健康检查 | **通过（Actions 隔离）** | run `50482521112` 临时 Compose 项目 4 容器均 `healthy`，见 `container-health.txt`/`compose-ps.txt` |
+| 备份恢复/迁移/失败回滚 | **通过（Actions 隔离）** | run `50482521112` 的 `recovery-drill.log`：全库备份/恢复核对、UP 幂等、DOWN/再 UP、失败注入后 DOWN、旧镜像回退、最终恢复均通过，`DRILL_OK` |
+| GitHub Actions 实跑 | **通过（run 50482521112）** | job 12m44s success；artifact `release-verify-50482521112-1`；`BUILD_TIME` 修正待下一次 verify 重跑 |
 | OA-01/02 环境核验（轮换/HTTPS） | **待核** | 见 `security-baseline-checklist.md`；需另行授权在目标环境执行 |
 
 ### 4.1 脱敏扫描（2026-12-19，当前工作树）
@@ -169,9 +168,14 @@ grep -nE '([0-9]{1,3}\.){3}[0-9]{1,3}|/home/|/Users/|/volume[0-9]?/' $FILES | gr
   的 `varchar(5000/10000)` 在 utf8mb4 下整行超过 65535 字节），导致 `bpm_process_definition_info` 及后续 `foray_*.sql`
   未建表；server 日志 `Table 'foray_oa.bpm_process_definition_info' doesn't exist`、`foray_schedule_reminder` 不存在。
 - 修复：`docker/mysql/init/01-yudao-bpm-schema.sql` 将 `form_fields`、`simple_model` 改为 `text`（语义不变，大字段行外存储），
-  并在 `docker/mysql/init/README.md` 记录原因；待重新推送 verify 分支重跑恢复/迁移/失败回滚演练。
+  并在 `docker/mysql/init/README.md` 记录原因。
+- run `50482521112`（head `3e6fc32`，`verify/issue-5`）：**success**，job 12m44s。后端测试/打包、前端 ci/typecheck/lint/build、
+  后端镜像干净构建与版本标签构建、前端镜像、compose 校验、平台表 SHA256 校验、隔离栈启动、恢复/迁移/失败回滚演练全部通过；
+  `recovery-drill.log` 输出 `DRILL_OK`，4 容器 `healthy`，`version-manifest.txt` 记录 commit/jar/前端包/镜像摘要；
+  artifact `release-verify-50482521112-1`。该 run 的 `build_time` 为空（workflow 引用了不存在的 `github.run_started_at`），
+  已在 workflow 改为运行期 UTC 并列入待重跑项。
 
-**发布门禁结论：未通过（待证）**。本文件不把静态配置、脚本存在或历史成功记录当作运行证据。
-补证条件：Captain 将本分支推送到 `verify/**` / `verify-*`（或手动触发 `release-verify`），在 Actions 的隔离环境取得
-当次 run 的 artifact；确认 `compose-up` 成功、容器全部 healthy、`recovery-drill.log` 全部步骤通过、
-失败回滚步骤被预期捕获且旧版本数据可读、版本清单齐全。没有当次证据前，容器/DB 相关验收项保持`待证`。
+**OA-19 发布验证结论：通过（run `50482521112`）**。隔离干净构建、4 容器健康检查、备份恢复、迁移幂等/回滚、
+失败回滚与版本清单均有当次 artifact 为证；本文件不把静态配置、脚本存在或历史成功记录当作运行证据。
+**整体 #5 发布门禁仍以契约 §7 为准**：OA-01/02 的凭据轮换与 HTTPS 实际核验需另行授权，t5 独立验证及后续评审尚未完成，
+因此本文件不宣称整个发布门禁已通过。

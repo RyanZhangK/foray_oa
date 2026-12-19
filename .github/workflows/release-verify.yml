@@ -22,7 +22,6 @@ jobs:
     timeout-minutes: 90
     env:
       PROJECT: foray-verify-${{ github.run_id }}-${{ github.run_attempt }}
-      BUILD_TIME: ${{ github.run_started_at }}
       ENV_FILE: ${{ github.workspace }}/.env.verify
       COMPOSE_PROJECT_NAME: foray-verify-${{ github.run_id }}-${{ github.run_attempt }}
       EVIDENCE_DIR: ${{ github.workspace }}/artifacts
@@ -63,8 +62,10 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p artifacts
+          UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "BUILD_TIME=$UTC" >> "$GITHUB_ENV"
           {
-            echo "utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "utc=$UTC"
             echo "runner=$RUNNER_OS $RUNNER_NAME"
             echo "commit=$(git rev-parse HEAD)"
             echo "branch=$(git rev-parse --abbrev-ref HEAD)"
