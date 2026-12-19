@@ -110,6 +110,12 @@ public class BpmTaskRespVO {
         @Schema(description = "流程定义的编号", requiredMode = Schema.RequiredMode.REQUIRED, example = "2048")
         private String processDefinitionId;
 
+        @Schema(description = "流程定义键，供业务路由白名单匹配")
+        private String processDefinitionKey;
+
+        @Schema(description = "业务编号，查询业务详情时仍须独立鉴权")
+        private String businessKey;
+
         @Schema(description = "流程摘要", example = "[]")
         private List<KeyValue<String, String>> summary; // 只有流程表单，才有摘要！
 
