@@ -1,0 +1,191 @@
+name: Issue 5 QA 隔离验证
+
+# 仅 verify/issue-5 push 触发；复用 release-verify 的临时 Compose 约定：
+# ubuntu runner、独立 project/卷/容器名前缀、仅合成随机口令、无 secrets、不部署、不接触生产。
+# 只读权限；证据只上传白名单脱敏文件；job 结束清理容器/卷/网络/镜像/临时 env。
+on:
+  push:
+    branches: ["verify/issue-5"]
+
+permissions:
+  contents: read
+
+concurrency:
+  # 与 release-verify 共用固定端口(18080/48080/3307)与镜像 tag，必须串行，防止并发抢端口/覆盖镜像。
+  group: release-verify
+  cancel-in-progress: false
+
+jobs:
+  qa:
+    name: 隔离栈 QA（API/DB + 浏览器）
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PROJECT: foray-qa-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_PROJECT_NAME: foray-qa-${{ github.run_id }}-${{ github.run_attempt }}
+      ENV_FILE: ${{ github.workspace }}/.env.qa
+      EVIDENCE_DIR: ${{ github.workspace }}/artifacts/qa
+      FORAY_API_URL: http://127.0.0.1:48080
+      FORAY_UI_URL: http://127.0.0.1:18080
+
+    steps:
+      - name: 检出代码（干净工作区）
+        uses: actions/checkout@v4
+
+      - name: 清理未跟踪文件（干净构建前提）
+        run: |
+          git status --porcelain
+          git clean -ffdx
+          git rev-parse --abbrev-ref HEAD
+          git rev-parse HEAD
+
+      - name: 安装 JDK 17 / Maven
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: 安装 Maven 3.9.11（与契约固定版本一致）
+        run: |
+          curl -fsSL https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz -o /tmp/apache-maven-3.9.11-bin.tar.gz
+          tar -xzf /tmp/apache-maven-3.9.11-bin.tar.gz -C /opt
+          echo "/opt/apache-maven-3.9.11/bin" >> "$GITHUB_PATH"
+          /opt/apache-maven-3.9.11/bin/mvn -v
+
+      - name: 安装 Node 20（浏览器验收脚本使用）
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 安装 QA 宿主机依赖（MySQL 客户端 / 中文字体 / Chrome）
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y default-mysql-client fonts-noto-cjk
+          if ! command -v google-chrome >/dev/null 2>&1 \
+            && ! command -v google-chrome-stable >/dev/null 2>&1 \
+            && ! command -v chromium >/dev/null 2>&1 \
+            && ! command -v chromium-browser >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+            sudo apt-get install -y /tmp/google-chrome.deb
+          fi
+          mysql --version
+          if command -v google-chrome >/dev/null 2>&1; then CHROME_BIN="$(command -v google-chrome)"
+          elif command -v google-chrome-stable >/dev/null 2>&1; then CHROME_BIN="$(command -v google-chrome-stable)"
+          elif command -v chromium >/dev/null 2>&1; then CHROME_BIN="$(command -v chromium)"
+          else CHROME_BIN="$(command -v chromium-browser)"; fi
+          "$CHROME_BIN" --version
+          echo "BROWSER_CHROME_BIN=$CHROME_BIN" >> "$GITHUB_ENV"
+
+      - name: 记录工具链版本
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/qa
+          UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "BUILD_TIME=$UTC" >> "$GITHUB_ENV"
+          echo "utc=$UTC"
+          echo "runner=$RUNNER_OS $RUNNER_NAME"
+          echo "commit=$(git rev-parse HEAD)"
+          echo "branch=$(git rev-parse --abbrev-ref HEAD)"
+          echo "node=$(node -v)"
+          echo "npm=$(npm -v)"
+          java -version 2>&1
+          mvn -v
+          docker --version
+          docker compose version
+
+      - name: 后端打包（QA 业务验证镜像）
+        run: |
+          set -o pipefail
+          mvn -B -ntp -pl foray-server -am -DskipTests package 2>&1 | tail -n 60
+
+      - name: 前端/后端镜像构建（当前提交）
+        run: |
+          set -o pipefail
+          docker build --build-arg BUILD_REVISION="${GITHUB_SHA}" --build-arg BUILD_TIME="${BUILD_TIME}" \
+            -t foray-oa-server:local . 2>&1 | tail -n 80
+          docker build -t foray-oa-ui:local ./foray-ui 2>&1 | tail -n 80
+
+      - name: 下载平台表 SQL（固定 commit + SHA256 校验）
+        run: |
+          set -o pipefail
+          bash docker/fetch-platform-schema.sh 2>&1 | tail -n 20
+
+      - name: 生成隔离环境变量（仅合成随机口令，不落证据）
+        run: |
+          {
+            echo "FORAY_CONTAINER_PREFIX=foray-qa-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-"
+            echo "FORAY_DB_NAME=foray_oa"
+            echo "FORAY_DB_USERNAME=foray"
+            echo "FORAY_DB_PASSWORD=$(openssl rand -hex 24)"
+            echo "MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24)"
+            echo "FORAY_REDIS_PASSWORD=$(openssl rand -hex 24)"
+            echo "FORAY_HTTP_BIND=127.0.0.1"
+            echo "FORAY_HTTP_PORT=18080"
+            echo "FORAY_SERVER_BIND=127.0.0.1"
+            echo "FORAY_SERVER_PORT=48080"
+            echo "FORAY_MYSQL_BIND=127.0.0.1"
+            echo "FORAY_MYSQL_PORT=3307"
+            echo "SPRING_PROFILES_ACTIVE=nas"
+            echo "FORAY_XXL_JOB_ENABLED=false"
+            echo "FORAY_IN_PROCESS_JOB_ENABLED=true"
+          } > "$ENV_FILE"
+          chmod 600 "$ENV_FILE"
+          docker compose -p "$PROJECT" --env-file "$ENV_FILE" config -q
+          echo "隔离 compose config -q 通过（project=$PROJECT）"
+
+      - name: 启动临时 Compose 项目（独立 project/卷/端口）
+        run: |
+          set -o pipefail
+          docker compose -p "$PROJECT" --env-file "$ENV_FILE" up -d --no-build --wait --wait-timeout 600 2>&1 | tail -n 80
+
+      - name: 运行 QA（等待 healthy/BPM 后依次 API/DB、浏览器验收）
+        run: |
+          set -o pipefail
+          bash docker/verify/qa/run.sh
+
+      - name: 采集栈状态（失败也采集，仅脱敏元数据）
+        if: always()
+        run: |
+          mkdir -p "$EVIDENCE_DIR/api"
+          if [ -f "$ENV_FILE" ]; then
+            docker compose -p "$PROJECT" --env-file "$ENV_FILE" ps -a > "$EVIDENCE_DIR/api/stack-status.log" 2>&1 || true
+            for svc in mysql redis server ui; do
+              cid="$(docker compose -p "$PROJECT" --env-file "$ENV_FILE" ps -q "$svc" 2>/dev/null || true)"
+              if [ -n "$cid" ]; then
+                docker inspect -f '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} image={{.Config.Image}}' "$cid" >> "$EVIDENCE_DIR/api/stack-status.log" 2>&1 || true
+              fi
+            done
+          fi
+
+      - name: 上传白名单证据（失败也上传；不传 env/原始服务日志）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue5-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/qa/api/*.log
+            artifacts/qa/api/results_*.json
+            artifacts/qa/browser/report.md
+            artifacts/qa/browser/report.json
+            artifacts/qa/browser/console.log
+            artifacts/qa/browser/shots/*.png
+            artifacts/qa/browser/screenshots/*.png
+            artifacts/qa/migration.log
+            artifacts/qa/recovery.log
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: 清理临时 Compose 项目、镜像与临时 env
+        if: always()
+        run: |
+          if [ -f "$ENV_FILE" ]; then
+            docker compose -p "$PROJECT" --env-file "$ENV_FILE" down -v --remove-orphans || true
+          fi
+          docker ps -aq --filter "name=foray-qa-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" | xargs -r docker rm -f || true
+          for pattern in 'qa-mutex-' 'qa-sched-'; do
+            docker ps -aq --filter "name=$pattern" | xargs -r docker rm -f || true
+          done
+          docker image rm -f foray-oa-server:local foray-oa-ui:local >/dev/null 2>&1 || true
+          rm -f "$ENV_FILE" docker/mysql/init/00-yudao-schema.sql
