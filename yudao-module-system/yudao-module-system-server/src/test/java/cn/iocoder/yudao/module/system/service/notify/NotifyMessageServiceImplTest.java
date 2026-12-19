@@ -78,6 +78,10 @@ public class NotifyMessageServiceImplTest extends BaseDbUnitTest {
             o.setTemplateType(10);
             o.setCreateTime(buildTime(2022, 1, 2));
             o.setTemplateParams(randomTemplateParams());
+            // OA-18：历史消息没有分类/深链，读取时保持为空（不伪造）
+            o.setCategory(null);
+            o.setBusinessType(null);
+            o.setBusinessId(null);
         });
         notifyMessageMapper.insert(dbNotifyMessage);
         // 测试 userId 不匹配
@@ -109,8 +113,13 @@ public class NotifyMessageServiceImplTest extends BaseDbUnitTest {
     @Test
     public void testGetNotifyMessage() {
         // mock 数据
-        NotifyMessageDO dbNotifyMessage = randomPojo(NotifyMessageDO.class,
-                o -> o.setTemplateParams(randomTemplateParams()));
+        NotifyMessageDO dbNotifyMessage = randomPojo(NotifyMessageDO.class, o -> {
+            o.setTemplateParams(randomTemplateParams());
+            // OA-18：历史消息没有分类/深链，读取时保持为空（不伪造）
+            o.setCategory(null);
+            o.setBusinessType(null);
+            o.setBusinessId(null);
+        });
         notifyMessageMapper.insert(dbNotifyMessage);
         // 准备参数
         Long id = dbNotifyMessage.getId();
@@ -129,6 +138,10 @@ public class NotifyMessageServiceImplTest extends BaseDbUnitTest {
             o.setReadStatus(true);
             o.setCreateTime(buildTime(2022, 1, 2));
             o.setTemplateParams(randomTemplateParams());
+            // OA-18：历史消息没有分类/深链，读取时保持为空（不伪造）
+            o.setCategory(null);
+            o.setBusinessType(null);
+            o.setBusinessId(null);
         });
         notifyMessageMapper.insert(dbNotifyMessage);
         // 测试 userId 不匹配
@@ -162,6 +175,10 @@ public class NotifyMessageServiceImplTest extends BaseDbUnitTest {
             o.setUserType(UserTypeEnum.ADMIN.getValue());
             o.setReadStatus(false);
             o.setTemplateParams(randomTemplateParams());
+            // OA-18：历史消息没有分类/深链，读取时保持为空（不伪造）
+            o.setCategory(null);
+            o.setBusinessType(null);
+            o.setBusinessId(null);
         });
         notifyMessageMapper.insert(dbNotifyMessage);
         // 测试 userId 不匹配
