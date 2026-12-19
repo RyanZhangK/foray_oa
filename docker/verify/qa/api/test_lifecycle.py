@@ -278,10 +278,15 @@ todo9002_before = base["todo"][9002]
 todo9008_before = base["todo"][9008]
 def t47_exp_stats(all_delta):
     """t47 阶段期望统计：全量身份 9003/9004（ALL）随 aid9 存在 +all_delta（totalCount 含全部状态）；
-    其余身份 9001(SELF)/9002/9005(dept 9001)/9007/9008(dept 9002) 范围不含 dept 9004 → 与 base 相同。"""
+    其余身份 9001(SELF)/9002/9005(dept 9001)/9007/9008(dept 9002) 范围不含 dept 9004 → 与 base 相同。
+    基线异常（None/非数字字符串，例如接口失败）不崩溃：写入哨兵 'BASELINE_INVALID'，使阶段断言明确失败。"""
     e = dict(base["stats"])
     for u in (9003, 9004):
-        e[u] = str(int(e[u]) + all_delta)
+        v = base["stats"].get(u)
+        if isinstance(v, str) and v.isdigit():
+            e[u] = str(int(v) + all_delta)
+        else:
+            e[u] = "BASELINE_INVALID"
     return e
 check("L54b t47 场景隔离基线：清理 L01–L54 测试单后 = 138 单/276 项、无 >30138 残留；五身份 60/100/138/138/100、9007=38、9008=38；9002/9005/9008 读 100/100/38；9002 预置待办非空（30001 任务）且 9008 待办为空",
       base["apps"] == '138' and base["items"] == '276' and base["apps_extra"] == '0' and base["items_extra"] == '0'
@@ -292,6 +297,9 @@ check("L54b t47 场景隔离基线：清理 L01–L54 测试单后 = 138 单/276
       and prep_pid not in (None, 'NULL') and len(base["todo"][9002] or []) >= 1 and find_task(9002, prep_pid) is not None
       and len(base["todo"][9008] or []) == 0,
       (base, prep_pid))
+check("L54c t47 基线统计可解析：9003/9004 为数字字符串，阶段增量断言（+1）成立；基线异常时明确失败而非崩溃",
+      all(isinstance(base["stats"].get(u), str) and base["stats"][u].isdigit() for u in (9003, 9004)),
+      (base["stats"].get(9003), base["stats"].get(9004)))
 r = create_app("生命周期9-上级审批", uid=9009); aid9 = r.get("data")
 check("L55 9009 (dept 9004 no dept leader) create draft ok", ok(r) and isinstance(aid9, int), (r.get("code"), r.get("msg")))
 time.sleep(0.2)
@@ -314,6 +322,7 @@ check("L56b 阶段隔离（草稿）：9001/9002/9005/9007/9008 统计、9002/90
       snap_d["stats"] == t47_exp_stats(1) and snap_d["pages"] == base["pages"] and snap_d["todo"] == base["todo"],
       (snap_d["stats"], base["stats"], snap_d["pages"], snap_d["todo"]))
 p9 = None
+r = {}
 if aid9:
     r = call("POST","/foray/procurement/application/submit",token=T[9009],body={"id":aid9,"reason":"QA上级审批-中文"})
     p9 = r.get("data")
@@ -373,6 +382,19 @@ if p9:
               ok(st9) and str(st9["data"].get("totalCount"))=='1' and str(st9["data"].get("inFlightCount"))=='0'
               and str(st9["data"].get("approvedCount"))=='1' and str(st9["data"].get("approvedAmount"))=='54.68',
               st9.get("data"))
+    else:
+        check("L62 9008 (parent leader) approve ok: 审批闭环失败——deptLeaderApprove 任务缺失（t9 为空），无法执行 9008 审批", False, p9)
+        check("L62b 阶段隔离（已审批）: 审批闭环失败——无任务可审批", False, p9)
+        check("L63 9009 scope=3 statistics after approval: 审批闭环失败——未进入已审批阶段", False, p9)
+else:
+    check("L58 after submit: 审批闭环失败——submit 未返回真实 pid，无法核验 deptLeaderApprove 指派/流程变量", False, (r.get("code"), r.get("msg"), p9))
+    check("L59 9008 (parent dept leader) todo sees the task: 审批闭环失败——无 pid，无法核验 9008 待办", False, p9)
+    check("L59b 阶段隔离（在途）: 审批闭环失败——无 pid，未进入在途阶段", False, p9)
+    check("L60 9009 scope=3 reads own dept only: 审批闭环失败——无 pid", False, p9)
+    check("L61 scope=3 isolation: 审批闭环失败——无 pid", False, p9)
+    check("L62 9008 (parent leader) approve ok: 审批闭环失败——无 pid，无法执行 9008 审批", False, p9)
+    check("L62b 阶段隔离（已审批）: 审批闭环失败——无 pid，未进入已审批阶段", False, p9)
+    check("L63 9009 scope=3 statistics after approval: 审批闭环失败——无 pid，无法验证已审批统计", False, p9)
 
 # ===== t47 invariants: 清理本场景测试单后，138 总量/原五身份/9007 部门身份/待办基线均回到 base =====
 cleanup_lifecycle()
