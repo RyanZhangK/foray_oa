@@ -64,7 +64,7 @@ const definition = computed(
     >
     <!-- @vue-generic {Row} -->
     <WorkPage v-slot="{ row }" :path="'/bpm/' + box[2]" :version="version" :by-task="box[0] !== 'mine'">
-      <el-button link type="primary" @click="select(row)"
+      <el-button :data-task-id="row.id" link type="primary" @click="select(row)"
         >{{ row.processInstance?.name ?? row.processInstanceName ?? row.name }} #{{ row.id }}</el-button
       >{{ row.name }} {{ row.assigneeUser?.nickname }}
     </WorkPage>
