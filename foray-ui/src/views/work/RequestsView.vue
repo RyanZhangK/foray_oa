@@ -44,6 +44,10 @@ const {
   () => (id.value ? get<Entry>(root + 'get', { id: id.value }) : Promise.resolve(false as const)),
   () => id.value,
 )
+/** 重提回填：日期选择器的 value-format 是 `YYYY-MM-DD HH:mm:ss`（空格），与 normalizeDateTime 的 T 形不同 */
+function formDateTime(value: Parameters<typeof normalizeDateTime>[0]) {
+  return normalizeDateTime(value).replace('T', ' ')
+}
 function open(type: Draft['type'], old?: Entry) {
   failure.value = ''
   draft.value = {
@@ -51,10 +55,10 @@ function open(type: Draft['type'], old?: Entry) {
     originalId: old?.id,
     reason: old?.reason ?? '',
     ...(type === 'LEAVE'
-      ? { startTime: normalizeDateTime(old?.startTime), endTime: normalizeDateTime(old?.endTime) }
+      ? { startTime: formDateTime(old?.startTime), endTime: formDateTime(old?.endTime) }
       : {
           punchTime:
-            normalizeDateTime(old?.punchTime) || (route.query.date ? `${route.query.date} 09:00:00` : ''),
+            formDateTime(old?.punchTime) || (route.query.date ? `${route.query.date} 09:00:00` : ''),
           punchType: old?.punchType ?? 1,
           punchId: old?.punchId,
         }),
