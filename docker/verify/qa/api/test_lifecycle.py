@@ -252,9 +252,9 @@ cleanup_lifecycle()
 # 分场景隔离并明确基线：进入前清理 L01–L54 测试单、等 BPM 收敛，抓取显式基线 base（138 数据量/五身份+9007 统计/
 # 9002/9005/9008 读范围/9002+9008 待办集合）；场景内各阶段只与 base 比对，结束后清理并逐项回到 base。
 def t47_snapshot():
-    """t47 基线快照：138 数据量、五身份+9007 统计、9002/9005/9008 读范围、9002/9008 待办集合。"""
+    """t47 基线快照：138 数据量、五身份+9007+9008 统计、9002/9005/9008 读范围、9002/9008 待办集合。"""
     s = {"stats": {}, "pages": {}, "todo": {}}
-    for u in (9001, 9002, 9003, 9004, 9005, 9007):
+    for u in (9001, 9002, 9003, 9004, 9005, 9007, 9008):
         rp = call("GET", "/foray/procurement/application/statistics", token=T[u])
         s["stats"][u] = str((rp.get("data") or {}).get("totalCount")) if ok(rp) else None
     for u in (9002, 9005, 9008):
@@ -276,10 +276,18 @@ for _ in range(50):  # 等 BPM 把 L54 取消的任务移出 9002 待办，只�
 base = t47_snapshot()
 todo9002_before = base["todo"][9002]
 todo9008_before = base["todo"][9008]
-check("L54b t47 场景隔离基线：清理 L01–L54 测试单后 = 138 单/276 项、无 >30138 残留；五身份 60/100/138/138/100、9007=38；9002/9005/9008 读 100/100/38；9002 预置待办非空（30001 任务）且 9008 待办为空",
+def t47_exp_stats(all_delta):
+    """t47 阶段期望统计：全量身份 9003/9004（ALL）随 aid9 存在 +all_delta（totalCount 含全部状态）；
+    其余身份 9001(SELF)/9002/9005(dept 9001)/9007/9008(dept 9002) 范围不含 dept 9004 → 与 base 相同。"""
+    e = dict(base["stats"])
+    for u in (9003, 9004):
+        e[u] = str(int(e[u]) + all_delta)
+    return e
+check("L54b t47 场景隔离基线：清理 L01–L54 测试单后 = 138 单/276 项、无 >30138 残留；五身份 60/100/138/138/100、9007=38、9008=38；9002/9005/9008 读 100/100/38；9002 预置待办非空（30001 任务）且 9008 待办为空",
       base["apps"] == '138' and base["items"] == '276' and base["apps_extra"] == '0' and base["items_extra"] == '0'
       and base["stats"].get(9001) == '60' and base["stats"].get(9002) == '100' and base["stats"].get(9003) == '138'
       and base["stats"].get(9004) == '138' and base["stats"].get(9005) == '100' and base["stats"].get(9007) == '38'
+      and base["stats"].get(9008) == '38'
       and base["pages"].get(9002) == '100' and base["pages"].get(9005) == '100' and base["pages"].get(9008) == '38'
       and prep_pid not in (None, 'NULL') and len(base["todo"][9002] or []) >= 1 and find_task(9002, prep_pid) is not None
       and len(base["todo"][9008] or []) == 0,
@@ -288,15 +296,23 @@ r = create_app("生命周期9-上级审批", uid=9009); aid9 = r.get("data")
 check("L55 9009 (dept 9004 no dept leader) create draft ok", ok(r) and isinstance(aid9, int), (r.get("code"), r.get("msg")))
 time.sleep(0.2)
 a9 = app(aid9) if aid9 else None
-par9 = one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9004")
-parleader9 = one("SELECT leader_user_id FROM system_dept WHERE id=(SELECT parent_id FROM system_dept WHERE id=9004)")
+par9 = one("SELECT CONCAT(IFNULL(parent_id,'NULL'),':',IFNULL(leader_user_id,'NULL')) FROM system_dept WHERE id=9004")
+parleader9 = one("SELECT IFNULL(leader_user_id,'NULL') FROM system_dept WHERE id=(SELECT parent_id FROM system_dept WHERE id=9004)")
 check("L56 draft DB: status0, owner9009, dept9004 (leaderless, parent 9002 leader 9008), leader resolved 9008 = parent dept leader, no pid",
       a9 is not None and a9[2]=='0' and a9[3]=='NULL' and a9[4]=='9004' and a9[5]=='9008' and a9[7]=='9009'
       and par9=='9002:NULL' and parleader9=='9008', (a9, par9, parleader9))
+rd8 = call("GET","/foray/procurement/application/get",token=T[9008],params={"id":aid9}) if aid9 else {}
+rp8b = call("GET","/foray/procurement/application/page",token=T[9008],params={"pageNo":1,"pageSize":100}) if aid9 else {}
+ids8b = [x.get("id") for x in ((rp8b.get("data") or {}).get("list") or [])]
+st8b = call("GET","/foray/procurement/application/statistics",token=T[9008]) if aid9 else {}
+check("L56c 9008 对审批单读范围 = 本部门 9002（role data_scope=3 DEPT_ONLY，不含子部门 9004）：page/统计 total=38 且不含 aid9；get aid9 拒绝 1020000028",
+      aid9 is not None and rd8.get("code")==1020000028 and ok(rp8b) and (rp8b.get("data") or {}).get("total")==38
+      and aid9 not in ids8b and ok(st8b) and str((st8b.get("data") or {}).get("totalCount"))=='38',
+      (rd8.get("code"), (rp8b.get("data") or {}).get("total"), aid9 in ids8b, st8b.get("data")))
 snap_d = t47_snapshot()
-check("L56b 阶段隔离（草稿）：9001–9005/9007 统计、9002/9005/9008 读范围、9002/9008 待办均与基线一致（仅新增 9009 草稿）",
-      snap_d["stats"] == base["stats"] and snap_d["pages"] == base["pages"] and snap_d["todo"] == base["todo"],
-      (snap_d["stats"], snap_d["pages"], snap_d["todo"]))
+check("L56b 阶段隔离（草稿）：9001/9002/9005/9007/9008 统计、9002/9005/9008 读范围、9002/9008 待办与基线一致；全量身份 9003/9004 totalCount 各 +1（139，因新增 9009 草稿）",
+      snap_d["stats"] == t47_exp_stats(1) and snap_d["pages"] == base["pages"] and snap_d["todo"] == base["todo"],
+      (snap_d["stats"], base["stats"], snap_d["pages"], snap_d["todo"]))
 p9 = None
 if aid9:
     r = call("POST","/foray/procurement/application/submit",token=T[9009],body={"id":aid9,"reason":"QA上级审批-中文"})
@@ -315,11 +331,13 @@ if p9:
           find_task(9008,p9) is not None and find_task(9002,p9) is None and todo_ids(9002)==todo9002_before,
           (find_task(9008,p9) is not None, find_task(9002,p9) is not None, todo_ids(9002), todo9002_before))
     snap_s = t47_snapshot()
-    check("L59b 阶段隔离（在途）：9001–9005/9007 统计与 9002/9005/9008 读范围仍等于基线；9002 待办等于基线；9008 待办 = 基线 + 仅 aid9 新任务",
-          snap_s["stats"] == base["stats"] and snap_s["pages"] == base["pages"]
+    t9id = t9[0][0] if t9 else None
+    exp_todo8 = sorted((base["todo"][9008] or []) + ([str(t9id)] if t9id is not None else []))
+    check("L59b 阶段隔离（在途）：9001/9002/9005/9007/9008 统计与 9002/9005/9008 读范围仍等于基线；全量身份 9003/9004 totalCount 各 +1（139）；9002 待办等于基线；9008 待办 = 基线 + 仅 aid9 新任务（t9 为空则判失败，不索引崩溃）",
+          snap_s["stats"] == t47_exp_stats(1) and snap_s["pages"] == base["pages"]
           and snap_s["todo"][9002] == base["todo"][9002]
-          and snap_s["todo"][9008] == sorted((base["todo"][9008] or []) + [str(t9[0][0])]),
-          (snap_s["stats"], snap_s["pages"], snap_s["todo"], base["todo"], t9[0][0] if t9 else None))
+          and t9id is not None and snap_s["todo"][9008] == exp_todo8,
+          (snap_s["stats"], base["stats"], snap_s["pages"], snap_s["todo"], base["todo"], t9id))
     rp9 = call("GET","/foray/procurement/application/page",token=T[9009],params={"pageNo":1,"pageSize":10})
     rows9 = (rp9.get("data") or {}).get("list") or []
     check("L60 9009 scope=3 reads own dept only: total=1 and row id=aid9",
@@ -327,12 +345,15 @@ if p9:
           (rp9.get("code"), (rp9.get("data") or {}).get("total"), [x.get("id") for x in rows9]))
     rp2 = call("GET","/foray/procurement/application/page",token=T[9002],params={"pageNo":1,"pageSize":100})
     rp5 = call("GET","/foray/procurement/application/page",token=T[9005],params={"pageNo":1,"pageSize":100})
+    rp8 = call("GET","/foray/procurement/application/page",token=T[9008],params={"pageNo":1,"pageSize":100})
     ids2 = [x.get("id") for x in ((rp2.get("data") or {}).get("list") or [])]
     ids5 = [x.get("id") for x in ((rp5.get("data") or {}).get("list") or [])]
-    check("L61 scope=3 isolation: 9002/9005 (dept 9001) total still 100 and do not include the dept 9004 app in flight",
+    ids8 = [x.get("id") for x in ((rp8.get("data") or {}).get("list") or [])]
+    check("L61 scope=3 isolation: 9002/9005 (dept 9001) total still 100, 9008 (DEPT_ONLY dept 9002) total still 38; none include the dept 9004 app in flight",
           ok(rp2) and ok(rp5) and (rp2.get("data") or {}).get("total")==100 and (rp5.get("data") or {}).get("total")==100
-          and aid9 not in ids2 and aid9 not in ids5,
-          ((rp2.get("data") or {}).get("total"), (rp5.get("data") or {}).get("total"), aid9 in ids2, aid9 in ids5))
+          and ok(rp8) and (rp8.get("data") or {}).get("total")==38
+          and aid9 not in ids2 and aid9 not in ids5 and aid9 not in ids8,
+          ((rp2.get("data") or {}).get("total"), (rp5.get("data") or {}).get("total"), (rp8.get("data") or {}).get("total"), aid9 in ids2, aid9 in ids5, aid9 in ids8))
     if t9:
         ra = approve(9008, t9[0][0], "上级负责人同意-QA中文"); time.sleep(0.4)
         a9a = app(aid9); p9a = proc(p9); t9a = task_of(p9)
@@ -344,10 +365,10 @@ if p9:
         snap_a = t47_snapshot()
         rp9a = call("GET","/foray/procurement/application/page",token=T[9009],params={"pageNo":1,"pageSize":10})
         rows9a = (rp9a.get("data") or {}).get("list") or []
-        check("L62b 阶段隔离（已审批）：9001–9005/9007 统计、9002/9005/9008 读范围、9002/9008 待办回到基线；9009 仍只见本部门 aid9（total=1）",
-              snap_a["stats"] == base["stats"] and snap_a["pages"] == base["pages"] and snap_a["todo"] == base["todo"]
+        check("L62b 阶段隔离（已审批）：9001/9002/9005/9007/9008 统计、9002/9005/9008 读范围、9002/9008 待办回到基线；全量身份 9003/9004 totalCount 各 +1（139，aid9 仍在）；9009 仍只见本部门 aid9（total=1）",
+              snap_a["stats"] == t47_exp_stats(1) and snap_a["pages"] == base["pages"] and snap_a["todo"] == base["todo"]
               and ok(rp9a) and (rp9a.get("data") or {}).get("total")==1 and [x.get("id") for x in rows9a]==[aid9],
-              (snap_a["stats"], snap_a["pages"], snap_a["todo"], rp9a.get("code"), (rp9a.get("data") or {}).get("total")))
+              (snap_a["stats"], base["stats"], snap_a["pages"], snap_a["todo"], rp9a.get("code"), (rp9a.get("data") or {}).get("total")))
         check("L63 9009 scope=3 statistics after approval: totalCount=1, inFlightCount=0, approvedCount=1, approvedAmount=54.68",
               ok(st9) and str(st9["data"].get("totalCount"))=='1' and str(st9["data"].get("inFlightCount"))=='0'
               and str(st9["data"].get("approvedCount"))=='1' and str(st9["data"].get("approvedAmount"))=='54.68',
@@ -372,10 +393,10 @@ check("L65 todo data uncorrupted: 9002 todo baseline non-empty and equals pre-re
       (todo9002_before, ids9002, ids9008))
 check("L66 fixture identities: 9001 SELF(5), 9007 dept identity(2), 9009 scope=3 on leaderless dept 9004 (parent 9002, leader 9008); dept tree parent relation 9004->9002->root",
       sql("SELECT GROUP_CONCAT(CONCAT(id,':',data_scope) ORDER BY id) FROM system_role WHERE id IN (9001,9007,9009)")=='9001:5,9007:2,9009:3'
-      and one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9004")=='9002:NULL'
-      and one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9002")=='0:9008',
+      and one("SELECT CONCAT(IFNULL(parent_id,'NULL'),':',IFNULL(leader_user_id,'NULL')) FROM system_dept WHERE id=9004")=='9002:NULL'
+      and one("SELECT CONCAT(IFNULL(parent_id,'NULL'),':',IFNULL(leader_user_id,'NULL')) FROM system_dept WHERE id=9002")=='0:9008',
       (sql("SELECT GROUP_CONCAT(CONCAT(id,':',data_scope) ORDER BY id) FROM system_role WHERE id IN (9001,9007,9009)"),
-       one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9004"), one("SELECT CONCAT(parent_id,':',leader_user_id) FROM system_dept WHERE id=9002")))
+       one("SELECT CONCAT(IFNULL(parent_id,'NULL'),':',IFNULL(leader_user_id,'NULL')) FROM system_dept WHERE id=9004"), one("SELECT CONCAT(IFNULL(parent_id,'NULL'),':',IFNULL(leader_user_id,'NULL')) FROM system_dept WHERE id=9002")))
 
 print("CREATED_IDS="+",".join(str(x) for x in created))
 nf=save_results("results_lifecycle.json")
