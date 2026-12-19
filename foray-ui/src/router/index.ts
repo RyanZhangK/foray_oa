@@ -19,6 +19,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/layout/AppShell.vue'),
     redirect: '/overview',
     children: [
+      { path: 'approvals', component: () => import('@/views/work/ApprovalsView.vue'), meta: { title: '审批', nav: 'approvals' } },
       {
         path: 'overview',
         name: 'Overview',
