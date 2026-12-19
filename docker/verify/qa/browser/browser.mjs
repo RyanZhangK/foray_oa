@@ -501,7 +501,7 @@ async function main() {
     await page.init()
     net = new NetControl(page)
     await net.start()
-    api = createApiClient({ baseUrl: API_URL, timeoutMs: TIMEOUT_MS })
+    api = createApiClient({ baseUrl: `${API_URL}/admin-api`, timeoutMs: TIMEOUT_MS })
 
     await scenario('auth', '真实登录流程', scenarioAuth)
     await scenario('overview', '概览真实数据：区间/聚合/待办/提醒', scenarioOverview)
