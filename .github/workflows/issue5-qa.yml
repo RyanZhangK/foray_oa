@@ -11,8 +11,9 @@ permissions:
   contents: read
 
 concurrency:
-  # 与 release-verify 共用固定端口(18080/48080/3307)与镜像 tag，必须串行，防止并发抢端口/覆盖镜像。
-  group: release-verify
+  # 本工作流运行在 ubuntu-latest 独立临时 runner，project/卷/端口/镜像按 run 隔离；独立 issue5-qa 组仅串行本工作流自身，
+  # 不与 release-verify 共用组，避免新推送挤掉待跑 QA。
+  group: issue5-qa
   cancel-in-progress: false
 
 jobs:
