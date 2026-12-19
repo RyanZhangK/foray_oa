@@ -1206,6 +1206,19 @@ async function scenarioNotice() {
   await shot('oa10-confirmed.png')
 }
 
+async function scenarioRequest() {
+  const token = await loginAs(USERS.self)
+  const list = await api.getData('/foray/attendance/request/my-page', token, { pageNo: 1, pageSize: 10 })
+  const row = list.list.find(r => r.reason === 'QA-OA11a' && r.status === 'PENDING')
+  await page.goto('/requests?id=' + row.id)
+  await page.waitFor(`document.querySelector('.el-drawer')?.textContent.includes('审批中')`, { label: '本人假勤待审批' })
+  await shot('oa11a-before-withdraw.png')
+  await page.clickText('.el-drawer button', '撤回')
+  await page.waitSettled({ quietMs: 600 })
+  const item = await api.getData('/foray/attendance/request/get', token, { id: row.id })
+  eq('本人撤回假勤申请', item.status, 'WITHDRAWN')
+}
+
 async function main() {
   mkdirSync(SHOTS_DIR, { recursive: true })
   log(`[browser] 开始：UI=${UI_URL} API=${API_URL} 证据目录=${EVIDENCE_DIR} Node=${process.version}`)
@@ -1247,6 +1260,7 @@ async function main() {
 
     if (process.env.OA_QA === 'true') await scenario('oa08', '工作台打卡与回跳', scenarioWorkbench)
     if (process.env.OA_QA === 'true') await scenario('oa10', '公告显式确认', scenarioNotice)
+    if (process.env.OA_QA === 'true') await scenario('oa11a', '本人假勤申请与撤回', scenarioRequest)
     if (failedCount() === 0) log('\n====================================\nALL CHECKS PASSED')
     else log(`\n====================================\nFAILED CHECKS: ${failedCount()}`)
   } catch (error) {

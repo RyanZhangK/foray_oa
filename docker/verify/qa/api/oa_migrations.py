@@ -6,11 +6,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 INIT = ROOT / 'docker/mysql/init'
-UNITS = ('10',)
+UNITS = ('10', '11a')
 
 
 def migration(unit, direction):
     path = ROOT / f'sql/mysql/oa-{unit}-{direction}.sql'
+    if unit == '11a':
+        path = ROOT / f'yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql/oa11a-{direction}.sql'
     text = path.read_text(encoding='utf8')
     text = re.sub(r'(?im)^\s*USE\s+`?foray_oa`?\s*;', '', text)
     if not text.strip() or re.search(r'(?im)^\s*USE\s|\b(?:DROP\s+DATABASE|TRUNCATE\s+TABLE)\b', text):
