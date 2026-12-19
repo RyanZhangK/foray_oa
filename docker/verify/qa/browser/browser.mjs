@@ -139,6 +139,7 @@ async function shot(name) {
 function reqs(fragment) {
   return page.apiRequests(fragment)
 }
+const pageParamsOf = searchParamsOf
 function searchParamsOf(url) {
   return new URL(url).searchParams
 }
@@ -791,7 +792,8 @@ async function scenarioRace() {
     eq('旧统计成功不覆盖最新统计（hint）', sum.map((x) => x.hint), [procSummaryHints(sum, todoRes.ok)[0], real.inFlightHint, real.changeHint, real.approvedHint])
     eq('旧待办成功不覆盖最新待办（值）', sum[0].value, real.todo)
     const tb = await readToolbar()
-    eq('旧响应后无未知重试按钮', tb.retryVisible, false)
+    eq('旧响应后重试按钮与待办可用性一致', tb.retryVisible, !todoRes.ok)
+    eq('旧响应后统计错误不残留', sum.map((x) => x.hint).some((h) => h === '统计没取到'), false)
     eq('旧响应后无错误条', tb.error, '')
     eq('统计请求次数=2', statsRequests().length, 2)
     eq('待办请求次数=2', todoRequests().length, 2)
@@ -1072,7 +1074,9 @@ async function scenarioFaults() {
     await waitSummary(real)
     await page.waitSettled()
     const tb2 = await readToolbar()
-    eq('重试统计成功后清错（无重试按钮）', tb2.retryVisible, false)
+    eq('重试统计成功后清错（重试按钮与待办可用性一致）', tb2.retryVisible, !todoRes.ok)
+    const sum2 = await readSummary()
+    eq('重试统计成功后无统计错误残留', sum2.map((x) => x.hint).includes('统计没取到'), false)
     eq('统计重试同时刷新列表/统计/待办', [procurementPageRequests().length, statsRequests().length, todoRequests().length], [1, 1, 1])
     eq('重试后摘要 = 真实聚合', summaryValues(await readSummary()), [real.todo, real.inFlight, real.change, real.approved])
   }

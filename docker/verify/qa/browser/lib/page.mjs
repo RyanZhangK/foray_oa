@@ -74,6 +74,18 @@ export class Page {
       this.sessionId,
     )
     this.conn.on(
+      'Page.frameNavigated',
+      (params) => {
+        // 新文档替换旧文档时，旧页面被中断的请求不会再收到 loadingFinished/Failed；
+        // 清掉在途表，避免 waitSettled 被上一次导航的请求永久卡住。
+        if (!params.frame?.parentId) {
+          this.inflight.clear()
+          this.lastNetActivity = Date.now()
+        }
+      },
+      this.sessionId,
+    )
+    this.conn.on(
       'Network.loadingFailed',
       (params) => {
         if (this.inflight.delete(params.requestId)) this.lastNetActivity = Date.now()

@@ -1,0 +1,88 @@
+# Issue #5 / #6 浏览器验收（A–F）
+
+真实 Chrome + 真实前端 + 真实后端的端到端验收，与 `docker/verify/qa/api/`（接口与夹具）互补。
+只连接已启动的服务：不启停 Compose、不改库、不建身份；故障与乱序只用 CDP 拦截请求模拟。
+
+- 由 `docker/verify/qa/run.sh` 在四容器 healthy、server/actuator 与 UI 就绪、API 夹具载入后调用。
+- 零 npm 依赖：Node 20+ 内置 `fetch`；CDP 走 `--remote-debugging-pipe`（不依赖 WebSocket / Playwright）。
+- 需要系统 Chrome（`google-chrome` / `google-chrome-stable` / `chromium` / `chromium-browser`，或环境变量 `BROWSER_CHROME_BIN` 指定）。
+  中文截图需 CJK 字体（workflow 已安装 `fonts-noto-cjk`）。
+
+## 运行
+
+从仓库根无参数即可：
+
+```bash
+QA_EVIDENCE_DIR=$EVIDENCE_DIR/browser bash docker/verify/qa/browser/run.sh
+```
+
+本地排查可只跑部分场景：`bash docker/verify/qa/browser/run.sh --scenarios=procurement,race`
+（也可用 `BROWSER_SCENARIOS=...`）。
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `FORAY_UI_URL` | `http://127.0.0.1:18080` | 真实前端地址（会先等就绪，上限 `BROWSER_READY_TIMEOUT_MS`=120s） |
+| `FORAY_API_URL` | `http://127.0.0.1:48080` | 真实后端地址（oracle 直连 `/admin-api`） |
+| `QA_EVIDENCE_DIR` | `$EVIDENCE_DIR/browser`；都没有则 `/tmp/foray-qa-browser` | 证据输出目录 |
+| `BROWSER_CHROME_BIN` | 自动探测 | Chrome 可执行文件 |
+| `BROWSER_HEADLESS` | `1`（`0` 为有头） | 是否无头 |
+| `BROWSER_DEFAULT_PASSWORD` | `admin123` | QA 夹具账号密码 |
+| `BROWSER_TIMEOUT_MS` | `25000` | 单次等待/接口超时 |
+| `BROWSER_READY_TIMEOUT_MS` | `120000` | 等 UI/API 就绪上限 |
+| `BROWSER_TZ` | `Asia/Shanghai` | 与夹具/服务端一致的「今日/本周」口径（run.sh 固定） |
+| `BROWSER_USERS` | QA 默认账号 | `self=qa9001,dept=qa9002,...` 覆盖 |
+
+退出码：`0` 全部断言通过；`1` 有断言失败（仍写报告与已采集截图）；`2` 环境/配置错误（缺 Node 20+、缺 Chrome、UI/API 不可达）。
+
+## 夹具约定（QA `docker/verify/qa/api/`）
+
+账号 `qa9001`(9001, SELF) / `qa9002`(9002, DEPT 9001) / `qa9003`(9003, ALL) / `qa9004`(9004, ALL, 财务) /
+`qa9005`(9005, DEPT 9001, 维护) / `qa9006`(9006) / `qa9007`(9007, SELF) / `qa9008`(9008, DEPT)，密码 `admin123`；
+另有 `admin`。角色/菜单/数据范围由 `gen_fixtures.py` 生成，browser 不创建/不修改。
+
+- 采购：138 张（`30001–30138`），五身份 total/统计为 `60/100/138/138/100`（SELF/DEPT/ALL/财务/维护）。
+- 日程：9001 的 1000 条历史（`20001–21000`）、边界行（取消/草稿/跨日/全天/私有/参与人 role）与 9007 参与的 40 条未来行。
+  **不要硬编码本周/今日总数**（API 测试会留 1 条已取消的本周日程，列表不显示）——用同会话 API 值计算。
+- 接口测试在 browser 之前跑，结束恢复干净基线；browser 不改库，故障/乱序只用 CDP 拦截（暂停/延迟/伪造 500 或旧响应）。
+
+账号 `qa9001`/`qa9003`/`qa9004`/`qa9005` 没有 `bpm:task:query`（todo 403）；`qa9002` 的 todo-page 目前拿到 HTTP 200 空 body。
+两者都按「待办未知」处理：摘要「待我审批」显示 `—`、hint「待办没取到」、概览页脚 `我的采购待办 — 个`；这不是 0。
+对应地，`.toolbar` 的「统计没取到，重试」按钮在待办不可用时也保持可见（`statsError || todoError`）。
+
+## 场景（固定 6 个，`main()` 全部调用）
+
+| id | 覆盖 |
+| --- | --- |
+| `auth` | 真实登录流程（`/login` → `/overview`，token 真实下发）；登录前清本地存储 |
+| `overview` | 概览真实数据：3 个区间请求（本周 `[周一 00:00, 下周一 00:00)` / 今日 `[今日 00:00, 明日 00:00)` / 提醒 `[now, 9999-12-31 23:59:59)`）、空格时间格式、不再调 `/schedule/page`；采购卡/待办/提醒/页脚与真实 API 对账（OA-03/05/12） |
+| `procurement` | 采购页真实列表/服务端分页/聚合/多值筛选（OA-04/05）：20 条分页、跨页无重复、在途 `businessStatuses=1&businessStatuses=2` 重复 key、单值也用 `businessStatuses`、切筛选回第 1 页、翻页不重发统计/待办、金额用服务端字符串 |
+| `race` | CDP 拦截乱序：旧「全部」成功/失败延迟不覆盖新「在途」；最新列表失败覆盖旧成功、重试恢复；qa9002 旧统计（999）/旧待办（77）延迟成功不覆盖最新成功；最新统计失败覆盖旧成功、旧待办失败不污染最新待办（OA-13） |
+| `roles` | 五身份实登（qa9001..9005）：摘要/列表/分页与各自 API 对账、无错误条、重试显隐与权限一致；ALL 翻到最后一页（138 → 7 页、末页 18 条）、多值筛选；`self < dept < all`、`finance == all`、`maint == dept` |
+| `faults` | 概览三块 + 页脚全失败 → 未知/没取到/重试，逐卡重试后恢复且无「暂未取到」「没取到不等于」残留；采购列表/统计/待办全失败 → 错误条含后端原文、`—`、无分页、无假列表，重试清错；仅统计失败 → 列表照常、摘要未知、工具栏重试后刷新列表/统计/待办各一次 |
+
+截图（脱敏：只含合成用户名/单号/状态/金额，无 token/cookie/密码；`shots/` 下）：
+
+`01-login.png`、`02-overview-self.png`、`03-overview-todo-today.png`、`05-procurement-self.png`、`06-procurement-inflight.png`、
+`07-procurement-page2.png`、`08-procurement-fault.png`、`09-procurement-retry.png`、`10-procurement-race.png`、
+`11-overview-fault.png`、`12-overview-retry.png`、`13-role-{self,dept,all,finance,maint}.png`、`15-role-all-page7.png`、`16-role-all-inflight.png`。
+（编号沿用约定，04/14 未采集。）
+
+## 文件
+
+| 文件 | 说明 |
+| --- | --- |
+| `run.sh` | 入口；检查 Node 20+，固定 `TZ=Asia/Shanghai`，`exec node browser.mjs "$@"` |
+| `browser.mjs` | 6 个场景、断言、截屏、报告（`report.md`/`report.json`/`console.log`） |
+| `lib/cdp.mjs` | 找 Chrome、`--remote-debugging-pipe` 启动与最小 CDP 连接/attach |
+| `lib/page.mjs` | 页面封装：`eval`/`waitFor`/`waitSettled`（只跟踪 `/admin-api`）/`click`/`fill`/`clickText`/`waitForText` 等；控制台与异常记录、`redact` |
+| `lib/net.mjs` | CDP `Fetch` 拦截：`hook(match, handler)` → `continue` / `fail` / `fulfill` / `delay`；`createGate`（hold/释放） |
+| `lib/api.mjs` | 真实 `/admin-api` 直连（oracle 用）；`login`/`get`/`getData`/`post` |
+| `lib/oracle.mjs` | 期望值推导：时间窗口/日程分桶/提醒/采购聚合/金额格式（与服务端同样的规则） |
+
+## 证据
+
+证据只写 `QA_EVIDENCE_DIR`，`workflow` 白名单为 `report.md`、`report.json`、`console.log`、`shots/*.png`
+（兼容 `screenshots/*.png`）。Chrome profile 在系统临时目录，退出清理；失败时也写报告与已采集截图。
+
+报告里 `summary.exitCode/passed/failed/total/scenarios` 与逐条 `checks`（name/ok/detail/scenario）可在 CI artifact 中复核；
+本文件与脚本不记录密码、token、Cookie；`localStorage` 读写只发生在登录/取 token 断言内，不落盘。
