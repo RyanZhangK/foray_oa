@@ -33,15 +33,16 @@ import {
 } from '@/components/ds'
 import {
   getAnnouncementsApi,
-  getApprovalInFlightApi,
   getInFlightProcurementsApi,
+  getMyTodoCountApi,
+  getOverviewSchedulesApi,
   getOverviewWeekApi,
-  getRecentSchedulesApi,
   getUserNameMapApi,
   type InFlightProcurement,
   type OverviewSchedule,
   type SystemNoticeVO,
 } from '@/api/overview'
+import { getProcurementStatisticsApi, type ProcurementStatisticsVO } from '@/api/procurement'
 import type { AttendanceWeekVO } from '@/api/attendance'
 import { useUserStore } from '@/stores/user'
 import { dayMinutes, weekProgress } from '@/views/attendance/helpers'
@@ -56,6 +57,7 @@ import {
   startOfDay,
   startOfWeek,
   toISODate,
+  toLocalDateTime,
 } from '@/utils/format'
 import { normalizeDateTime, userPlaceholder } from '@/utils/normalize-time'
 import OverviewMenu from './OverviewMenu.vue'
@@ -378,8 +380,8 @@ function goTodoCreate() {
 }
 
 /**
- * 「审批在途」：去采购页。计数口径是 businessStatus=1|2（见 api/overview.ts 的
- * getApprovalInFlightApi），query 里同时带上两个值，采购页按同一口径过滤，两边数字才能对上。
+ * 「审批在途」：去采购页。计数来自统计接口的 inFlightCount（businessStatus=1|2，契约 §6.3），
+ * query 里同时带上两个值，采购页按同一口径过滤，两边数字才能对上。
  */
 function goApprovalCenter() {
   void router.push({ path: '/procurement', query: { businessStatus: '1,2' } })
@@ -392,33 +394,67 @@ const weekEnd = addDays(weekStart, 6)
 
 /* ── 真实数据加载 ─────────────────────────────────────────────────────── */
 /*
- * 六块数据各走各的请求，Promise.allSettled 并发：任何一块失败只影响它自己那张卡
- * （ElMessage.error + 该卡空态），绝不回落到 src/mock（真实模式下 mock 是零引用）。
+ * 六块数据各走各的请求，并发加载：任何一块失败只影响它自己那张卡
+ * （该卡显示「暂未取到」+ 重试），绝不回落到 src/mock（真实模式下 mock 是零引用）。
  *
  *   工时 / 值日 / 请假  ← /foray/attendance/week/my      同一周口径，一次请求
- *   本周待办 / 最近提醒 ← /foray/schedule/page（最近创建的在前，区间接口查不到新建日程，见 api/overview.ts）
- *   采购在途           ← /foray/procurement/application/page（businessStatus=1、2）
+ *   本周待办            ← /foray/schedule/list-by-user-and-period，完整自然周 [周一 00:00, 下周一 00:00)
+ *   今天                ← 同接口，独立窗口 [今天 00:00, 明天 00:00)；跨天日程在覆盖到的每天都会出现
+ *   最近提醒            ← 同接口，rangeStart=当前时刻、rangeEnd=远端上限；前端再按 start >= 当前时刻筛（不截断到本周）
+ *   采购在途           ← /foray/procurement/application/page（businessStatuses=1&2 一次请求，不拼页）
+ *   采购统计/审批在途   ← /foray/procurement/application/statistics（一次聚合；金额是服务端字符串，前端不求和）
+ *   待我审批（仅采购）  ← /bpm/task/todo-page?processDefinitionKey=foray_procurement（失败显示「—」，不是 0）
  *   战队动态           ← /system/notice/page
  *   昵称               ← /system/user/simple-list
- *   审批在途 N 张      ← /foray/procurement/application/page?businessStatus=1|2 的 total
  *
- * 日程取最近 50 条：首页最多显示 3（本周待办）+ 5（今天）+ 2（最近提醒），50 条足够，
- * 又不会为了「本周」把几十页翻完。
+ * 每条加载都有递增序号：只有最新一次请求能写数据/错误/loading（乱序返回不会污染，契约 §6.4）。
+ * 失败不保留上一次的值——「未知」就是未知，不拿旧数或 0 冒充。
  */
-const SCHEDULE_PAGE_SIZE = 50
+const REMINDER_RANGE_END = '9999-12-31 23:59:59'
+const PROCUREMENT_PROCESS_KEY = 'foray_procurement'
 
 const week = ref<AttendanceWeekVO | null>(null)
-const schedules = ref<OverviewSchedule[]>([])
+const weekSchedules = ref<OverviewSchedule[]>([])
+const todaySchedules = ref<OverviewSchedule[]>([])
+const reminderSchedules = ref<OverviewSchedule[]>([])
+const reminderCutoffMs = ref(Date.now())
 const procurements = ref<InFlightProcurement[]>([])
+const procurementStats = ref<ProcurementStatisticsVO | null>(null)
+const procurementTodoCount = ref<number | null>(null)
+const procurementTodoError = ref('')
 const announcements = ref<SystemNoticeVO[]>([])
 const userNameMap = ref<Map<number, string>>(new Map())
-const approvalTotal = ref(0)
 
-const loading = ref({ week: true, schedule: true, procurement: true, announcement: true, approval: true })
+const loading = ref({ week: true, procurement: true, announcement: true, approval: true, todo: true })
+const scheduleLoading = ref({ week: true, today: true, reminder: true })
+
+const scheduleError = ref({ week: '', today: '', reminder: '' })
+const procurementError = ref('')
+const statsError = ref('')
+
+const requestSeq = {
+  week: 0,
+  scheduleWeek: 0,
+  scheduleToday: 0,
+  scheduleReminder: 0,
+  procurement: 0,
+  stats: 0,
+  todo: 0,
+  announcement: 0,
+  names: 0,
+}
+
+function begin(key: keyof typeof requestSeq): number {
+  requestSeq[key] += 1
+  return requestSeq[key]
+}
+
+function errorText(reason: unknown): string {
+  return reason instanceof Error && reason.message ? reason.message : '网络不通'
+}
 
 function failed(what: string, reason: unknown) {
-  const message = reason instanceof Error && reason.message ? reason.message : '网络不通'
-  ElMessage.error(`${what}加载失败：${message}`)
+  ElMessage.error(`${what}加载失败：${errorText(reason)}`)
 }
 
 /** 昵称：真实用户表；没拉到就显示 `用户#id`（绝不显示 mock 假名） */
@@ -434,83 +470,158 @@ const accountName = computed(() => {
   return '当前账号'
 })
 
+async function loadWeek() {
+  const token = begin('week')
+  loading.value.week = true
+  try {
+    const data = await getOverviewWeekApi(toISODate(weekStart))
+    if (token !== requestSeq.week) return
+    week.value = data
+  } catch (reason) {
+    if (token !== requestSeq.week) return
+    week.value = null
+    failed('本周工时', reason)
+  } finally {
+    if (token === requestSeq.week) loading.value.week = false
+  }
+}
+
+type ScheduleBlock = 'week' | 'today' | 'reminder'
+
+/** 三个日程窗口各自取数、各自保存错误与 loading（互不覆盖） */
+async function loadScheduleBlock(block: ScheduleBlock) {
+  const seqKey =
+    block === 'week' ? 'scheduleWeek' : block === 'today' ? 'scheduleToday' : 'scheduleReminder'
+  const target =
+    block === 'week' ? weekSchedules : block === 'today' ? todaySchedules : reminderSchedules
+  const token = begin(seqKey)
+  scheduleLoading.value[block] = true
+  scheduleError.value[block] = ''
+  try {
+    let data: OverviewSchedule[]
+    if (block === 'reminder') {
+      const clock = new Date()
+      reminderCutoffMs.value = clock.getTime()
+      data = await getOverviewSchedulesApi({
+        rangeStart: toLocalDateTime(clock),
+        rangeEnd: REMINDER_RANGE_END,
+      })
+    } else {
+      const winStart = block === 'week' ? weekStart : startOfDay(now)
+      const winEnd = block === 'week' ? addDays(weekStart, 7) : addDays(startOfDay(now), 1)
+      data = await getOverviewSchedulesApi({
+        rangeStart: toLocalDateTime(winStart),
+        rangeEnd: toLocalDateTime(winEnd),
+      })
+    }
+    if (token !== requestSeq[seqKey]) return
+    target.value = data
+  } catch (reason) {
+    if (token !== requestSeq[seqKey]) return
+    target.value = []
+    scheduleError.value[block] = errorText(reason)
+  } finally {
+    if (token === requestSeq[seqKey]) scheduleLoading.value[block] = false
+  }
+}
+
+async function loadProcurements() {
+  const token = begin('procurement')
+  loading.value.procurement = true
+  procurementError.value = ''
+  try {
+    const data = await getInFlightProcurementsApi(5)
+    if (token !== requestSeq.procurement) return
+    procurements.value = data
+  } catch (reason) {
+    if (token !== requestSeq.procurement) return
+    procurements.value = []
+    procurementError.value = errorText(reason)
+  } finally {
+    if (token === requestSeq.procurement) loading.value.procurement = false
+  }
+}
+
+async function loadProcurementStats() {
+  const token = begin('stats')
+  loading.value.approval = true
+  statsError.value = ''
+  try {
+    const data = await getProcurementStatisticsApi()
+    if (token !== requestSeq.stats) return
+    procurementStats.value = data
+  } catch (reason) {
+    if (token !== requestSeq.stats) return
+    procurementStats.value = null
+    statsError.value = errorText(reason)
+  } finally {
+    if (token === requestSeq.stats) loading.value.approval = false
+  }
+}
+
+async function loadProcurementTodo() {
+  const token = begin('todo')
+  loading.value.todo = true
+  procurementTodoError.value = ''
+  try {
+    const count = await getMyTodoCountApi(PROCUREMENT_PROCESS_KEY)
+    if (token !== requestSeq.todo) return
+    procurementTodoCount.value = count
+  } catch (reason) {
+    if (token !== requestSeq.todo) return
+    procurementTodoCount.value = null
+    procurementTodoError.value = errorText(reason)
+  } finally {
+    if (token === requestSeq.todo) loading.value.todo = false
+  }
+}
+
+async function loadAnnouncements() {
+  const token = begin('announcement')
+  loading.value.announcement = true
+  try {
+    const data = await getAnnouncementsApi(3)
+    if (token !== requestSeq.announcement) return
+    announcements.value = data
+  } catch (reason) {
+    if (token !== requestSeq.announcement) return
+    announcements.value = []
+    failed('战队动态', reason)
+  } finally {
+    if (token === requestSeq.announcement) loading.value.announcement = false
+  }
+}
+
+async function loadUserNames() {
+  const token = begin('names')
+  try {
+    const map = await getUserNameMapApi()
+    if (token !== requestSeq.names) return
+    userNameMap.value = map
+  } catch (reason) {
+    if (token !== requestSeq.names) return
+    userNameMap.value = new Map()
+    failed('成员昵称', reason)
+  }
+}
+
 async function loadOverview() {
-  const jobs: Promise<void>[] = []
+  await Promise.allSettled([
+    loadWeek(),
+    loadScheduleBlock('week'),
+    loadScheduleBlock('today'),
+    loadScheduleBlock('reminder'),
+    loadProcurements(),
+    loadProcurementStats(),
+    loadProcurementTodo(),
+    loadAnnouncements(),
+    loadUserNames(),
+  ])
+}
 
-  jobs.push(
-    getOverviewWeekApi(toISODate(weekStart)).then(
-      (data) => {
-        week.value = data
-      },
-      (reason: unknown) => {
-        week.value = null
-        failed('本周工时', reason)
-      },
-    ),
-  )
-
-  jobs.push(
-    getRecentSchedulesApi(SCHEDULE_PAGE_SIZE).then(
-      (data) => {
-        schedules.value = data
-      },
-      (reason: unknown) => {
-        schedules.value = []
-        failed('日程', reason)
-      },
-    ),
-  )
-
-  jobs.push(
-    getInFlightProcurementsApi(5).then(
-      (data) => {
-        procurements.value = data
-      },
-      (reason: unknown) => {
-        procurements.value = []
-        failed('采购在途', reason)
-      },
-    ),
-  )
-
-  jobs.push(
-    getAnnouncementsApi(3).then(
-      (data) => {
-        announcements.value = data
-      },
-      (reason: unknown) => {
-        announcements.value = []
-        failed('战队动态', reason)
-      },
-    ),
-  )
-
-  jobs.push(
-    getUserNameMapApi().then(
-      (map) => {
-        userNameMap.value = map
-      },
-      (reason: unknown) => {
-        userNameMap.value = new Map()
-        failed('成员昵称', reason)
-      },
-    ),
-  )
-
-  jobs.push(
-    getApprovalInFlightApi().then(
-      (total) => {
-        approvalTotal.value = total
-      },
-      (reason: unknown) => {
-        approvalTotal.value = 0
-        failed('审批在途', reason)
-      },
-    ),
-  )
-
-  await Promise.allSettled(jobs)
-  loading.value = { week: false, schedule: false, procurement: false, announcement: false, approval: false }
+/** 重试整块采购加载（列表 + 统计 + 采购待办）：只重拉当前口径，不叠加状态 */
+function retryProcurementBlock() {
+  void Promise.allSettled([loadProcurements(), loadProcurementStats(), loadProcurementTodo()])
 }
 
 onMounted(() => {
@@ -668,14 +779,38 @@ function barPercent(minutes: number): string {
   return `${Math.max((minutes / maxDayMinutes.value) * 100, 4)}%`
 }
 
-/* ── 本周待办（日程） ─────────────────────────────────────────────────── */
+/* ── 本周待办 / 今天 / 最近提醒（日程） ───────────────────────────────── */
 /** 已取消（status=2）不进待办；已完成由 displayStatus 判断 */
-const openSchedules = computed(() => schedules.value.filter((s) => s.status !== 2))
+const openSchedules = computed(() => {
+  const seen = new Map<string, OverviewSchedule>()
+  ;[...weekSchedules.value, ...todaySchedules.value, ...reminderSchedules.value].forEach((s) => {
+    if (s.status !== 2) seen.set(String(s.id), s)
+  })
+  return [...seen.values()]
+})
 
 /** 没有开始时间的排到最后（后端会回填 startTime，这里只是兜底） */
 function sortAtMs(item: OverviewSchedule): number {
   return item.sortAt ?? Number.POSITIVE_INFINITY
 }
+
+/** 后端 displayStatus 的终态词（api/schedule.ts: 待进行 / 进行中 / 已结束 / 已取消）：已结束的不算待办 */
+const isFinished = (item: OverviewSchedule) =>
+  item.displayStatus === '已完成' || item.displayStatus === '已结束'
+
+/**
+ * 半开窗口相交（契约 §6.1）：日程覆盖到窗口 [winStart, winEnd) 的判定是
+ * start < winEnd && end >= winStart；跨天日程在覆盖到的每一天都出现。时间不可用的不参与。
+ */
+function overlaps(item: OverviewSchedule, winStart: number, winEnd: number): boolean {
+  return item.startMs !== null && item.endMs !== null && item.startMs < winEnd && item.endMs >= winStart
+}
+
+const weekWindow = { start: weekStart.getTime(), end: addDays(weekStart, 7).getTime() }
+const todayWindow = (() => {
+  const start = startOfDay(now)
+  return { start: start.getTime(), end: addDays(start, 1).getTime() }
+})()
 
 const scheduleById = computed(() => {
   const map = new Map<string, OverviewSchedule>()
@@ -683,16 +818,33 @@ const scheduleById = computed(() => {
   return map
 })
 
-/** 后端 displayStatus 的终态词（api/schedule.ts: 待进行 / 进行中 / 已结束 / 已取消）：已结束的不算待办 */
-const isFinished = (item: OverviewSchedule) =>
-  item.displayStatus === '已完成' || item.displayStatus === '已结束'
+/** 完整自然周 [周一 00:00, 下周一 00:00)：本周已过去的日期也在内（按既有 displayStatus 规则） */
+const weekItems = computed(() =>
+  weekSchedules.value
+    .filter(
+      (s) =>
+        s.status !== 2 &&
+        !isFinished(s) &&
+        overlaps(s, weekWindow.start, weekWindow.end),
+    )
+    .sort((a, b) => sortAtMs(a) - sortAtMs(b)),
+)
 
-const todoItems = computed(() => {
-  const items = openSchedules.value.filter((s) => !isFinished(s))
-    .sort((a, b) => sortAtMs(a) - sortAtMs(b))
-  if (todoRange.value === 'today') return items.filter((s) => s.date === todayIso)
-  return items.filter((s) => (s.date ?? '9999-12-31') >= todayIso)
-})
+/** 今天 [今天 00:00, 明天 00:00)：独立窗口，跨天日程按覆盖到的天判定 */
+const todayItems = computed(() =>
+  todaySchedules.value
+    .filter(
+      (s) =>
+        s.status !== 2 &&
+        !isFinished(s) &&
+        overlaps(s, todayWindow.start, todayWindow.end),
+    )
+    .sort((a, b) => sortAtMs(a) - sortAtMs(b)),
+)
+
+const todoErrorText = computed(() => scheduleError.value[todoRange.value])
+const todoLoadingNow = computed(() => scheduleLoading.value[todoRange.value])
+const todoItems = computed(() => (todoRange.value === 'today' ? todayItems.value : weekItems.value))
 
 /** 一条日程的「周几 时刻」；只有日期时只给日期，完全没有时如实说未定 */
 function scheduleWhen(item: OverviewSchedule): string {
@@ -727,17 +879,85 @@ const todoEmptyDescription = computed(() =>
   todoRange.value === 'today' ? '切到「本周」看看后面几天。' : '排一个节点，队员会收到提醒。',
 )
 
-/* ── 采购在途 ─────────────────────────────────────────────────────────── */
-/** 两个在途状态已在 api/overview 里分别查询，这里只再兜一层（理论上都满足） */
-const PENDING_STATUS = [1, 2, 3]
-const procurementInFlight = computed(() => procurements.value.filter((p) => PENDING_STATUS.includes(p.businessStatus)))
+/** 失败 = 未知（不是 0、也不是「没有待办」），给原因和重试；重试开始即清错（契约 §6.1/§6.4） */
+const todoMetaText = computed(() => {
+  if (todoErrorText.value) return '— 个未完成'
+  if (todoLoadingNow.value && !todoItems.value.length) return '— 个未完成'
+  return `${todoItems.value.length} 个未完成`
+})
+const todoEmptyTitleText = computed(() => {
+  if (todoErrorText.value) return todoRange.value === 'today' ? '今天待办暂未取到。' : '本周待办暂未取到。'
+  if (todoLoadingNow.value) return '读取日程中…'
+  return todoEmptyTitle.value
+})
+const todoEmptyDescriptionText = computed(() =>
+  todoErrorText.value ? `${todoErrorText.value}（没取到不等于没有待办）` : todoEmptyDescription.value,
+)
+const todoEmptyActionText = computed(() => (todoErrorText.value ? '重试' : '新建日程'))
+
+function onTodoEmptyAction() {
+  if (todoErrorText.value) {
+    void loadScheduleBlock(todoRange.value === 'today' ? 'today' : 'week')
+    return
+  }
+  goTodoCreate()
+}
+
 const hiddenTodoCount = computed(() => Math.max(0, todoItems.value.length - todoLimit.value))
+
+/* ── 采购在途 ─────────────────────────────────────────────────────────── */
+/** 在途 = 已提交(1) + 审批中(2)（与统计接口 inFlightCount 同口径）；api 层已单次请求 + 过滤，这里只兜底 */
+const PENDING_STATUS = [1, 2]
+const procurementInFlight = computed(() => procurements.value.filter((p) => PENDING_STATUS.includes(p.businessStatus)))
 /** 采购卡只有 5 行高（168px 内容区）：meta 一行 + 4 条紧凑行，再多就顶穿卡底 */
 const procurementLimit = window.innerWidth < 1280 ? 3 : 4
-const procurementInFlightAmount = computed(() =>
-  formatAmount(
-    procurementInFlight.value.reduce((sum, p) => sum + (Number(p.totalAmount) || 0), 0),
-  ),
+
+/** 卡片 meta 用服务端统计（一次聚合，契约 §6.3）：条数/金额都是「已审批及以后 3/6/7」口径 */
+const procurementMeta = computed(() => {
+  if (procurementError.value) return '采购在途暂未取到'
+  if (statsError.value) return '采购概览暂未取到'
+  const stats = procurementStats.value
+  if (!stats) return loading.value.approval ? '读取采购概览中…' : '采购概览暂未取到'
+  return `在途 ${stats.inFlightCount} 张 · 已审批及以后 ${stats.approvedCount} 张 · 合计 ${formatAmount(stats.approvedAmount)}`
+})
+
+/** 还有多少张在途没排进卡片：按统计接口的 inFlightCount 算（不能拿只取了 5 条的本页长度算） */
+const hiddenProcurementCount = computed(() => {
+  const stats = procurementStats.value
+  if (!stats) return 0
+  return Math.max(0, stats.inFlightCount - Math.min(procurementInFlight.value.length, procurementLimit))
+})
+
+const procurementEmpty = computed(() => {
+  if (procurementError.value) {
+    return {
+      title: '采购在途暂未取到。',
+      description: `${procurementError.value}（没取到不等于没有在途单据）`,
+      actionText: '重试',
+    }
+  }
+  if (loading.value.procurement) {
+    return { title: '读取采购单中…', description: '', actionText: '' }
+  }
+  return { title: '没有在途的采购单。', description: '发起一张，组长会收到审批提醒。', actionText: '发起采购' }
+})
+
+function onProcurementEmptyAction() {
+  if (procurementError.value) {
+    retryProcurementBlock()
+    return
+  }
+  if (!loading.value.procurement) goProcurementCreate()
+}
+
+/** 审批在途条数：统计失败/未回来显示「—」，不显示 0（契约 §6.3） */
+const approvalCountText = computed(() =>
+  procurementStats.value ? String(procurementStats.value.inFlightCount) : '—',
+)
+
+/** 我的采购待办（仅本人、仅采购流程的 BPM 待办）：失败/未回来显示「—」 */
+const procurementTodoText = computed(() =>
+  procurementTodoCount.value === null ? '—' : String(procurementTodoCount.value),
 )
 
 /** 「发起采购」：同一条最小侵入路线，交给采购页的发起入口 */
@@ -764,26 +984,34 @@ const dutyLabel = computed(() => {
 })
 
 /* ── 最近提醒（日程里未来的节点） ─────────────────────────────────────── */
-const reminders = computed(() => {
-  const today = startOfDay(now).getTime()
-  return openSchedules.value
-    .filter((s) => !isFinished(s) && s.sortAt !== null && s.sortAt >= today)
-    .sort((a, b) => sortAtMs(a) - sortAtMs(b))
-    .slice(0, 2)
-    .map((s) => ({
-      id: s.id,
-      name: s.name,
-      day: s.date ? formatWeekday(s.date) : '',
-      // 没日期的只说「日期未定」；有日期没时刻（全天）只说「全天」——不拼空串，也不填今天的时刻
-      when: !s.date ? '日期未定' : s.time ? `${s.time} 开始` : '全天',
-      status: scheduleToneOf(s),
-    }))
-})
+/** 全部未来节点：start >= 当前时刻（不是今天零点），升序；取消/已结束不算 */
+const futureItems = computed(() =>
+  reminderSchedules.value
+    .filter(
+      (s) =>
+        s.status !== 2 &&
+        !isFinished(s) &&
+        s.startMs !== null &&
+        s.startMs >= reminderCutoffMs.value,
+    )
+    .sort((a, b) => sortAtMs(a) - sortAtMs(b)),
+)
 
-const futureScheduleCount = computed(() => {
-  const today = startOfDay(now).getTime()
-  return openSchedules.value.filter((s) => s.sortAt !== null && s.sortAt >= today).length
-})
+const reminderErrorText = computed(() => scheduleError.value.reminder)
+
+const reminders = computed(() =>
+  futureItems.value.slice(0, 2).map((s) => ({
+    id: s.id,
+    name: s.name,
+    day: s.date ? formatWeekday(s.date) : '',
+    // 没日期的只说「日期未定」；有日期没时刻（全天）只说「全天」——不拼空串，也不填今天的时刻
+    when: !s.date ? '日期未定' : s.time ? `${s.time} 开始` : '全天',
+    status: scheduleToneOf(s),
+  })),
+)
+
+/** 「后面还有 N 个节点」= 全部未来节点里没显示的（独立于本周窗口，不截断） */
+const futureScheduleCount = computed(() => futureItems.value.length)
 
 /* ── 战队动态（只有发布时间） ─────────────────────────────────────────── */
 /** 公告时间是毫秒时间戳（yudao），统一 normalize 成页面口径再交给 formatPublished */
@@ -832,9 +1060,6 @@ const gridStyle = computed(() => {
     alignItems: cols === 4 ? 'stretch' : 'start',
   }
 })
-
-/** 「审批在途 N 张」：采购单 businessStatus=1|2 的 total（真实数据，口径同采购页） */
-const approvalCount = computed(() => approvalTotal.value)
 </script>
 
 <template>
@@ -1026,18 +1251,18 @@ const approvalCount = computed(() => approvalTotal.value)
               />
             </span>
           </template>
-          <template #meta>{{ todoItems.length }} 个未完成</template>
+          <template #meta>{{ todoMetaText }}</template>
           <template #actions>
             <DsSegmentedControl v-model="todoRange" :options="todoOptions" aria-label="待办范围" />
           </template>
 
           <DsEmptyState
-            v-if="!todoItems.length"
+            v-if="todoErrorText || !todoItems.length"
             icon="calendar"
-            :title="loading.schedule ? '读取日程中…' : todoEmptyTitle"
-            :description="todoEmptyDescription"
-            action-text="新建日程"
-            @action="goTodoCreate"
+            :title="todoEmptyTitleText"
+            :description="todoEmptyDescriptionText"
+            :action-text="todoEmptyActionText"
+            @action="onTodoEmptyAction"
           />
           <ul v-else class="list list--tight">
             <li v-for="item in todoItems.slice(0, todoLimit)" :key="item.id" class="list__row">
@@ -1088,20 +1313,18 @@ const approvalCount = computed(() => approvalTotal.value)
               />
             </span>
           </template>
-          <template #meta>
-            {{ procurementInFlight.length }} 张在途，合计 {{ procurementInFlightAmount }}
-          </template>
+          <template #meta>{{ procurementMeta }}</template>
           <template #actions>
             <RouterLink to="/procurement" class="overview__link">全部采购</RouterLink>
           </template>
 
           <DsEmptyState
-            v-if="!procurementInFlight.length"
+            v-if="procurementError || !procurementInFlight.length"
             icon="document"
-            :title="loading.procurement ? '读取采购单中…' : '没有在途的采购单。'"
-            description="发起一张，组长会收到审批提醒。"
-            action-text="发起采购"
-            @action="goProcurementCreate"
+            :title="procurementEmpty.title"
+            :description="procurementEmpty.description"
+            :action-text="procurementEmpty.actionText"
+            @action="onProcurementEmptyAction"
           />
           <ul v-else class="list">
             <li
@@ -1128,9 +1351,20 @@ const approvalCount = computed(() => approvalTotal.value)
               />
             </li>
           </ul>
-          <template v-if="procurementInFlight.length > procurementLimit" #footer>
+          <!-- 列表成功但统计失败：条数/金额未知，但给一条重试的路 -->
+          <template v-if="!procurementError && statsError" #footer>
+            <button
+              type="button"
+              class="overview__link overview__retry"
+              :title="statsError"
+              @click="retryProcurementBlock"
+            >
+              采购概览暂未取到，重试
+            </button>
+          </template>
+          <template v-else-if="!procurementError && hiddenProcurementCount > 0" #footer>
             <RouterLink to="/procurement" class="overview__link">
-              还有 {{ procurementInFlight.length - procurementLimit }} 张，去采购看
+              还有 {{ hiddenProcurementCount }} 张，去采购看
             </RouterLink>
           </template>
         </DsBentoCard>
@@ -1211,10 +1445,12 @@ const approvalCount = computed(() => approvalTotal.value)
             <RouterLink to="/schedule" class="overview__link">全部日程</RouterLink>
           </template>
           <DsEmptyState
-            v-if="!reminders.length"
+            v-if="reminderErrorText || !reminders.length"
             icon="clock"
-            title="这几天没有节点。"
-            description="新节点会自动出现在这里。"
+            :title="reminderErrorText ? '最近提醒暂未取到。' : scheduleLoading.reminder ? '读取日程中…' : '这几天没有节点。'"
+            :description="reminderErrorText ? `${reminderErrorText}（没取到不等于没有节点）` : '新节点会自动出现在这里。'"
+            :action-text="reminderErrorText ? '重试' : ''"
+            @action="loadScheduleBlock('reminder')"
           />
           <ul v-else class="list">
             <li v-for="item in reminders" :key="item.id" class="list__row">
@@ -1225,7 +1461,7 @@ const approvalCount = computed(() => approvalTotal.value)
               <DsStatusTag :tone="item.status.tone" :label="item.status.label" size="sm" />
             </li>
           </ul>
-          <template v-if="futureScheduleCount > reminders.length" #footer>
+          <template v-if="!reminderErrorText && futureScheduleCount > reminders.length" #footer>
             <RouterLink to="/schedule" class="overview__link">
               后面还有 {{ futureScheduleCount - reminders.length }} 个节点
             </RouterLink>
@@ -1299,8 +1535,11 @@ const approvalCount = computed(() => approvalTotal.value)
     <p class="overview__foot">
       拖标题左侧的手柄可以换格子位置；键盘用户：手柄聚焦后 Alt + 方向键换位置。顺序和隐藏都记在这台电脑上。
       <button type="button" class="overview__count" @click="goApprovalCenter">
-        审批在途 {{ approvalCount }} 张
+        审批在途 {{ approvalCountText }} 张
       </button>
+      <span class="overview__count" :title="procurementTodoError || undefined">
+        我的采购待办 {{ procurementTodoText }} 个
+      </span>
     </p>
   </div>
 </template>
@@ -1948,5 +2187,14 @@ const approvalCount = computed(() => approvalTotal.value)
 .overview__count {
   font-family: var(--font-mono);
   letter-spacing: var(--letter-spacing-mono);
+}
+
+/* 卡片底部的「重试」做成链接样式，和旁边的「去采购看」同权重，不抢按钮焦点 */
+.overview__retry {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
 }
 </style>

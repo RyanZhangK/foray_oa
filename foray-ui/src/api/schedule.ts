@@ -4,11 +4,10 @@
  * ForayScheduleTimeUpdateReqVO / ForayScheduleParticipantUpdateReqVO / ForayScheduleCancelReqVO /
  * ForayScheduleRespVO / ForayScheduleSummaryRespVO。
  *
- * 时间字段注意（两套格式，别混用）：
- *   - **响应与查询参数**里的 LocalDateTime 是空格格式 "yyyy-MM-dd HH:mm:ss"（@JsonFormat 定死）；
- *     区间查询参数（rangeStart / rangeEnd）例外，必须发 ISO "yyyy-MM-ddTHH:mm:ss"
- *     —— 实测空格格式会 400（Method parameter 'rangeStart': Failed to convert … LocalDateTime），
- *     转换用 utils/format.ts 的 toIsoDateTime()。
+ * 时间字段注意：
+ *   - **响应与查询参数**里的 LocalDateTime 统一用空格格式 "yyyy-MM-dd HH:mm:ss"（@JsonFormat 定死）。
+ *     区间查询参数（rangeStart / rangeEnd）按契约 §6.1 也发空格格式（toLocalDateTime()）；
+ *     后端 @DateTimeFormat 同时保留了 ISO fallback，但前端不再依赖它，避免两边各发一套。
  *   - **请求体**（JSON）里的 LocalDateTime 只吃空格格式 "yyyy-MM-dd HH:mm:ss"，
  *     用 utils/format.ts 的 toLocalDateTime() 转换（实测 `2026-12-05T09:00:00` 也能进，
  *     但别依赖这个宽容度）。
@@ -228,8 +227,11 @@ export interface SchedulePageParams extends PageParams {
 }
 
 /**
- * 区间查询参数。两个值必须是 ISO "yyyy-MM-ddTHH:mm:ss"（toIsoDateTime()），
- * 空格格式后端 400 —— 这是联调里最容易踩的一脚。
+ * 区间查询参数，格式 "yyyy-MM-dd HH:mm:ss"（toLocalDateTime()，契约 §6.1）。
+ *
+ * 后端 SQL 是 `start_time <= rangeEnd AND end_time >= rangeStart`（两端含边界），
+ * 所以调用方要在前端按半开窗口再过滤一遍：日程 `[start, end)` 与窗口 `[winStart, winEnd)`
+ * 相交的判定是 `start < winEnd && end >= winStart`（点事件 start=end 落在窗口起点时仍算命中）。
  */
 export interface ScheduleRangeParams {
   rangeStart: string
