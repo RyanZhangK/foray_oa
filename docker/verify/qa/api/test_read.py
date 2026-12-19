@@ -121,7 +121,7 @@ for r0 in dbvals("SELECT id,application_no,start_user_id,dept_id,business_status
                  "amount": Decimal(r0[5]), "pid": r0[6], "remark": r0[7], "season": r0[8], "cat": r0[9]})
 APPBYID = {a["id"]: a for a in apps}
 USERSCOPE = {9001: ("self", None), 9002: ("dept", 9001), 9003: ("all", None), 9004: ("all", None),
-             9005: ("dept", 9001), 9006: ("all", None), 9007: ("self", None), 9008: ("dept", 9002)}
+             9005: ("dept", 9001), 9006: ("all", None), 9007: ("dept", 9002), 9008: ("dept", 9002)}
 def scope_apps(u):
     if u == "admin":
         return list(apps)
@@ -200,10 +200,10 @@ for desc, params in [("conflict businessStatus=1 & businessStatuses=[2]", {"busi
     rs = call("GET", "/foray/procurement/application/statistics", token=tok(9004), params=params)
     check("OA12 invalid filter -> code 400 on statistics: " + desc, not ok(rs) and rs.get("code") == 400, "http=%s code=%s" % (rs.get("http"), rs.get("code")))
 # startUserId must not break scope
-for u, su, exp_n in [(9001, 9007, 60), (9007, 9001, 38), (9003, 9007, 38), (9004, 9001, 60), (9002, 9001, 60), (9002, 9007, 0)]:
+for u, su, exp_n in [(9001, 9007, 60), (9007, 9001, 0), (9003, 9007, 38), (9004, 9001, 60), (9002, 9001, 60), (9002, 9007, 0)]:
     r = call("GET", "/foray/procurement/application/statistics", token=tok(u), params={"startUserId": su})
     sd = r.get("data") or {}
-    check("OA07 startUserId=%s by %s stays inside scope -> total %d (SELF ignores forged value)" % (su, u, exp_n), ok(r) and sd.get("totalCount") == exp_n, sd.get("totalCount"))
+    check("OA07 startUserId=%s by %s narrows within scope, never widens -> total %d" % (su, u, exp_n), ok(r) and sd.get("totalCount") == exp_n, sd.get("totalCount"))
 # detail visibility
 vis = [(9001, 30001, True), (9001, 30060, True), (9001, 30061, False), (9002, 30061, True), (9002, 30060, True),
        (9002, 30101, False), (9003, 30001, True), (9003, 30138, True), (9004, 30001, True), (9004, 30138, True),

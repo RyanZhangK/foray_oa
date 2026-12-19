@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """t5 independent lifecycle: create/submit/approve/reject/resubmit/cancel/delete + concurrency/replay, API + DB."""
-import os, sys, time, re, threading
+import os, sys, time, re, threading, atexit
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import *
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +9,17 @@ for u in (9001,9002,9003,9004,9005,9006,9007,9008,'admin'):
     login(("qa%d" % u) if isinstance(u,int) else u)
 T={u:tok(u) for u in (9001,9002,9003,9004,9005,9006,9007,9008,'admin')}
 created=[]
+
+def cleanup_lifecycle():
+    """失败/成功都清理本脚本产生的测试单，避免污染 138 基线（30001 为浏览器前置待办，不动）。"""
+    try:
+        sql("DELETE FROM foray_procurement_reconcile_audit WHERE application_id>30138")
+        for t in ("foray_procurement_item","foray_procurement_invoice"):
+            sql(f"DELETE FROM {t} WHERE application_id>30138")
+        sql("DELETE FROM foray_procurement_application WHERE id>30138")
+    except Exception as ex:  # noqa: BLE001
+        print("CLEANUP_WARN", type(ex).__name__)
+atexit.register(cleanup_lifecycle)
 
 def create_app(tag, items=None, uid=9001):
     body={"season":"2027赛季","category1":"标准件","remark":f"QA-{tag}-中文备注",

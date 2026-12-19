@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """t5 independent reconcile: repair/placeholder/orphan/ambiguous/conflict/unknown/dryRun/idempotent/bounded/perms."""
-import os, sys, time, re, json
+import os, sys, time, re, json, atexit
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import *
 
@@ -18,6 +18,7 @@ def cleanup_test_apps():
         sql(f"DELETE FROM {t} WHERE application_id>30138")
     sql("DELETE FROM foray_procurement_application WHERE id>30138")
 
+atexit.register(cleanup_test_apps)
 cleanup_test_apps()
 
 def create_app(tag, uid=9001):
