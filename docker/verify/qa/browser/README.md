@@ -71,12 +71,19 @@ QA_EVIDENCE_DIR=$EVIDENCE_DIR/browser bash docker/verify/qa/browser/run.sh
 
 | id | 覆盖 |
 | --- | --- |
-| `auth` | 真实登录流程（`/login` → `/overview`，token 真实下发）；登录前清本地存储 |
+| `auth` | 真实登录流程（`/login` → `/overview`，token 真实下发）；登录前在文档创建时清本地存储 |
 | `overview` | 概览真实数据：3 个区间请求（本周 `[周一 00:00, 下周一 00:00)` / 今日 `[今日 00:00, 明日 00:00)` / 提醒 `[now, 9999-12-31 23:59:59)`）、空格时间格式、不再调 `/schedule/page`；采购卡/待办/提醒/页脚与真实 API 对账（OA-03/05/12）；qa9001 待办 403 → 页脚「我的采购待办 — 个」、记录脱敏响应元数据 |
 | `procurement` | 采购页真实列表/服务端分页/聚合/多值筛选（OA-04/05）：20 条分页、跨页无重复、在途 `businessStatuses=1&businessStatuses=2` 重复 key、单值也用 `businessStatuses`、切筛选回第 1 页、翻页不重发统计/待办、金额用服务端字符串；qa9001 待办 403 → 「待我审批 —」+ 重试可见 |
 | `race` | CDP 拦截乱序：旧「全部」成功/失败延迟不覆盖新「在途」；最新列表失败覆盖旧成功、重试恢复；qa9002 旧统计（999）/旧待办（77）延迟成功不覆盖最新成功（**先断言 qa9002 真实待办成功、total 数字非零**）；最新统计失败覆盖旧成功、旧待办失败不污染最新待办（OA-13） |
 | `roles` | 五身份实登（qa9001..9005）：摘要/列表/分页与各自 API 对账、无错误条；**dept(qa9002) 真实采购待办成功（200/JSON/非空/code 0/total 数字非零）且 UI 待我审批 = total、无重试；其余身份待办 403 → 显示未知 —/待办没取到、重试可见**；ALL 翻到最后一页（138 → 7 页、末页 18 条）、多值筛选；`self < dept < all`、`finance == all`、`maint == dept` |
 | `faults` | 概览三块 + 页脚全失败 → 未知/没取到/重试，逐卡重试后恢复且无「暂未取到」「没取到不等于」残留；采购列表/统计/待办全失败 → 错误条含后端原文、`—`、无分页、无假列表，重试清错；仅统计失败 → 列表照常、摘要未知、工具栏重试后刷新列表/统计/待办各一次 |
+
+## 请求计数口径（t43：概览请求翻倍定位）
+
+- 每个场景开始时清空已记录的 `/admin-api` 请求（`scenario()` 里 `page.clearApiRequests()`），请求计数断言只统计本场景内的请求。
+- 此前 `loginAs` 先 `goto('/')` 再 `localStorage.clear()`：上一场景的 token 还在时，路由守卫把 `/` 重定向到 `/overview` 并先发出一整套概览请求（3 个日程区间 + 列表 + 统计 + 待办各 1）；生产构建由 nginx 直出、应用启动快于清理脚本，这一套会被计入 `overview` 场景，使 3/1/1/1 恰好翻倍成 6/2/2/2（CI run 50517831380 实测）。本地 Vite dev 模块加载慢，清理脚本常抢在守卫前，故本地未暴露——属测试脚手架跨导航计数污染，不是产品重复请求（产品每次进入概览只发一套；采购场景 `clearRequests`+直达 `/procurement` 及后续场景均为单次）。
+- 现在登录前通过 CDP `Page.addScriptToEvaluateOnNewDocument` 注入清理脚本：`/login` 文档创建时、任何页面脚本执行前清空 `localStorage`/`sessionStorage`，随后直接进入 `/login`，不会再触发已登录页请求；脚本在 `goto('/login')` 后即卸下，不影响后续文档。`auth` 的「登录前本地无 token」断言照旧。
+- 单次请求断言（3 个区间请求、列表/统计/待办各 1 次）与 138 张单/276 项明细基线保持不变；修复只在 `docker/verify/qa/browser/`。
 
 截图（脱敏：只含合成用户名/单号/状态/金额，无 token/cookie/密码；`shots/` 下）：
 
@@ -92,7 +99,7 @@ QA_EVIDENCE_DIR=$EVIDENCE_DIR/browser bash docker/verify/qa/browser/run.sh
 | `run.sh` | 入口；检查 Node 20+，固定 `TZ=Asia/Shanghai`，`exec node browser.mjs "$@"` |
 | `browser.mjs` | 6 个场景、断言、截屏、报告（`report.md`/`report.json`/`console.log`） |
 | `lib/cdp.mjs` | 找 Chrome、`--remote-debugging-pipe` 启动与最小 CDP 连接/attach |
-| `lib/page.mjs` | 页面封装：`eval`/`waitFor`/`waitSettled`（只跟踪 `/admin-api`）/`click`/`fill`/`clickText`/`waitForText` 等；控制台与异常记录、`redact` |
+| `lib/page.mjs` | 页面封装：`eval`/`waitFor`/`waitSettled`（只跟踪 `/admin-api`）/`click`/`fill`/`clickText`/`waitForText` 等；`addInitScript`/`removeInitScript`（导航前清存储）；控制台与异常记录、`redact` |
 | `lib/net.mjs` | CDP `Fetch` 拦截：`hook(match, handler)` → `continue` / `fail` / `fulfill` / `delay`；`createGate`（hold/释放） |
 | `lib/api.mjs` | 真实 `/admin-api` 直连（oracle 用）；`login`/`get`/`getData`/`post`；响应含脱敏 `status/contentType/length/code`（不返回 body） |
 | `lib/oracle.mjs` | 期望值推导：时间窗口/日程分桶/提醒/采购聚合/金额格式（与服务端同样的规则） |

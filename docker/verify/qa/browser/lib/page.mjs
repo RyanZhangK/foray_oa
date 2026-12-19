@@ -132,6 +132,22 @@ export class Page {
     this.responses = []
   }
 
+  /**
+   * 在下次文档创建、任何页面脚本执行之前注入一段脚本（CDP Page.addScriptToEvaluateOnNewDocument）。
+   * 登录前用它清空本地存储：带着上一身份的 token 落到 '/' 会被路由守卫送进 /overview，
+   * 先发一整套概览请求，污染后续场景的请求计数断言。
+   * 返回 identifier，用 removeInitScript 卸下。
+   */
+  async addInitScript(source) {
+    const result = await this.conn.send('Page.addScriptToEvaluateOnNewDocument', { source }, this.sessionId)
+    return result?.identifier
+  }
+
+  async removeInitScript(identifier) {
+    if (!identifier) return
+    await this.conn.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }, this.sessionId)
+  }
+
   /** 完整加载到指定路径；支持绝对 URL（用于复用同一页面切换身份） */
   async goto(path, { timeout = 30000 } = {}) {
     const url = /^https?:\/\//.test(path) ? path : `${this.baseUrl}${path}`

@@ -209,10 +209,18 @@ async function waitReady() {
 
 /* ── 页面操作 ─────────────────────────────────────────────────────────── */
 async function loginAs(username, { password = DEFAULT_PASSWORD, screenshot = null } = {}) {
-  // 先落在同源页面再清本地存储（about:blank 上读 localStorage 会被拒绝）
-  await page.goto('/')
-  await page.eval('localStorage.clear(); sessionStorage.clear();')
-  await page.goto('/login')
+  // 不能在还带着上一场景 token 时先 goto('/')：路由守卫会把 '/' 重定向到 /overview，
+  // 先发出一整套概览请求（生产构建启动快于清理脚本时必现），把本场景的请求计数翻倍。
+  // 改为在登录页文档创建前注入清理脚本：任何页面脚本执行前就清空本地存储，
+  // '/login' 不会再被守卫送回 /overview；清完即卸下脚本，不影响后续文档。
+  const initId = await page.addInitScript(
+    `try { localStorage.clear(); sessionStorage.clear() } catch (e) {}`,
+  )
+  try {
+    await page.goto('/login')
+  } finally {
+    await page.removeInitScript(initId)
+  }
   await page.waitFor(`!!document.querySelector('.login__form')`, { label: '登录页渲染' })
   if (screenshot) await shot(screenshot)
   const before = await page.eval(`localStorage.getItem('foray:accessToken')`)
