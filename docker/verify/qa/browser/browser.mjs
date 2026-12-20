@@ -633,6 +633,35 @@ async function scenarioOverview() {
   eq('页脚「我的采购待办」= 限定采购流程待办总数（无权限显示 —）', footer[1], `我的采购待办 ${wantTodo} 个`)
 
   await shot('02-overview-self.png')
+
+  /* OA-08 布局自定义：隐藏卡片 → 刷新后仍隐藏 → 两次确认重置恢复默认 */
+  await page.clickText('summary.ov-btn--text', '布局')
+  await page.waitFor(`!!document.querySelector('details.ov-details[open] .ov-panel')`, { label: '布局面板打开' })
+  await page.eval(`(() => {
+    const row = Array.from(document.querySelectorAll('.ov-row')).find((el) => (el.textContent || '').includes('最近提醒'));
+    const input = row && row.querySelector('input.ov-row__check');
+    if (!input) throw new Error('找不到最近提醒布局开关');
+    input.click();
+  })()`)
+  await page.waitFor(`!document.querySelector('[data-card="reminder"]')`, { label: '隐藏最近提醒卡片' })
+  const hiddenLayout = await page.eval(`JSON.parse(localStorage.getItem('foray:overview.layout') || 'null')`)
+  check('OA08 隐藏最近提醒写入本地布局', Boolean(hiddenLayout && Array.isArray(hiddenLayout.hidden) && hiddenLayout.hidden.includes('reminder')), show(hiddenLayout))
+  await shot('02b-overview-layout-hidden.png')
+
+  await page.goto('/overview')
+  await page.waitFor(`!!document.querySelector('[data-card="procurement"]')`, { label: '刷新后的概览渲染' })
+  await page.waitFor(`!document.querySelector('[data-card="reminder"]')`, { label: '刷新后最近提醒仍隐藏' })
+  const hiddenAfterReload = await page.eval(`!document.querySelector('[data-card="reminder"]')`)
+  check('OA08 刷新后最近提醒仍隐藏', hiddenAfterReload === true)
+
+  await page.clickText('summary.ov-btn--text', '布局')
+  await page.waitFor(`!!document.querySelector('details.ov-details[open] .ov-panel')`, { label: '刷新后的布局面板打开' })
+  await page.click('.ov-panel__foot .ov-reset')
+  await page.waitFor(`(document.querySelector('.ov-panel__foot .ov-reset')?.textContent || '').includes('确认重置')`, { label: '布局重置二次确认' })
+  await page.click('.ov-panel__foot .ov-reset')
+  await page.waitFor(`!!document.querySelector('[data-card="reminder"]')`, { label: '重置后最近提醒恢复' })
+  const resetLayout = await page.eval(`JSON.parse(localStorage.getItem('foray:overview.layout') || 'null')`)
+  check('OA08 重置恢复默认布局并清空隐藏', Boolean(resetLayout && Array.isArray(resetLayout.hidden) && resetLayout.hidden.length === 0 && resetLayout.order?.[0] === 'hours'), show(resetLayout))
 }
 
 
