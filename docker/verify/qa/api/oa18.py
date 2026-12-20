@@ -277,9 +277,30 @@ def before():
           and one(f"SELECT COUNT(*) FROM system_notify_message WHERE event_key='{EVENT_PREFIX}{nid}' AND user_id=9001") == '1',
           (r.get('code'), r.get('data'), ev))
 
+    # F4: an archived future notice must never deliver, even when its event becomes due.
+    r = call('POST', NOTICE + 'archive', ADMIN, body=dict(id=future))
+    check('OA18 F4 归档未来公告成功', ok(r), (r.get('code'), r.get('msg')))
+    archived_rows = event_rows(future)
+    check('OA18 F4 归档时未来公告无已发送事件/站内信',
+          all(x[2] != 'SENT' for x in archived_rows) and one(
+              f"SELECT COUNT(*) FROM system_notify_message WHERE tenant_id=1 AND event_key='{EVENT_PREFIX}{future}'") == '0',
+          (len(archived_rows), [x[2] for x in archived_rows[:5]]))
+    sql(f"UPDATE foray_notify_event SET next_retry_at=NOW() WHERE tenant_id=1 AND event_key='{EVENT_PREFIX}{future}'")
+    control_at = one("SELECT DATE_FORMAT(NOW() + INTERVAL 5 SECOND, '%Y-%m-%d %H:%i:%s')")
+    control = create_notice(title='QA-OA18-F4对照', publishAt=control_at)
+    rows_ctrl = wait_sent(control, active, timeout=170)
+    check('OA18 F4 未归档对照未来公告到期投递（证明调度窗口已运行）',
+          len(rows_ctrl) == active and all(x[2] == 'SENT' for x in rows_ctrl), (len(rows_ctrl), active))
+    check('OA18 F4 已归档未来公告到期后仍不投递',
+          one(f"SELECT COUNT(*) FROM system_notify_message WHERE tenant_id=1 AND event_key='{EVENT_PREFIX}{future}'") == '0'
+          and one(f"SELECT COUNT(*) FROM foray_notify_event WHERE tenant_id=1 AND event_key='{EVENT_PREFIX}{future}' AND status='SENT'") == '0')
+
     # 恢复初始状态并清掉隔离边界用到的草稿/未来公告
     cleanup_notice(draft)
     cleanup_notice(future)
+    cleanup_notice(control)
+    check('OA18 F4 清理对照公告事件/站内信', one(
+        f"SELECT COUNT(*) FROM system_notice WHERE tenant_id=1 AND id={control}") == '0')
     check('OA18 清理草稿与未来公告事件/站内信', one(
         f"SELECT COUNT(*) FROM system_notice WHERE tenant_id=1 AND id IN ({draft},{future})") == '0')
 

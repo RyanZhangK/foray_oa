@@ -124,6 +124,10 @@ def before():
     check('OA15 在职成员不能当新入队改部门（提示转组）', not ok(r) and user_row(9013)[:2] == ['9002', '0'], (r.get('code'), r.get('msg'), user_row(9013)))
 
     # 5) Transfer with immediate scope change; replay/unknown/invalid guards.
+    # F1: capture a member session before transfer; it must not keep acting for the old dept.
+    stale = login('qa9013')
+    stale_token = (stale.get('data') or {}).get('accessToken')
+    check('OA15 转组前 qa9013 可登录并取得旧会话', ok(stale) and bool(stale_token), stale.get('code'))
     r = post('transfer', dict(userId=9013, deptId=9001, reason=REASON + ' 转组'))
     check('OA15 转组成功并即时改部门', ok(r) and r.get('data') is True and user_row(9013)[:2] == ['9001', '0'], (r.get('code'), r.get('data'), user_row(9013)))
     a = audits(user_id=9013, action='TRANSFER')
@@ -133,6 +137,22 @@ def before():
     check('OA15 转出二部后原范围不再可见 9013', ok(page(9007)) and 9013 not in ids and 9012 in ids, ids)
     row = page_row(page(9010), 9013)
     check('OA15 全量页显示转入部门 QA一部', row is not None and row.get('deptName') == 'QA一部', row)
+    # F1: old session must either be rejected (force re-login) or act with the new dept 9001.
+    r = call('POST', '/foray/procurement/application/create', token=stale_token, body=dict(
+        season='QA15-F1-旧会话', category1='标准件', remark='QA-OA15 F1 转组旧会话',
+        items=[dict(materialName='QA15-F1旧会话', spec='QA', unit='件', quantity=1, unitPrice=1.0, sort=1)]))
+    app_id = r.get('data') if ok(r) else None
+    app_dept = one(f"SELECT dept_id FROM foray_procurement_application WHERE id={int(app_id)}") if app_id is not None else None
+    rejected = not ok(r) and (r.get('http') == 401 or r.get('code') == 401)
+    check('OA15 F1 转组后旧会话被强制重登或按新部门 9001 创建（不得沿用旧部门 9002）',
+          rejected or (ok(r) and app_id is not None and app_dept == '9001'),
+          (r.get('http'), r.get('code'), r.get('msg'), app_dept))
+    fresh = login('qa9013')
+    check('OA15 F1 转组后重新登录获得新会话', ok(fresh) and bool((fresh.get('data') or {}).get('accessToken')), fresh.get('code'))
+    if app_id is not None:
+        sql(f"DELETE FROM foray_procurement_item WHERE application_id={int(app_id)}")
+        sql(f"DELETE FROM foray_procurement_application WHERE id={int(app_id)}")
+        sql("DELETE FROM foray_procurement_code_seq WHERE season='QA15-F1-旧会话' AND cat_abbr='BZJ'")
     count = len(audits(user_id=9013, action='TRANSFER'))
     r = post('transfer', dict(userId=9013, deptId=9001, reason=REASON + ' 重放转组'))
     check('OA15 重放转组幂等且不重复审计', ok(r) and r.get('data') is False and len(audits(user_id=9013, action='TRANSFER')) == count, (r.get('code'), r.get('data')))

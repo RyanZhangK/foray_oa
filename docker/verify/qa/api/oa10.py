@@ -41,6 +41,27 @@ if phase == 'before':
     for item in hidden:
         r = get(9001, item)
         check('猜未发布公告 ID 无正文', r.get('code') not in (None, 0, -1, -2) and not r.get('data'), r.get('code'))
+    # F3: update ONLY pinned, omitting publishAt/important: a future publish time must be preserved.
+    f3 = create(title='QA-OA10-F3未来', publishAt='2099-01-01 00:00:00')
+    r = call('PUT', ROOT + 'update', admin, body=dict(
+        id=f3, title='QA-OA10-F3未来', content='QA-OA10-F3', type=2, status=0,
+        pinned=False, fileIds=[]))
+    f3row = one(f"SELECT CONCAT(COALESCE(DATE_FORMAT(p.publish_at,'%Y-%m-%d %H:%i:%s'),'NULL'),'|',p.important+0,'|',p.pinned+0) "
+                f"FROM oa_notice_policy p WHERE p.tenant_id=1 AND p.notice_id={f3}")
+    check('OA10 F3 仅改置顶且省略 publishAt 时保留未来发布时间与 important', ok(r) and f3row == '2099-01-01 00:00:00|1|0', (r.get('code'), f3row))
+    r = call('GET', ROOT + 'my-page', member, params=page)
+    f3ids = [x['id'] for x in r['data']['list']]
+    check('OA10 F3 仅改置顶后未来公告仍不提前可见', ok(r) and f3 not in f3ids, (r.get('code'), f3, f3ids[:5]))
+    # F3: explicit JSON null must clear publishAt (different from the omitted field), making it visible now.
+    r = call('PUT', ROOT + 'update', admin, body=dict(
+        id=f3, title='QA-OA10-F3未来', content='QA-OA10-F3', type=2, status=0,
+        pinned=False, publishAt=None, fileIds=[]))
+    f3cleared = one(f"SELECT publish_at IS NULL FROM oa_notice_policy WHERE tenant_id=1 AND notice_id={f3}")
+    r2 = call('GET', ROOT + 'my-page', member, params=page)
+    f3ids2 = [x['id'] for x in r2['data']['list']]
+    check('OA10 F3 显式 null publishAt 才清空并即时可见', ok(r) and f3cleared == '1' and ok(r2) and f3 in f3ids2, (r.get('code'), f3cleared, f3ids2[:5]))
+    r = call('POST', ROOT + 'archive', admin, body=dict(id=f3))
+    check('OA10 F3 清理已显式发布的测试公告', ok(r), r.get('code'))
     r = get(9001, nid)
     check('详情不等于已确认', ok(r) and r['data']['confirmed'] is False)
 else:
