@@ -122,7 +122,8 @@ def before():
           (len(event_rows(nid)), active))
 
     # 本人的分类筛选与深链
-    r, rows9001 = my_page(9001, category='NOTICE')
+    r = my_page(9001, category='NOTICE')
+    rows9001 = list_of(r)
     msg = next((x for x in rows9001 if x.get('businessId') == str(nid) and x.get('businessType') == 'NOTICE'), None)
     check('OA18 本人分页可按分类筛出公告并带白名单深链',
           ok(r) and msg is not None and msg.get('category') == 'NOTICE'
@@ -132,7 +133,8 @@ def before():
           [(x.get('id'), x.get('category')) for x in rows9001[:10]])
     check('OA18 本人分类筛选非法值被拒绝', call('GET', ROOT + 'my-page', MEMBER,
                                                  params={'category': 'BOGUS'}).get('code') == 400)
-    r1, rows1 = my_page(1, category='NOTICE')
+    r1 = my_page(1, category='NOTICE')
+    rows1 = list_of(r1)
     check('OA18 发布者本人站内信包含该公告', ok(r1) and any(
         x.get('businessId') == str(nid) and x.get('templateContent') == '公告：QA-OA18' for x in rows1))
 
@@ -141,7 +143,8 @@ def before():
                   "AND category='TODO' AND business_type='PROCESS_INSTANCE' AND status='SENT' ORDER BY id DESC LIMIT 1")
     check('OA18 存在 BPM 待办事件', bool(todo) and todo[0][1] != '', todo[:1])
     if todo:
-        r, todo_msgs = my_page(9002, category='TODO')
+        r = my_page(9002, category='TODO')
+        todo_msgs = list_of(r)
         todo_msg = next((x for x in todo_msgs if x.get('templateContent') == todo[0][0]), None)
         check('OA18 待办分类可见且深链为流程实例',
               ok(r) and todo_msg is not None and todo_msg.get('businessType') == 'PROCESS_INSTANCE'
@@ -152,7 +155,8 @@ def before():
                  "AND category='REMINDER' AND business_type='PROCESS_INSTANCE' AND status='SENT' ORDER BY id DESC LIMIT 1")
     check('OA18 存在 BPM 流程结果提醒事件', bool(rem) and rem[0][1] != '', rem[:1])
     if rem:
-        r, rem_msgs = my_page(9001, category='REMINDER')
+        r = my_page(9001, category='REMINDER')
+        rem_msgs = list_of(r)
         rem_msg = next((x for x in rem_msgs if x.get('templateContent') == rem[0][0]), None)
         check('OA18 提醒分类可见且深链为流程实例',
               ok(r) and rem_msg is not None and rem_msg.get('businessType') == 'PROCESS_INSTANCE'
@@ -162,12 +166,12 @@ def before():
     # 读取时二次清洗：库里被人工写坏的非白名单深链不得外传
     mid = int(msg['id'])
     sql(f"UPDATE system_notify_message SET business_id='0' WHERE id={mid}")
-    r, bad = my_page(9001, category='NOTICE')
+    r = my_page(9001, category='NOTICE')
     badrow = find_by_id(list_of(r), mid)
     check('OA18 非白名单深链读取时置空且不报错',
           ok(r) and badrow is not None and badrow.get('businessType') is None and badrow.get('businessId') is None, badrow)
     sql(f"UPDATE system_notify_message SET business_id='{nid}' WHERE id={mid}")
-    r, restored = my_page(9001, category='NOTICE')
+    r = my_page(9001, category='NOTICE')
     restored_row = find_by_id(list_of(r), mid)
     check('OA18 合法深链恢复展示', ok(r) and restored_row is not None
           and restored_row.get('businessType') == 'NOTICE' and restored_row.get('businessId') == str(nid), restored_row)
@@ -181,7 +185,8 @@ def before():
             "(9001,2,0,'qa','2','QA','QA-OA18跨租户','{}',b'0','qa',NOW(),'qa',NOW(),b'0',2,'NOTICE','NOTICE',"
             f"'{nid}','{EVENT_PREFIX}{nid}')")
         t2msg = one("SELECT id FROM system_notify_message WHERE tenant_id=2 AND template_content='QA-OA18跨租户' ORDER BY id DESC LIMIT 1")
-        r, rows = my_page(9001, category='NOTICE')
+        r = my_page(9001, category='NOTICE')
+        rows = list_of(r)
         check('OA18 跨租户同 event_key 站内信不可见', ok(r) and all(
             x.get('templateContent') != 'QA-OA18跨租户' for x in rows))
         sql("INSERT INTO foray_notify_event (tenant_id,event_key,user_id,user_type,category,business_type,business_id,"
@@ -233,9 +238,11 @@ def before():
     r = call('PUT', ROOT + 'update-read', MEMBER, params={'ids': str(mid)})
     st2 = msg_state(mid)
     check('OA18 重复已读幂等且不改 read_time', ok(r) and st2[0] == '1' and st2[1] == st1[1], (st1, st2))
-    r, unread = my_page(9001, category='NOTICE', readStatus='false')
+    r = my_page(9001, category='NOTICE', readStatus='false')
+    unread = list_of(r)
     check('OA18 已读后未读筛选不再返回它', ok(r) and not any(int(x['id']) == mid for x in unread))
-    r, read = my_page(9001, category='NOTICE', readStatus='true')
+    r = my_page(9001, category='NOTICE', readStatus='true')
+    read = list_of(r)
     check('OA18 已读筛选可见它', ok(r) and any(int(x['id']) == mid for x in read))
     check('OA18 消息已读不写入公告回执/确认', one(
         f"SELECT COUNT(*) FROM oa_notice_receipt WHERE tenant_id=1 AND notice_id={nid} AND user_id=9001") == '0')

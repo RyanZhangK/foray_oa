@@ -47,7 +47,7 @@ def audits(uid=9010, action=None, user_id=None):
 
 
 def user_row(uid):
-    rows = dbvals(f'SELECT dept_id,status,deleted FROM system_users WHERE tenant_id=1 AND id={int(uid)}')
+    rows = dbvals(f'SELECT dept_id,status,CAST(deleted AS UNSIGNED) FROM system_users WHERE tenant_id=1 AND id={int(uid)}')
     return rows[0] if rows else None
 
 
