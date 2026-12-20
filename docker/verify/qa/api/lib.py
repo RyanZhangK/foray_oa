@@ -47,6 +47,27 @@ DB_PORT = os.environ.get("QA_DB_PORT") or os.environ.get("FORAY_MYSQL_PORT", "33
 DB_NAME = os.environ.get("FORAY_DB_NAME") or os.environ.get("QA_DB_NAME", "foray_oa")
 DB_USER = os.environ.get("QA_DB_USER", "root")
 DB_PASS = os.environ.get("MYSQL_ROOT_PASSWORD") or os.environ.get("QA_DB_PASSWORD") or ""
+os.environ["QA_DB_HOST"] = DB_HOST
+
+
+def _require_loopback_url(label, url):
+    try:
+        parsed = urllib.parse.urlparse(url)
+        ok = (parsed.scheme in ("http", "https")
+              and (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1"))
+    except Exception:
+        ok = False
+    if not ok:
+        raise SystemExit("FATAL: QA %s 必须是本机回环 HTTP(S) 地址" % label)
+
+
+def _require_loopback_host(label, host):
+    if str(host).lower() not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit("FATAL: QA %s 必须是本机回环地址" % label)
+
+
+_require_loopback_url("QA_API_BASE", BASE)
+_require_loopback_host("QA_DB_HOST", DB_HOST)
 EVIDENCE = os.environ.get("QA_EVIDENCE_DIR") or os.environ.get("EVIDENCE_DIR") or os.path.join(HERE, "evidence")
 os.makedirs(EVIDENCE, exist_ok=True)
 

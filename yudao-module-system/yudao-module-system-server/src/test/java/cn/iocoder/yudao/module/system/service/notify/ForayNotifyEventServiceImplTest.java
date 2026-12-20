@@ -182,7 +182,7 @@ class ForayNotifyEventServiceImplTest {
     @Test
     void archivedNoticeEventIsCancelledBeforeClaimAndNeverDelivered() {
         db.onQueryForList = sql -> List.of(eventRow("NOTICE", "NOTICE", "5", "公告：测试"));
-        db.policyRows = List.of(Map.of("archived", 1));
+        db.policyRows = List.of(Map.of("archived", true));
         assertFalse(service.dispatchEvent(43L, 9L));
         assertEquals(0, db.countUpdates("INSERT INTO system_notify_message"), "归档后不再产生新通知");
         assertTrue(db.updates.stream().noneMatch(sql -> sql.contains("SET status = ?, update_time = ?")),
@@ -216,7 +216,7 @@ class ForayNotifyEventServiceImplTest {
     void futurePublishAtReschedulesEventInsteadOfDeliveringEarly() {
         LocalDateTime publishAt = LocalDateTime.now().plusMinutes(10);
         db.onQueryForList = sql -> List.of(eventRow("NOTICE", "NOTICE", "5", "公告：测试"));
-        db.policyRows = List.of(Map.of("archived", 0, "publish_at", publishAt));
+        db.policyRows = List.of(Map.of("archived", false, "publish_at", publishAt));
         assertFalse(service.dispatchEvent(45L, 9L));
         assertEquals(0, db.countUpdates("INSERT INTO system_notify_message"), "未到定时不投递");
         Object[] deferArgs = db.argsOf("SET next_retry_at = ?, update_time = ?");
@@ -293,7 +293,7 @@ class ForayNotifyEventServiceImplTest {
         Function<String, Integer> onUpdate = sql -> 1;
         Function<String, List<Map<String, Object>>> onQueryForList = sql -> List.of();
         List<Map<String, Object>> noticeRows = List.of(Map.of("status", 0));
-        List<Map<String, Object>> policyRows = List.of(Map.of("archived", 0));
+        List<Map<String, Object>> policyRows = List.of(Map.of("archived", false));
         Long eventId = 42L;
         List<Long> ids = List.of();
         int queryForObjectCalls;

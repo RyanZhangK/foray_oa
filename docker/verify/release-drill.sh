@@ -13,6 +13,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$ROOT_DIR/docker/verify/guard.sh"
 ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env.verify}"
 PROJECT="${COMPOSE_PROJECT_NAME:-foray-verify}"
 EVIDENCE_DIR="${EVIDENCE_DIR:-$ROOT_DIR/artifacts}"
@@ -42,10 +43,22 @@ case "$PROJECT" in
   foray-qa*|foray-verify*) ;;
   *) fail "拒绝演练：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离的 foray-qa*/foray-verify* 项目" ;;
 esac
+export PROJECT COMPOSE_PROJECT_NAME="$PROJECT"
+ENV_FILE_BEFORE="$ENV_FILE"
+ENV_REAL_BEFORE="$(readlink -f "$ENV_FILE")"
+PROJECT_BEFORE="$PROJECT"
+COMPOSE_PROJECT_BEFORE="${COMPOSE_PROJECT_NAME:-}"
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 set +a
+if [ "${ENV_FILE:-}" != "$ENV_FILE_BEFORE" ] || [ "$(readlink -f "${ENV_FILE:-}" 2>/dev/null || true)" != "$ENV_REAL_BEFORE" ] \
+    || [ "${PROJECT:-}" != "$PROJECT_BEFORE" ] || [ "${COMPOSE_PROJECT_NAME:-}" != "$COMPOSE_PROJECT_BEFORE" ]; then
+  fail "ENV_FILE 不得改写 ENV_FILE/PROJECT/COMPOSE_PROJECT_NAME 隔离控制变量"
+fi
+PROJECT="$PROJECT_BEFORE"
+COMPOSE_PROJECT_NAME="$PROJECT"
+export PROJECT COMPOSE_PROJECT_NAME
 
 DB="${FORAY_DB_NAME:-foray_oa}"
 RESTORE_DB="${DB}_restore"

@@ -42,8 +42,7 @@ public class NoticePublishEventPublisher {
         LocalDateTime publishAt = null;
         if (!policies.isEmpty()) {
             Map<String, Object> policy = policies.get(0);
-            Object archived = policy.get("archived");
-            if (archived instanceof Number && ((Number) archived).intValue() != 0) {
+            if (isArchived(policy.get("archived"))) {
                 return;
             }
             Object value = policy.get("publish_at");
@@ -69,6 +68,13 @@ public class NoticePublishEventPublisher {
             reqDTO.setNextRetryAt(nextRetryAt);
             forayNotifyEventService.publishNotifyEvent(reqDTO, tenantId);
         }
+    }
+
+    private static boolean isArchived(Object archived) {
+        if (archived instanceof Boolean) {
+            return (Boolean) archived;
+        }
+        return archived instanceof Number && ((Number) archived).intValue() != 0;
     }
 
 }

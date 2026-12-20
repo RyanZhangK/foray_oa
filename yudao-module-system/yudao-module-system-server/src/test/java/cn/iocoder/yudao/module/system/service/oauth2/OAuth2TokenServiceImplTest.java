@@ -153,6 +153,10 @@ public class OAuth2TokenServiceImplTest extends BaseDbAndRedisUnitTest {
                 .setExpiresTime(LocalDateTime.now().plusDays(1).withNano(0));
         oauth2AccessTokenMapper.insert(accessTokenDO);
         oauth2AccessTokenRedisDAO.set(accessTokenDO);
+        // 刷新令牌作为 Bearer 使用时留下的缓存，过期撤销时也必须清理
+        OAuth2AccessTokenDO refreshTokenCache = randomPojo(OAuth2AccessTokenDO.class)
+                .setAccessToken(refreshToken).setExpiresTime(LocalDateTime.now().plusDays(1).withNano(0));
+        oauth2AccessTokenRedisDAO.set(refreshTokenCache);
 
         // 调用，并断言
         assertServiceException(() -> oauth2TokenService.refreshAccessToken(refreshToken, clientId),
@@ -161,6 +165,7 @@ public class OAuth2TokenServiceImplTest extends BaseDbAndRedisUnitTest {
         assertNull(oauth2RefreshTokenMapper.selectByRefreshToken(refreshToken));
         assertEquals(0, oauth2AccessTokenMapper.selectCount());
         assertNull(oauth2AccessTokenRedisDAO.get(accessTokenDO.getAccessToken()));
+        assertNull(oauth2AccessTokenRedisDAO.get(refreshToken));
     }
 
     @Test
@@ -327,6 +332,34 @@ public class OAuth2TokenServiceImplTest extends BaseDbAndRedisUnitTest {
         assertNotNull(oauth2AccessTokenRedisDAO.get(otherAccessTokenDO.getAccessToken()));
     }
 
+
+    @Test
+    public void testRemoveAccessToken_userWithOnlyRefreshToken() {
+        TenantContextHolder.setTenantId(0L);
+        Long userId = randomLongId();
+        OAuth2RefreshTokenDO refreshTokenDO = randomPojo(OAuth2RefreshTokenDO.class, o -> {
+            o.setUserId(userId);
+            o.setUserType(UserTypeEnum.ADMIN.getValue());
+            o.setTenantId(0L);
+            o.setExpiresTime(LocalDateTime.now().plusDays(1));
+        });
+        oauth2RefreshTokenMapper.insert(refreshTokenDO);
+        // 没有 access 行时，refresh 仍可能已作为 Bearer 被缓存；撤销后必须一起失效
+        OAuth2AccessTokenDO refreshAsBearer = randomPojo(OAuth2AccessTokenDO.class, o -> {
+            o.setAccessToken(refreshTokenDO.getRefreshToken());
+            o.setUserId(userId);
+            o.setUserType(UserTypeEnum.ADMIN.getValue());
+            o.setExpiresTime(LocalDateTime.now().plusDays(1).withNano(0));
+        });
+        oauth2AccessTokenRedisDAO.set(refreshAsBearer);
+
+        oauth2TokenService.removeAccessToken(userId, UserTypeEnum.ADMIN.getValue());
+
+        assertNull(oauth2RefreshTokenMapper.selectByRefreshToken(refreshTokenDO.getRefreshToken()));
+        assertNull(oauth2AccessTokenRedisDAO.get(refreshTokenDO.getRefreshToken()));
+        assertServiceException(() -> oauth2TokenService.checkAccessToken(refreshTokenDO.getRefreshToken()),
+                new ErrorCode(401, "访问令牌不存在"));
+    }
 
     @Test
     public void testGetAccessTokenPage() {

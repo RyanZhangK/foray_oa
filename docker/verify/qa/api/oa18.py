@@ -277,6 +277,18 @@ def before():
           and one(f"SELECT COUNT(*) FROM system_notify_message WHERE event_key='{EVENT_PREFIX}{nid}' AND user_id=9001") == '1',
           (r.get('code'), r.get('data'), ev))
 
+    # F4: archived draft re-published must not register events (archived is JDBC BOOLEAN).
+    archived_draft = create_notice(title='QA-OA18-F4归档草稿', status=1)
+    r = call('POST', NOTICE + 'archive', ADMIN, body=dict(id=archived_draft))
+    check('OA18 F4 归档草稿成功', ok(r), (r.get('code'), r.get('msg')))
+    r = call('PUT', NOTICE + 'update', ADMIN, body=dict(
+        id=archived_draft, title='QA-OA18-F4归档草稿', content='QA-OA18', type=2, status=0,
+        important=False, pinned=False, fileIds=[]))
+    check('OA18 F4 归档草稿重新发布不登记事件/不投递', ok(r) and one(
+        f"SELECT COUNT(*) FROM foray_notify_event WHERE tenant_id=1 AND event_key='{EVENT_PREFIX}{archived_draft}'") == '0'
+        and one(f"SELECT COUNT(*) FROM system_notify_message WHERE tenant_id=1 AND event_key='{EVENT_PREFIX}{archived_draft}'") == '0',
+        (r.get('code'), r.get('msg')))
+
     # F4: an archived future notice must never deliver, even when its event becomes due.
     r = call('POST', NOTICE + 'archive', ADMIN, body=dict(id=future))
     check('OA18 F4 归档未来公告成功', ok(r), (r.get('code'), r.get('msg')))
@@ -298,6 +310,7 @@ def before():
     # 恢复初始状态并清掉隔离边界用到的草稿/未来公告
     cleanup_notice(draft)
     cleanup_notice(future)
+    cleanup_notice(archived_draft)
     cleanup_notice(control)
     check('OA18 F4 清理对照公告事件/站内信', one(
         f"SELECT COUNT(*) FROM system_notice WHERE tenant_id=1 AND id={control}") == '0')

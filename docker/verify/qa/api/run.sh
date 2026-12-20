@@ -9,6 +9,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
 ROOT_DIR="$(cd "$HERE/../../../.." && pwd)"
+. "$ROOT_DIR/docker/verify/guard.sh"
 
 # 父入口 docker/verify/qa/run.sh 为本次运行生成专属绝对路径并 export；直接调用缺少该变量时不能假装已就绪。
 if [ -z "${QA_READY_FLAG:-}" ]; then
@@ -30,11 +31,25 @@ esac
 case "$env_real_base" in
   .env|.env.nas) echo "FATAL: 拒绝 QA API 使用指向生产环境的 ENV_FILE" >&2; exit 1 ;;
 esac
+export PROJECT COMPOSE_PROJECT_NAME="$PROJECT"
+ENV_FILE_BEFORE="$ENV_FILE"
+ENV_REAL_BEFORE="$(readlink -f "$ENV_FILE")"
+PROJECT="${PROJECT:-${COMPOSE_PROJECT_NAME:-}}"
+PROJECT_BEFORE="$PROJECT"
+COMPOSE_PROJECT_BEFORE="${COMPOSE_PROJECT_NAME:-}"
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 set +a
-PROJECT="${PROJECT:-${COMPOSE_PROJECT_NAME:-}}"
+if [ "${ENV_FILE:-}" != "$ENV_FILE_BEFORE" ] || [ "$(readlink -f "${ENV_FILE:-}" 2>/dev/null || true)" != "$ENV_REAL_BEFORE" ] \
+    || [ "${PROJECT:-}" != "$PROJECT_BEFORE" ] || [ "${COMPOSE_PROJECT_NAME:-}" != "$COMPOSE_PROJECT_BEFORE" ]; then
+  echo "FATAL: ENV_FILE 不得改写 ENV_FILE/PROJECT/COMPOSE_PROJECT_NAME 隔离控制变量" >&2
+  exit 1
+fi
+PROJECT="$PROJECT_BEFORE"
+COMPOSE_PROJECT_NAME="$PROJECT"
+export PROJECT COMPOSE_PROJECT_NAME
+export QA_DB_HOST=127.0.0.1
 case "$PROJECT" in
   foray-qa*|foray-verify*) ;;
   *) echo "FATAL: 拒绝 QA API：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离项目" >&2; exit 1 ;;
@@ -52,6 +67,7 @@ export TZ=Asia/Shanghai
 export QA_API_BASE="${QA_API_BASE:-${FORAY_API_URL:-http://127.0.0.1:${FORAY_SERVER_PORT:-48080}}/admin-api}"
 export QA_MIGRATION_LOG="$ROOT_EVIDENCE/migration.log"
 export QA_RECOVERY_LOG="$ROOT_EVIDENCE/recovery.log"
+foray_guard_loopback_url "$QA_API_BASE" "QA_API_BASE" || { echo "FATAL: QA API 只能是本机回环地址" >&2; exit 1; }
 echo "QA API root=$ROOT_DIR evidence=$QA_EVIDENCE_DIR root_evidence=$ROOT_EVIDENCE api=$QA_API_BASE"
 
 FAILED=()

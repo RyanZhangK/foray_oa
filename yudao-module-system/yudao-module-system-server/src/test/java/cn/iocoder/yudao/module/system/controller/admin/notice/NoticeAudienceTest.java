@@ -7,6 +7,7 @@ import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticeSaveReqVO;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
@@ -30,6 +31,24 @@ class NoticeAudienceTest {
             assertThrows(ServiceException.class, () -> audience.save(42L, req));
             verify(jdbc).update(contains("owner_id=? AND notice_id IS NULL"),eq(42L),eq(9L),eq(4L),eq(6L));
             verify(jdbc).update(contains("UPDATE system_notice SET tenant_id=?"),eq(9L),eq(42L));
+        }
+    }
+
+    @Test
+    void publishAtChangeReschedulesPendingAndFailedEvents() {
+        var jdbc = mock(JdbcTemplate.class);
+        var audience = new NoticeAudience(jdbc, mock(SecurityFrameworkService.class));
+        try (var auth = mockStatic(SecurityFrameworkUtils.class)) {
+            LoginUser loginUser = new LoginUser();
+            loginUser.setId(6L);
+            loginUser.setTenantId(9L);
+            auth.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(6L);
+            auth.when(SecurityFrameworkUtils::getLoginUser).thenReturn(loginUser);
+            var req = new NoticeSaveReqVO();
+            req.setPublishAt(LocalDateTime.of(2030, 1, 2, 3, 4));
+            audience.save(42L, req);
+            verify(jdbc).update(startsWith("UPDATE foray_notify_event SET next_retry_at=?"),
+                    eq(req.getPublishAt()), any(LocalDateTime.class), eq(9L), eq("42"));
         }
     }
 }

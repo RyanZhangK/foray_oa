@@ -222,8 +222,7 @@ public class ForayNotifyEventServiceImpl implements ForayNotifyEventService, For
                 "SELECT archived, publish_at FROM oa_notice_policy WHERE tenant_id = ? AND notice_id = ? FOR SHARE",
                 tenantId, noticeId);
         if (!policies.isEmpty()) {
-            Object archived = policies.get(0).get("archived");
-            if (archived instanceof Number && ((Number) archived).intValue() != 0) {
+            if (isArchived(policies.get(0).get("archived"))) {
                 cancelEvent(eventId, tenantId, "公告已归档，取消投递", now);
                 return false;
             }
@@ -242,6 +241,13 @@ public class ForayNotifyEventServiceImpl implements ForayNotifyEventService, For
         db.update("UPDATE foray_notify_event SET status = ?, next_retry_at = NULL, last_error = ?, update_time = ?"
                         + " WHERE id = ? AND tenant_id = ? AND deleted = false AND status IN (?, ?, ?)",
                 STATUS_DEAD, reason, now, eventId, tenantId, STATUS_PENDING, STATUS_FAILED, STATUS_PROCESSING);
+    }
+
+    private static boolean isArchived(Object archived) {
+        if (archived instanceof Boolean) {
+            return (Boolean) archived;
+        }
+        return archived instanceof Number && ((Number) archived).intValue() != 0;
     }
 
     private static LocalDateTime toDateTime(Object value) {

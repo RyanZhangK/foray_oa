@@ -71,6 +71,12 @@ public class NoticeAudience {
                 ON DUPLICATE KEY UPDATE important=COALESCE(?,important),pinned=COALESCE(?,pinned),publish_at=IF(?,VALUES(publish_at),publish_at)
                 """, tenant(), id, request.getImportant(), request.getPinned(), request.getPublishAt(), request.getImportant(),
                 request.getPinned(), request.isPublishAtProvided());
+        if (request.isPublishAtProvided()) {
+            // 定时改期/清空后同步未投递事件；SENT/DEAD/PROCESSING 与重试次数保持不变。
+            db.update("UPDATE foray_notify_event SET next_retry_at=?, update_time=?"
+                            + " WHERE tenant_id=? AND deleted=false AND business_type='NOTICE' AND business_id=? AND status IN ('PENDING','FAILED')",
+                    request.getPublishAt(), now(), tenant(), String.valueOf(id));
+        }
         List<Long> files = request.getFileIds();
         if (files == null) return;
         if (files.size()>10 || files.contains(null) || new HashSet<>(files).size()!=files.size()) throw exception(BAD_REQUEST);
