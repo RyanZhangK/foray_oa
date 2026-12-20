@@ -223,7 +223,7 @@ def before():
                       f"FROM system_notify_message WHERE id={int(mid_)}")[0]
 
     check('OA18 新公告站内信初始未读', msg_state(mid)[0] == '0', msg_state(mid))
-    req_row = dbvals("SELECT id,process_instance_id FROM foray_attendance_request WHERE tenant_id=1 AND user_id=9001 "
+    req_row = dbvals("SELECT id,process_instance_id FROM foray_attendance_request WHERE user_id=9001 "
                      "AND reason='QA-OA11a' AND status='PENDING' ORDER BY id DESC LIMIT 1")
     req_id = int(req_row[0][0]) if req_row else None
     pid = req_row[0][1] if req_row else None
@@ -246,10 +246,12 @@ def before():
     check('OA18 已读筛选可见它', ok(r) and any(int(x['id']) == mid for x in read))
     check('OA18 消息已读不写入公告回执/确认', one(
         f"SELECT COUNT(*) FROM oa_notice_receipt WHERE tenant_id=1 AND notice_id={nid} AND user_id=9001") == '0')
-    check('OA18 消息已读不推进假勤申请状态', req_id is not None and one(
-        f"SELECT status FROM foray_attendance_request WHERE id={req_id}") == 'PENDING')
-    check('OA18 消息已读不关掉本人审批待办', pid is not None and one(
-        f"SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='{pid}'") == tasks_before)
+    req_status = one(f"SELECT status FROM foray_attendance_request WHERE id={req_id}") if req_id is not None else None
+    check('OA18 消息已读不推进假勤申请状态', req_id is not None and req_status == 'PENDING',
+          (req_id, req_status))
+    tasks_after = one(f"SELECT COUNT(*) FROM ACT_RU_TASK WHERE PROC_INST_ID_='{pid}'") if pid else None
+    check('OA18 消息已读不关掉本人审批待办', pid is not None and tasks_after == tasks_before,
+          (pid, tasks_before, tasks_after))
 
     # 已发送事件重放：幂等返回 0，不新增站内信
     r = call('POST', ROOT + 'replay-events', ADMIN, params={'ids': str(evt_id)})
@@ -283,7 +285,7 @@ def before():
 
     # 浏览器阶段由 9001 在页面上点「标为已读」并走深链打开公告：先把前半段断言用过的消息恢复未读。
     sql(f"UPDATE system_notify_message SET read_status=0, read_time=NULL WHERE id={mid}")
-    check('OA18 为浏览器点击已读保留 9001 公告消息未读', msg_state(mid) == ('0', ''), msg_state(mid))
+    check('OA18 为浏览器点击已读保留 9001 公告消息未读', tuple(msg_state(mid)) == ('0', ''), msg_state(mid))
     sys.exit(bool(save_results('results_oa18_before.json')))
 
 
