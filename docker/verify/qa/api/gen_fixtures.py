@@ -78,6 +78,17 @@ for rid,r in roles.items():
     for mid in r[3]:
         rm.append(f"({rid},{mid})")
 w("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) VALUES " + ",".join(f"({rid},{mid},'qa',1)" for rid,mid in [(int(x[1:].split(',')[0]),int(x.split(',')[1][:-1])) for x in rm]) + ";")
+# 菜单祖先闭包：后端 filterDisableMenus 要求父菜单也在角色菜单集合内，否则按钮权限会被过滤成空。
+# 对所有 QA 角色（9001-9099）按 system_menu.parent_id 递归补齐到根；只补 QA 夹具数据，不放宽任何权限。
+w("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) WITH RECURSIVE qa_menu_ancestors(role_id,menu_id) AS ("
+  "SELECT rm.role_id,m.parent_id FROM system_role_menu rm JOIN system_menu m ON m.id=rm.menu_id "
+  "WHERE rm.role_id BETWEEN 9001 AND 9099 AND rm.deleted=b'0' AND m.parent_id IS NOT NULL AND m.parent_id<>0 "
+  "UNION ALL "
+  "SELECT a.role_id,m.parent_id FROM qa_menu_ancestors a JOIN system_menu m ON m.id=a.menu_id "
+  "WHERE m.parent_id IS NOT NULL AND m.parent_id<>0) "
+  "SELECT DISTINCT a.role_id,a.menu_id,'qa',1 FROM qa_menu_ancestors a "
+  "JOIN system_menu m ON m.id=a.menu_id AND m.deleted=b'0' "
+  "WHERE NOT EXISTS (SELECT 1 FROM system_role_menu x WHERE x.role_id=a.role_id AND x.menu_id=a.menu_id AND x.deleted=b'0');")
 
 # ===== schedules =====
 w("-- ===== schedules: 1000 history + participant + boundaries =====")
