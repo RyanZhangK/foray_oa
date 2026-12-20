@@ -1138,7 +1138,9 @@ public class BpmProcessInstanceServiceImpl implements BpmProcessInstanceService 
         }
 
         // OA-18：foray 流程结束时给发起人登记结果提醒（审批通过 / 驳回；与流程完成同事务落事件）
-        ForayBpmNotifySupport.publishProcessResult(forayNotifyEventApi, instance, status, reason);
+        if (forayNotifyEventApi != null) {
+            ForayBpmNotifySupport.publishProcessResult(forayNotifyEventApi, instance, status, reason);
+        }
 
         // 2. 发送对应的消息通知
         if (Objects.equals(status, BpmProcessInstanceStatusEnum.APPROVE.getStatus())) {
