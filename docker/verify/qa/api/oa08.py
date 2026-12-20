@@ -11,7 +11,7 @@ if not (os.getenv('GITHUB_ACTIONS') == 'true' and BASE == 'http://127.0.0.1:4808
     raise SystemExit('isolated Actions project required')
 phase = sys.argv[1]
 start, end = ds(TODAY), ds(TODAY + timedelta(days=1))
-ids = sql(f"SELECT id FROM foray_attendance_punch WHERE user_id=9002 AND deleted=0 AND tenant_id=1 AND punch_time >= '{start}' AND punch_time < '{end}' ORDER BY id").splitlines()
+ids = sql(f"SELECT id FROM foray_attendance_punch WHERE user_id=9002 AND deleted=0 AND punch_time >= '{start}' AND punch_time < '{end}' ORDER BY id").splitlines()
 params = dict(pageNo=1, pageSize=100, punchTime=[start, ds(TODAY, '23:59:59')], userId=9001)
 r = call('GET', '/foray/attendance/punch/my-page', tok(9002), params=params)
 check('qa9002 今日记录忽略伪造 userId，与 DB 一致', ok(r) and r['data']['total'] == len(ids)
