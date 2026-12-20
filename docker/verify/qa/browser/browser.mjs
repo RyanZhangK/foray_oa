@@ -235,6 +235,135 @@ async function loginAs(username, { password = DEFAULT_PASSWORD, screenshot = nul
   return page.eval(`localStorage.getItem('foray:accessToken')`)
 }
 
+/* ── OA-15 页面操作（Element Plus 弹窗与表格行） ───────────────────── */
+function visibleDialogExpr(title) {
+  return `(() => {
+    const visible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const s = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+    };
+    const title = ${JSON.stringify(title)};
+    return Array.from(document.querySelectorAll('.el-dialog')).find((d) =>
+      visible(d) && ((d.querySelector('.el-dialog__title')?.textContent || '').trim() === title)
+    ) || null;
+  })()`;
+}
+
+async function waitVisibleDialog(title) {
+  await page.waitFor(`!!(${visibleDialogExpr(title)})`, { label: `${title}弹窗可见` })
+}
+
+async function waitDialogClosed(title) {
+  await page.waitFor(`!(${visibleDialogExpr(title)})`, { label: `${title}弹窗关闭` })
+}
+
+function dialogFormItemExpr(title, label) {
+  return `(() => {
+    const d = ${visibleDialogExpr(title)};
+    if (!d) return null;
+    const wanted = ${JSON.stringify(label)};
+    return Array.from(d.querySelectorAll('.el-form-item')).find((item) =>
+      ((item.querySelector('.el-form-item__label')?.textContent || '').replace(/\\s+/g, ' ').trim() === wanted)
+    ) || null;
+  })()`;
+}
+
+async function fillDialogField(title, label, value) {
+  const result = await page.eval(`(() => {
+    const item = ${dialogFormItemExpr(title, label)};
+    if (!item) return 'missing-item';
+    const el = item.querySelector('input:not([disabled]), textarea:not([disabled])');
+    if (!el) return 'missing-input';
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    el.focus();
+    if (setter) setter.call(el, ${JSON.stringify(String(value))}); else el.value = ${JSON.stringify(String(value))};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.blur();
+    return 'filled';
+  })()`)
+  if (result !== 'filled') throw new Error(`填写弹窗字段失败（${result}）：${title} / ${label}`)
+}
+
+async function fillDialogPlaceholder(title, placeholder, value) {
+  const result = await page.eval(`(() => {
+    const d = ${visibleDialogExpr(title)};
+    if (!d) return 'missing-dialog';
+    const el = d.querySelector('textarea[placeholder=' + JSON.stringify(${JSON.stringify(placeholder)}) + ']');
+    if (!el) return 'missing-textarea';
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    el.focus();
+    if (setter) setter.call(el, ${JSON.stringify(String(value))}); else el.value = ${JSON.stringify(String(value))};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.blur();
+    return 'filled';
+  })()`)
+  if (result !== 'filled') throw new Error(`填写弹窗文本框失败（${result}）：${title} / ${placeholder}`)
+}
+
+async function selectDialogOption(title, label, optionText) {
+  const opened = await page.eval(`(() => {
+    const item = ${dialogFormItemExpr(title, label)};
+    if (!item) return 'missing-item';
+    const wrapper = item.querySelector('.el-select__wrapper');
+    if (!wrapper) return 'missing-select';
+    wrapper.click();
+    return 'clicked';
+  })()`)
+  if (opened !== 'clicked') throw new Error(`打开弹窗下拉失败（${opened}）：${title} / ${label}`)
+  await page.waitFor(`Array.from(document.querySelectorAll('.el-select-dropdown__item')).some((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && ((el.textContent || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(optionText)});
+  })`, { label: `${label}选项 ${optionText}` })
+  const picked = await page.eval(`(() => {
+    const el = Array.from(document.querySelectorAll('.el-select-dropdown__item')).find((node) => {
+      const r = node.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && ((node.textContent || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(optionText)});
+    });
+    if (!el) return 'missing-option';
+    el.click();
+    return 'picked';
+  })()`)
+  if (picked !== 'picked') throw new Error(`选择弹窗下拉失败（${picked}）：${title} / ${label}`)
+}
+
+async function clickDialogButton(title, text) {
+  const result = await page.eval(`(() => {
+    const d = ${visibleDialogExpr(title)};
+    if (!d) return 'missing-dialog';
+    const b = Array.from(d.querySelectorAll('button')).find((btn) =>
+      btn.getBoundingClientRect().width > 0 && ((btn.textContent || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(text)}));
+    if (!b) return 'missing-button';
+    if (b.disabled) return 'disabled';
+    b.click();
+    return 'clicked';
+  })()`)
+  if (result !== 'clicked') throw new Error(`点击弹窗按钮失败（${result}）：${title} / ${text}`)
+}
+
+async function memberRowAction(userId, text) {
+  const result = await page.eval(`(() => {
+    const rows = Array.from(document.querySelectorAll('article')).filter((a) => (a.textContent || '').includes('#${userId}'));
+    const row = rows.find((a) => a.getBoundingClientRect().width > 0);
+    if (!row) return 'missing-row';
+    const b = Array.from(row.querySelectorAll('button')).find((btn) =>
+      (btn.textContent || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(text)});
+    if (!b) return 'missing-button';
+    if (b.disabled) return 'disabled';
+    b.click();
+    return 'clicked';
+  })()`)
+  if (result !== 'clicked') throw new Error(`点击成员行操作失败（${result}）：${userId} / ${text}`)
+}
+
+async function readApiState(name) {
+  return readFileSync(join(EVIDENCE_DIR, '..', 'api', name), 'utf8').trim()
+}
+
 async function gotoProcurement() {
   await page.goto('/procurement')
   await page.waitFor(`document.querySelectorAll('.summary__item').length === 4`, { label: '采购页渲染' })
@@ -1304,10 +1433,6 @@ async function scenarioNotice() {
   await shot('oa10-confirmed.png')
 }
 
-async function readApiState(name) {
-  return readFileSync(join(EVIDENCE_DIR, '..', 'api', name), 'utf8').trim()
-}
-
 async function scenarioRequest() {
   const token = await loginAs(USERS.self)
   // before 已落盘唯一 QA-OA11a 申请 ID：浏览器只撤回该目标，不能按列表首条/任意 PENDING 命中别的申请。
@@ -1329,6 +1454,74 @@ async function scenarioRequest() {
   const item = await api.getData('/foray/attendance/request/get', token, { id: tracked })
   eq('本人撤回同一申请', [item.id, item.status], [tracked, 'WITHDRAWN'])
   writeFileSync(join(EVIDENCE_DIR, '..', 'api', 'oa11a-browser-withdrawn'), String(tracked))
+}
+
+async function scenarioMembers() {
+  net.clear()
+  clearRequests()
+  await loginAs('qa9010')
+  await page.goto('/members')
+  await page.waitFor(`!!document.querySelector('input[placeholder="搜索成员"]')`, { label: '通讯录页面' })
+  await page.fill('input[placeholder="搜索成员"]', '9013')
+  await page.waitFor(`document.body.textContent.includes('暂无记录')`, { label: '停用 9013 默认不可见' })
+
+  await page.clickText('button', '入队')
+  await waitVisibleDialog('入队')
+  await fillDialogField('入队', '用户 ID', '9013')
+  await selectDialogOption('入队', '目标部门', 'QA二部')
+  await fillDialogPlaceholder('入队', '操作原因', 'QA-OA15UI入队')
+  await shot('oa15-join-dialog.png')
+  await clickDialogButton('入队', '确认办理')
+  await waitDialogClosed('入队')
+  await page.waitFor(`Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('#9013') && (a.textContent || '').includes('QA二部'))`, { label: '入队后 9013 出现在二部' })
+
+  await memberRowAction(9013, '转组')
+  await waitVisibleDialog('转组')
+  await selectDialogOption('转组', '目标部门', 'QA一部')
+  await fillDialogPlaceholder('转组', '操作原因', 'QA-OA15UI转组')
+  await clickDialogButton('转组', '确认办理')
+  await waitDialogClosed('转组')
+  await page.waitFor(`Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('#9013') && (a.textContent || '').includes('QA一部'))`, { label: '转组后 9013 出现在一部' })
+
+  await memberRowAction(9013, '离队')
+  await waitVisibleDialog('离队')
+  await fillDialogPlaceholder('离队', '操作原因', 'QA-OA15UI离队')
+  await clickDialogButton('离队', '确认办理')
+  await waitDialogClosed('离队')
+  await page.waitFor(`!Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('#9013'))`, { label: '离队后 9013 离开通讯录' })
+  await shot('oa15-after-leave.png')
+
+  const selfToken = await api.login(USERS.self, DEFAULT_PASSWORD)
+  const adminToken = await api.login('admin', DEFAULT_PASSWORD)
+  const requests = await api.getData('/foray/attendance/request/my-page', selfToken, { pageNo: 1, pageSize: 100 })
+  const pending = requests.list.find((r) => r.reason === 'QA-OA11a' && r.status === 'PENDING')
+  truthy('OA11a 仍为待审批供交接', pending?.processInstanceId)
+  const pid = pending.processInstanceId
+  // 任务被 oa15.py 前置改派给 9004；qa9004 按契约无 BPM 任务查询权限，不能再用它的 token 查待办。
+  // 这里用有 bpm:task:query + manager-query 的合成 admin 只读真实任务列表，核对当前处理人。
+  const tasks = await api.getData('/bpm/task/list-by-process-instance-id', adminToken, { processInstanceId: pid })
+  const task = tasks.find((t) => t.status === 1)
+  truthy('待交接的在途任务存在', task?.id)
+  check('浏览器交接前任务处理人为 9004', String(task.assigneeUser?.id) === '9004')
+
+  await page.clickText('button', '交接')
+  await waitVisibleDialog('交接')
+  await fillDialogField('交接', '在途任务 ID', String(task.id))
+  await fillDialogField('交接', '接收人 ID', '9002')
+  await fillDialogPlaceholder('交接', '操作原因', 'QA-OA15UI交接')
+  await shot('oa15-handover-dialog.png')
+  await clickDialogButton('交接', '确认办理')
+  await waitDialogClosed('交接')
+  await page.waitSettled({ quietMs: 600 })
+
+  const deptToken = await api.login(USERS.dept, DEFAULT_PASSWORD)
+  const newTodo = await api.getData('/bpm/task/todo-page', deptToken, { pageNo: 1, pageSize: 100 })
+  check('浏览器交接后 9002 持有任务', newTodo.list.some((t) => t.processInstanceId === pid && String(t.id) === String(task.id)))
+  // 9004 无任务查询权不能由它验证“失去任务”；由 admin 读同一任务，确认处理人已从 9004 改派为 9002。
+  const finalTasks = await api.getData('/bpm/task/list-by-process-instance-id', adminToken, { processInstanceId: pid })
+  const finalTask = finalTasks.find((t) => String(t.id) === String(task.id))
+  check('浏览器交接后任务处理人为 9002（9004 已失去任务）', String(finalTask?.assigneeUser?.id) === '9002' && finalTask?.status === 1)
+  await shot('oa15-after-handover.png')
 }
 
 async function scenarioAttendanceSettlement() {
@@ -1388,6 +1581,7 @@ async function main() {
     if (process.env.OA_QA === 'true') await scenario('oa08', '工作台打卡与回跳', scenarioWorkbench)
     if (process.env.OA_QA === 'true') await scenario('oa10', '公告显式确认', scenarioNotice)
     if (process.env.OA_QA === 'true') await scenario('oa11b', '周结算目标缺口与达标', scenarioAttendanceSettlement)
+    if (process.env.OA_QA === 'true') await scenario('oa15', '通讯录入队转组离队与显式交接', scenarioMembers)
     if (process.env.OA_QA === 'true') await scenario('oa11a', '本人假勤申请与撤回', scenarioRequest)
     if (failedCount() === 0) log('\n====================================\nALL CHECKS PASSED')
     else log(`\n====================================\nFAILED CHECKS: ${failedCount()}`)

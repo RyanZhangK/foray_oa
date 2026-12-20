@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 INIT = ROOT / 'docker/mysql/init'
-UNITS = ('10', '11a')
+UNITS = ('10', '11a', '15')
 
 
 def migration(unit, direction):
@@ -18,6 +18,28 @@ def migration(unit, direction):
     if not text.strip() or re.search(r'(?im)^\s*USE\s|\b(?:DROP\s+DATABASE|TRUNCATE\s+TABLE)\b', text):
         raise ValueError(path.name)
     return text
+
+
+def _migration_state(unit, direction, db):
+    from lib import one, check
+    if unit == '15' and direction == 'up':
+        check('OA-15 up 新建审计表', one(
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='foray_member_audit'", db) == '1')
+        check('OA-15 up 菜单 2407 存在且仅自动授予 tenant_admin', one(
+            "SELECT COUNT(*) FROM system_menu WHERE id=2407 AND permission='system:member:manage' AND deleted=b'0'", db) == '1' and one(
+            "SELECT COUNT(*) FROM system_role_menu rm JOIN system_role r ON r.id=rm.role_id "
+            "WHERE rm.menu_id=2407 AND rm.deleted=0 AND r.code='tenant_admin'", db) == one(
+            "SELECT COUNT(*) FROM system_role WHERE code='tenant_admin' AND deleted=b'0'", db) and one(
+            "SELECT COUNT(*) FROM system_role_menu rm JOIN system_role r ON r.id=rm.role_id "
+            "WHERE rm.menu_id=2407 AND rm.deleted=0 AND r.code<>'tenant_admin'", db) == '0')
+    if unit == '15' and direction == 'down':
+        check('OA-15 down 审计归档保留且现表已撤', one(
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='foray_member_audit'", db) == '0' and one(
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='foray_member_audit_archive'", db) == '1' and one(
+            "SELECT COUNT(*) FROM foray_member_audit_archive WHERE id=990001 AND action='JOIN'", db) == '1')
+        check('OA-15 down 菜单/授权 2407 移除', one(
+            "SELECT COUNT(*) FROM system_menu WHERE id=2407", db) == '0' and one(
+            "SELECT COUNT(*) FROM system_role_menu WHERE menu_id=2407", db) == '0')
 
 
 def rehearse(history):
@@ -34,8 +56,13 @@ def rehearse(history):
                 sql(migration(unit, direction), db)
                 count = one("SELECT COUNT(*) FROM system_notice WHERE id=990001 AND content='QA'", db)
                 check(f'OA-{unit} history={history} step={step} {direction} preserve notice', count == str(int(history)), count)
+                _migration_state(unit, direction, db)
                 if history and direction == 'up':
                     check('legacy notice remains ordinary and unpinned', one('SELECT COUNT(*) FROM oa_notice_policy WHERE notice_id=990001', db) == '0')
+            if step == 1:
+                # 回滚前写入可识别的历史行，回滚后必须仍能在归档表中查到。
+                sql("INSERT INTO foray_member_audit(id,tenant_id,user_id,action,operator_id,reason) "
+                    "VALUES (990001,1,990001,'JOIN',1,'QA migration archive')", db)
     finally:
         sql(f'DROP DATABASE `{db}`')
 

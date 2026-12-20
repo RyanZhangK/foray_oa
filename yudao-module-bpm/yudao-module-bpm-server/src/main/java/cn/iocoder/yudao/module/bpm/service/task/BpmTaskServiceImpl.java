@@ -7,6 +7,7 @@ import cn.hutool.core.lang.Assert;
 import cn.hutool.core.map.MapUtil;
 import cn.hutool.core.util.*;
 import cn.hutool.extra.spring.SpringUtil;
+import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.common.util.date.DateUtils;
@@ -1155,6 +1156,44 @@ public class BpmTaskServiceImpl implements BpmTaskService {
         // 3.2 执行转派（审批人），将任务转派给 assigneeUser
         // 委托（ delegate）和转派（transfer）的差别，就在这块的调用！！！！
         taskService.setAssignee(taskId, reqVO.getAssigneeUserId().toString());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DataPermission(enable = false) // 关闭数据权限，避免查询不到用户数据
+    public String handoverTask(Long operatorUserId, String taskId, Long assigneeUserId, String reason) {
+        // 1. 校验任务存在，且只允许 OA 业务单据（foray_*）的明确交接
+        Task task = validateTaskExists(taskId);
+        String processDefinitionKey = StrUtil.subBefore(task.getProcessDefinitionId(), ":", false);
+        if (!StrUtil.startWith(processDefinitionKey, "foray_")) {
+            throw exception(TASK_HANDOVER_FAIL_SCOPE);
+        }
+        // 2. 幂等：已经是目标处理人，不重复改派、不重复留痕
+        if (StrUtil.equals(task.getAssignee(), assigneeUserId.toString())) {
+            return task.getAssignee();
+        }
+        // 3. 仅在处理中的普通任务上交接：审批通过中（等待加签）或无人处理的任务不允许直接改派
+        Integer status = (Integer) task.getTaskLocalVariables().get(BpmnVariableConstants.TASK_VARIABLE_STATUS);
+        if (BpmTaskStatusEnum.APPROVING.getStatus().equals(status) || StrUtil.isBlank(task.getAssignee())) {
+            throw exception(TASK_HANDOVER_FAIL_NOT_RUNNING);
+        }
+        // 4. 接收人必须在当前租户、存在且启用；操作人同样校验
+        AdminUserRespDTO assigneeUser = adminUserApi.getUser(assigneeUserId).getCheckedData();
+        if (assigneeUser == null || !CommonStatusEnum.isEnable(assigneeUser.getStatus())) {
+            throw exception(TASK_HANDOVER_FAIL_ASSIGNEE);
+        }
+        AdminUserRespDTO operator = adminUserApi.getUser(operatorUserId).getCheckedData();
+        if (operator == null || !CommonStatusEnum.isEnable(operator.getStatus())) {
+            throw exception(TASK_HANDOVER_FAIL_SCOPE);
+        }
+        // 5. 留交接意见（不是审批意见），保留原处理人为 owner，改派处理人；不改流程状态
+        commentService.createComment(taskId, task.getProcessInstanceId(), BpmCommentTypeEnum.HANDOVER,
+                operator.getNickname(), assigneeUser.getNickname(), reason);
+        if (StrUtil.isEmpty(task.getOwner())) {
+            taskService.setOwner(taskId, task.getAssignee());
+        }
+        taskService.setAssignee(taskId, assigneeUserId.toString());
+        return task.getAssignee();
     }
 
     @Override

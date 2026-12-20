@@ -1,5 +1,5 @@
 /**
- * 真实交互测试（#6 本轮层：08 / 09 / 10 / 11a / 11b；后续单元用例随各自层加入）
+ * 真实交互测试（#6 本轮层：08 / 09 / 10 / 11a / 11b / 15；后续单元随各自层加入）
  *
  * 运行：npm --prefix foray-ui test（需要本机已安装 Chrome/Chromium）
  * 方式：真实 Vue 页面 + 真实 axios 拦截器 + 真实路由 + 真实 Vite 编译；
@@ -19,10 +19,13 @@ import {
   answerPopconfirm,
   attachFile,
   checkByText,
+  chooseOption,
   click,
+  clickRowAction,
   fillByLabel,
   fillPlaceholder,
   hasAction,
+  hasRowAction,
   hasText,
   isVisible,
   waitUntil,
@@ -632,6 +635,7 @@ test('10 公告（发布者）：新建含重要确认、附件上传与发布�
   assertNoPageErrors(page)
 })
 
+
 /* ───────────────────────── 11a 假勤申请（提交 / 撤回 / 重提 / 权限） ───────────────────────── */
 
 test('11a 申请：补卡预填与校验、失败重试同 requestKey、提交后深链、撤回后重拉', async () => {
@@ -922,5 +926,150 @@ test('11b 考勤：实际、有效、目标、缺口与达标位；请假折算 
     `(() => Array.from(document.querySelectorAll('a')).find((a) => a.textContent.trim() === '请假与补卡申请')?.getAttribute('href') || '')()`,
   )
   assert.equal(link, `/requests?weekStart=${MONDAY}`)
+  assertNoPageErrors(page)
+})
+
+/* ───────────────────────── 15 组织通讯录（入队 / 转组 / 离队 / 交接） ───────────────────────── */
+
+function registerMemberRoutes(mock, { deptFailOnce = false, rows = [] } = {}) {
+  let deptFailed = !deptFailOnce
+  mock.on('GET', '/system/dept/simple-list', () => {
+    if (!deptFailed) {
+      deptFailed = true
+      return { error: { code: 500, msg: '部门服务不可用' } }
+    }
+    return {
+      data: [
+        { id: 10, name: '研发部', parentId: 0 },
+        { id: 20, name: '财务部', parentId: 0 },
+      ],
+    }
+  })
+  mock.on('GET', '/system/member/page', () => ({ data: { list: rows, total: rows.length } }))
+  mock.on('POST', '/system/member/join', () => ({ data: 9 }))
+  let transferAttempt = 0
+  mock.on('POST', '/system/member/transfer', () => {
+    transferAttempt += 1
+    if (transferAttempt === 1) return { error: { code: 403, msg: '没有组织管理权限' } }
+    return { data: true }
+  })
+  mock.on('POST', '/system/member/leave', () => ({ data: true }))
+  mock.on('POST', '/system/member/handover', () => ({ data: true }))
+}
+
+const memberRows = [
+  { id: 7, userId: 7, nickname: '陈小北', deptId: 10, deptName: '研发部', mobile: '13800000000', email: 'a@example.com' },
+  { id: 5, userId: 5, nickname: '王五', deptId: 20, deptName: '财务部', mobile: '', email: '' },
+]
+
+test('15 组织：普通队员只见目录（无管理按钮），部门失败可重试，筛选带 keyword/deptId', async () => {
+  const { mock, page } = h
+  registerMemberRoutes(mock, { deptFailOnce: true, rows: memberRows })
+  await openAs(page, '/members')
+  await waitUntil(() => hasText(page, 'article', '王五'), { label: '成员行' })
+  await waitUntil(() => hasText(page, null, '#7'), { label: '成员编号' })
+  assert.ok(!(await hasAction(page, null, '入队')), '普通队员无入队')
+  assert.ok(!(await hasAction(page, null, '交接')), '普通队员无交接')
+  assert.ok(!(await hasText(page, 'article', '转组')), '普通队员无转组')
+  assert.ok(!(await hasText(page, 'article', '离队')), '普通队员无离队')
+
+  // 部门加载失败：可重试，恢复后下拉可用
+  await waitUntil(() => hasAction(page, null, '部门未知 · 重试'), { label: '部门重试按钮' })
+  await click(page, null, '部门未知 · 重试')
+  await waitUntil(async () => !(await hasAction(page, null, '部门未知 · 重试')), { label: '部门恢复' })
+
+  // 关键词筛选：trim 后作为 keyword 下发；翻页重置
+  await fillPlaceholder(page, '搜索成员', ' 王五 ')
+  await waitUntil(
+    () => mock.calls('GET', '/system/member/page').some((call) => call.query.keyword === '王五'),
+    { label: 'keyword 筛选请求' },
+  )
+  // 部门筛选：deptId 下发
+  await chooseOption(page, { kind: 'placeholder', value: '全部授权部门' }, '财务部')
+  await waitUntil(
+    () => mock.calls('GET', '/system/member/page').some((call) => call.query.deptId === '20' && call.query.keyword === '王五'),
+    { label: 'deptId + keyword 筛选请求' },
+  )
+  assert.ok(!(await hasAction(page, null, '入队')), '筛选后仍无管理入口')
+  assertNoPageErrors(page)
+})
+
+test('15 组织：管理员入队校验、转组失败重试、离队不传 deptId、交接需任务 ID', async () => {
+  const { mock, page } = h
+  registerMemberRoutes(mock, { rows: memberRows })
+  await openAs(page, '/members', { permissions: ['system:member:manage'] })
+  await waitUntil(() => hasAction(page, null, '入队'), { label: '管理入口' })
+  assert.ok(await hasAction(page, null, '交接'))
+  await waitUntil(() => hasText(page, 'article', '王五'), { label: '成员行' })
+  await waitUntil(() => hasText(page, null, '#7'), { label: '成员编号' })
+
+  // 入队：缺目标部门先被拦截，补齐后 POST {userId, deptId, reason}
+  await click(page, null, '入队')
+  await waitVisible(page, '.el-dialog', { includes: '入队' })
+  await fillByLabel(page, '用户 ID', '9', { within: '.el-dialog' })
+  await fillPlaceholder(page, '操作原因', '新同事入职', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '确认办理')
+  await waitUntil(() => hasText(page, '.el-dialog', '请补全交接任务或目标部门'), { label: '缺目标部门提示' })
+  assert.equal(mock.calls('POST', '/system/member/join').length, 0)
+  await chooseOption(page, { kind: 'label', value: '目标部门' }, '财务部', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '确认办理')
+  await waitUntil(() => mock.calls('POST', '/system/member/join').length === 1, { label: '入队请求' })
+  assert.deepEqual(mock.last('POST', '/system/member/join').body, {
+    userId: 9,
+    deptId: 20,
+    reason: '新同事入职',
+  })
+  await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '入队后弹窗关闭' })
+
+  // 转组：用户 ID 锁定为行内 userId，失败保留弹窗，重试同体成功
+  await waitUntil(() => hasRowAction(page, '王五', '转组'), { label: '王五转组按钮' })
+  await clickRowAction(page, '王五', '转组')
+  await waitVisible(page, '.el-dialog', { includes: '转组' })
+  await waitUntil(
+    () => page.eval(`(() => { const d = Array.from(document.querySelectorAll('.el-dialog')).filter((n) => n.offsetParent !== null).pop(); const item = Array.from(d.querySelectorAll('.el-form-item')).find((n) => n.querySelector('.el-form-item__label')?.textContent.includes('用户 ID')); const input = item?.querySelector('input'); return input?.value === '5' && input?.disabled === true; })()`),
+    { label: '转组用户 ID 锁定' },
+  )
+  await fillPlaceholder(page, '操作原因', '组织调整', { within: '.el-dialog' })
+  await chooseOption(page, { kind: 'label', value: '目标部门' }, '研发部', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '确认办理')
+  await waitUntil(() => mock.calls('POST', '/system/member/transfer').length === 1, { label: '第一次转组' })
+  await waitUntil(() => hasText(page, '.el-dialog', '没有组织管理权限'), { label: '转组失败提示' })
+  assert.ok(await isVisible(page, '.el-dialog'), '失败保留弹窗')
+  await click(page, '.el-dialog', '确认办理')
+  await waitUntil(() => mock.calls('POST', '/system/member/transfer').length === 2, { label: '重试转组' })
+  const transfers = mock.calls('POST', '/system/member/transfer')
+  for (const call of transfers) {
+    assert.deepEqual(call.body, { userId: 5, deptId: 10, reason: '组织调整' })
+  }
+  await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '转组后弹窗关闭' })
+
+  // 离队：用户 ID 锁定，不出现目标部门，body 只有 {userId, reason}
+  await waitUntil(() => hasRowAction(page, '王五', '离队'), { label: '王五离队按钮' })
+  await clickRowAction(page, '王五', '离队')
+  await waitVisible(page, '.el-dialog', { includes: '离队' })
+  assert.ok(!(await hasText(page, '.el-dialog', '目标部门')), '离队不询问目标部门')
+  await fillPlaceholder(page, '操作原因', '离职', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '确认办理')
+  await waitUntil(() => mock.calls('POST', '/system/member/leave').length === 1, { label: '离队请求' })
+  assert.deepEqual(mock.last('POST', '/system/member/leave').body, { userId: 5, reason: '离职' })
+  await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '离队后弹窗关闭' })
+
+  // 交接：缺任务 ID 拦截；补齐后 POST {assigneeUserId, taskId, reason}
+  await click(page, null, '交接')
+  await waitVisible(page, '.el-dialog', { includes: '交接' })
+  await fillByLabel(page, '接收人 ID', '12', { within: '.el-dialog' })
+  await fillPlaceholder(page, '操作原因', '休假交接', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '确认办理')
+  await waitUntil(() => hasText(page, '.el-dialog', '请补全交接任务或目标部门'), { label: '缺任务 ID 提示' })
+  assert.equal(mock.calls('POST', '/system/member/handover').length, 0)
+  await fillByLabel(page, '在途任务 ID', 'task-123', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '确认办理')
+  await waitUntil(() => mock.calls('POST', '/system/member/handover').length === 1, { label: '交接请求' })
+  assert.deepEqual(mock.last('POST', '/system/member/handover').body, {
+    assigneeUserId: 12,
+    taskId: 'task-123',
+    reason: '休假交接',
+  })
+  await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '交接后弹窗关闭' })
   assertNoPageErrors(page)
 })
