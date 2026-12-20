@@ -303,7 +303,9 @@ migration_label() {
 strip_use() { sed -E '/^[[:space:]]*USE[[:space:]]+`?[A-Za-z0-9_]+`?[[:space:]]*;/d'; }
 
 migration_sql() {
-  local spec="$1" direction="$2" kind="${spec%%:*}" path="${spec#*:}"
+  local spec="$1" direction="$2" kind path
+  kind="${spec%%:*}"
+  path="${spec#*:}"
   case "$kind" in
     combined)
       if [ "$direction" = "up" ]; then
