@@ -40,6 +40,7 @@ PROJECT = os.environ.get("COMPOSE_PROJECT_NAME") or os.environ.get("PROJECT") or
 ENV_FILE = os.path.abspath(os.environ.get("ENV_FILE", ""))
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 FAULT_TABLE = "qa_notify_fault"
+ATTEMPT_TABLE = "qa_notify_attempt"
 
 if not (os.getenv("GITHUB_ACTIONS") == "true"
         and BASE == "http://127.0.0.1:48080/admin-api"
@@ -61,6 +62,23 @@ def docker_logs(name, timeout=60, tail=None):
     argv.append(name)
     rc, out = run(argv, timeout=timeout)
     return ANSI.sub("", out)
+
+
+def server_error_excerpt(cid, since_epoch, limit=80):
+    """Return only redaction-safe exception lines around a failed QA request.
+
+    The full server log is deliberately not uploaded; this bounded excerpt is
+    written into notify_retry_evidence.log only when a scenario fails, so the
+    next run can distinguish trigger/DB errors from product errors.
+    """
+    rc, out = run(["docker", "logs", "--since", str(int(since_epoch)), cid], timeout=60)
+    out = ANSI.sub("", out)
+    keys = ("QA_INJECT", "qa_notify", "SQLSyntaxErrorException", "DataIntegrityViolationException",
+            "DuplicateKeyException", "BadSqlGrammarException", "Cannot add or update a child row",
+            "Can't update table", "Error updating database", "SQLException", "NoticeController",
+            "publishIfNeeded", "publishNotifyEvent", "系统异常")
+    keep = [line[:1200] for line in out.splitlines() if any(k in line for k in keys)]
+    return keep[-limit:]
 
 
 def write_evidence(fname, lines):
@@ -164,14 +182,14 @@ def backoff_seconds(key, uid=9001):
 
 
 def fault_hits(kind, key, uid):
-    val = one("SELECT hits FROM %s WHERE kind='%s' AND event_key='%s' AND user_id=%d"
-              % (FAULT_TABLE, kind, key, int(uid)))
+    val = one("SELECT COUNT(*) FROM %s WHERE kind='%s' AND event_key='%s' AND user_id=%d"
+              % (ATTEMPT_TABLE, kind, key, int(uid)))
     return int(val) if val not in (None, "") else 0
 
 
 def set_fault(kind, key, uid):
-    sql("INSERT INTO %s(kind,event_key,user_id,hits) VALUES ('%s','%s',%d,0) "
-        "ON DUPLICATE KEY UPDATE hits=0" % (FAULT_TABLE, kind, key, int(uid)))
+    sql("INSERT IGNORE INTO %s(kind,event_key,user_id) VALUES ('%s','%s',%d)"
+        % (FAULT_TABLE, kind, key, int(uid)))
 
 
 def clear_fault(kind, key, uid):
@@ -192,26 +210,32 @@ def cleanup_notice(nid):
 def drop_qa_db_objects():
     for stmt in ("DROP TRIGGER IF EXISTS qa_notify_msg_bi",
                  "DROP TRIGGER IF EXISTS qa_notify_event_bi",
+                 "DROP TABLE IF EXISTS %s" % ATTEMPT_TABLE,
                  "DROP TABLE IF EXISTS %s" % FAULT_TABLE):
         sql(stmt)
 
 
 def install_qa_db_objects():
     drop_qa_db_objects()
+    # Two MyISAM tables are deliberately non-transactional:
+    # - qa_notify_fault holds the injected failure markers;
+    # - qa_notify_attempt is an append-only real attempt log.  A plain INSERT per
+    #   trigger invocation avoids ON DUPLICATE KEY updates inside a trigger, and
+    #   both the attempt rows and the marker rows survive the transaction rollback.
     sql("CREATE TABLE %s (kind varchar(24) NOT NULL, event_key varchar(128) NOT NULL, "
-        "user_id bigint NOT NULL, hits int NOT NULL DEFAULT 0, "
-        "PRIMARY KEY (kind,event_key,user_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4" % FAULT_TABLE)
-    # Message insert fault + attempt counter.  MyISAM is deliberately non-transactional:
-    # the hits row survives the statement/transaction rollback caused by SIGNAL.
+        "user_id bigint NOT NULL, PRIMARY KEY (kind,event_key,user_id)) "
+        "ENGINE=MyISAM DEFAULT CHARSET=utf8mb4" % FAULT_TABLE)
+    sql("CREATE TABLE %s (id bigint NOT NULL AUTO_INCREMENT, kind varchar(24) NOT NULL, "
+        "event_key varchar(128) NOT NULL, user_id bigint NOT NULL, PRIMARY KEY (id), "
+        "KEY idx_attempt (kind,event_key,user_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4" % ATTEMPT_TABLE)
     sql("""
 DELIMITER $$
 CREATE TRIGGER qa_notify_msg_bi BEFORE INSERT ON system_notify_message FOR EACH ROW
 BEGIN
   DECLARE fail_hits INT DEFAULT 0;
   IF NEW.event_key IS NOT NULL THEN
-    INSERT INTO qa_notify_fault(kind,event_key,user_id,hits)
-      VALUES ('msg_insert', NEW.event_key, NEW.user_id, 1)
-      ON DUPLICATE KEY UPDATE hits = hits + 1;
+    INSERT INTO qa_notify_attempt(kind,event_key,user_id)
+      VALUES ('msg_insert', NEW.event_key, NEW.user_id);
     SELECT COUNT(*) INTO fail_hits FROM qa_notify_fault
       WHERE kind = 'msg_fail' AND event_key = NEW.event_key AND user_id = NEW.user_id;
     IF fail_hits > 0 THEN
@@ -221,16 +245,15 @@ BEGIN
 END$$
 DELIMITER ;
 """)
-    # Event insert fault + counter (for the real business-transaction rollback test).
+    # Event insert fault + attempt log (for the real business-transaction rollback test).
     sql("""
 DELIMITER $$
 CREATE TRIGGER qa_notify_event_bi BEFORE INSERT ON foray_notify_event FOR EACH ROW
 BEGIN
   DECLARE fail_hits INT DEFAULT 0;
   IF NEW.event_key LIKE 'notice-publish:%' THEN
-    INSERT INTO qa_notify_fault(kind,event_key,user_id,hits)
-      VALUES ('event_insert', NEW.event_key, 0, 1)
-      ON DUPLICATE KEY UPDATE hits = hits + 1;
+    INSERT INTO qa_notify_attempt(kind,event_key,user_id)
+      VALUES ('event_insert', NEW.event_key, 0);
     SELECT COUNT(*) INTO fail_hits FROM qa_notify_fault
       WHERE kind = 'event_fail' AND event_key = NEW.event_key AND user_id = NEW.user_id;
     IF fail_hits > 0 THEN
@@ -240,6 +263,26 @@ BEGIN
 END$$
 DELIMITER ;
 """)
+
+
+def probe_event_trigger():
+    """Exercise the real event trigger twice before the scenarios start.
+
+    This is a QA-only compatibility self-check: a failure here raises the actual
+    MySQL error instead of leaving only an opaque API 500.  Probe rows are
+    removed immediately and are never part of a business scenario.
+    """
+    probe_key = EVENT_PREFIX + "qa-probe-%d" % os.getpid()
+    sql("DELETE FROM foray_notify_event WHERE tenant_id=1 AND event_key='%s'" % probe_key)
+    try:
+        for uid in (1, 2):
+            sql("INSERT INTO foray_notify_event (tenant_id,event_key,user_id,user_type,category,"
+                "business_type,business_id,content,status,attempts,next_retry_at,creator,create_time,"
+                "updater,update_time,deleted) VALUES (1,'%s',%d,2,'NOTICE','NOTICE','1','probe',"
+                "'PENDING',0,NULL,'qa',NOW(),'qa',NOW(),0)" % (probe_key, uid))
+    finally:
+        sql("DELETE FROM foray_notify_event WHERE tenant_id=1 AND event_key='%s'" % probe_key)
+    return probe_key
 
 
 def wait_event(key, uid, pred, timeout=30):
@@ -360,6 +403,8 @@ def main():
             for k, v in (runtime.get("event_ids") or {}).items():
                 if isinstance(v, int):
                     patterns += ["[dispatchEvent][事件(%d)" % v, "[deliverInTransaction][事件(%d)" % v]
+            if runtime.get("server_diag"):
+                lines += ["=== main server failed-request diagnostic lines ==="] + runtime["server_diag"]
             if runtime.get("main_initial_log"):
                 lines += ["=== main server initial failure lines ==="] + filter_log(runtime["main_initial_log"], patterns)
             if runtime.get("short_log"):
@@ -372,6 +417,10 @@ def main():
         install_qa_db_objects()
         check("notify-retry: QA MyISAM counter + real DB triggers installed", True,
               "triggers=qa_notify_msg_bi/qa_notify_event_bi")
+        probe_key = probe_event_trigger()
+        check("notify-retry: QA trigger preflight logs two real event inserts",
+              fault_hits("event_insert", probe_key, 0) == 2,
+              "probe_attempts=%s" % fault_hits("event_insert", probe_key, 0))
 
         # Drafts: no events on draft creation, so the event keys are known before publish.
         n1 = create_notice(marker + "-retry", status=1)
@@ -388,7 +437,10 @@ def main():
             "SELECT COALESCE(important,0),COALESCE(pinned,0),COALESCE(CAST(publish_at AS CHAR),'') "
             "FROM oa_notice_policy WHERE tenant_id=1 AND notice_id=%d" % n4)
         set_fault("event_fail", k4, target_uid)
+        diag_since = time.time() - 1
         r4 = update_notice(n4, marker + "-rollback", 0)
+        if not ok(r4):
+            runtime.setdefault("server_diag", []).extend(server_error_excerpt(cid, diag_since))
         check("notify-retry: publish fails when the last recipient's event INSERT fails",
               not ok(r4), "code=%s msg=%s" % (r4.get("code"), r4.get("msg")))
         check("notify-retry: rollback left notice draft unchanged",
@@ -407,7 +459,12 @@ def main():
         clear_fault("event_fail", k4, target_uid)
 
         # ---- 3) baseline normal publication for stale-PROCESSING scenarios ----
-        n3 = create_notice(marker + "-stale", status=0)
+        n3_since = time.time() - 1
+        try:
+            n3 = create_notice(marker + "-stale", status=0)
+        except Exception:
+            runtime.setdefault("server_diag", []).extend(server_error_excerpt(cid, n3_since))
+            raise
         notices["stale"] = n3
         k3 = event_key(n3)
         sent3 = wait_until(lambda: event_count(k3) == active
