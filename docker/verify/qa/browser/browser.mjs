@@ -1018,6 +1018,8 @@ async function scenarioFaults() {
     await page.goto('/overview')
     await overviewCardReady('procurement')
     await page.waitFor(`(document.querySelector('[data-card="procurement"] .bento__meta')?.textContent || '').trim() === '采购在途暂未取到'`, { label: '采购卡 meta 未取到' })
+    /* DsEmptyState 是异步组件：卡片先渲染、空态稍后才挂载，meta 变成未取到不等于空态已渲染 */
+    await page.waitFor(`(() => { const card = document.querySelector('[data-card="procurement"]'); return !!(card?.querySelector('.empty__title') && card?.querySelector('.empty__desc') && card?.querySelector('.empty__action')); })()`, { label: '采购卡失败空态渲染' })
     const proc = await readCard('procurement')
     eq('采购卡失败空态标题', proc.emptyTitle, '采购在途暂未取到。')
     eq('采购卡失败空态描述含后端原文', proc.emptyDesc, '在途接口挂了（没取到不等于没有在途单据）')
@@ -1199,6 +1201,93 @@ async function scenarioWorkbench() {
   await page.click('[data-task-id]')
   await page.waitFor(`!!document.querySelector('.el-drawer ol li') && !!document.querySelector('.el-drawer textarea[placeholder="审批意见"]')`, { label: '处理人可见历史和审批意见' })
   await shot('oa09-history.png')
+  /* OA-09：四箱逐一切换证据。只读访问，逐箱核对真实接口的请求参数、列表/空态与总数，全程不审批、不改派、不抄送。 */
+  await page.click('.el-drawer__close-btn')
+  await page.waitFor(`(() => { const d = document.querySelector('.el-drawer'); return !d || d.getBoundingClientRect().width === 0; })()`, { label: '关闭流程记录抽屉' })
+  const readBox = () => page.eval(`(() => {
+    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+    const nav = Array.from(document.querySelectorAll('a')).filter((a) => /^\\/approvals\\?box=(todo|done|mine|copy)$/.test(a.getAttribute('href') || ''));
+    return {
+      box: new URLSearchParams(location.search).get('box'),
+      active: nav.filter((a) => a.querySelector('.el-button--primary')).map((a) => norm(a.textContent)),
+      ids: Array.from(document.querySelectorAll('article [data-task-id]')).map((el) => el.dataset.taskId),
+      labels: Array.from(document.querySelectorAll('article')).map((a) => norm(a.textContent)),
+      empty: norm(document.querySelector('.el-empty__description')?.textContent),
+      total: norm(document.querySelector('.el-pagination__total')?.textContent),
+      alert: norm(document.querySelector('.el-alert')?.textContent),
+    };
+  })()`)
+  const totalOf = (text) => {
+    const m = String(text || '').replace(/,/g, '').match(/(\d+)/)
+    return m ? Number(m[1]) : null
+  }
+  const boxRows = (rows, byTask) => Array.from(new Map((rows || []).map((row) => [byTask && row.taskId ? row.taskId : row.id, row])).values())
+  const expectBox = async (def, response, label) => {
+    const expected = boxRows(response.list, def.byTask)
+    await page.waitFor(async () => {
+      const dom = await readBox()
+      if (dom.box !== def.key) return false
+      if (!expected.length) return dom.empty === '暂无记录' && dom.ids.length === 0
+      return dom.ids.length === expected.length && dom.ids.every((id, i) => id === String(expected[i].id))
+    }, { label: `OA09 ${label}：页面数据/空态与接口一致` })
+    const dom = await readBox()
+    const ids = expected.map((row) => String(row.id))
+    const names = expected.map((row) => row.processInstance?.name ?? row.processInstanceName ?? row.name).filter(Boolean)
+    eq(`OA09 ${label}：URL 与激活箱一致`, [dom.box, dom.active], [def.key, [def.label]])
+    eq(`OA09 ${label}：接口响应与页面行一致`, dom.ids, ids)
+    eq(`OA09 ${label}：页面呈现接口任务编号`, ids.every((id) => dom.labels.some((t) => t.includes('#' + id))), true)
+    eq(`OA09 ${label}：页面呈现接口任务名`, names.every((name) => dom.labels.join(' ').includes(String(name).replace(/\s+/g, ' ').trim())), true)
+    eq(`OA09 ${label}：空态与接口一致`, [dom.empty === '暂无记录', dom.ids.length], [!ids.length, ids.length])
+    eq(`OA09 ${label}：分页总数与接口一致`, totalOf(dom.total), response.total)
+    check(`OA09 ${label}：无加载错误`, !dom.alert, dom.alert)
+  }
+  const firstTodoRequest = reqs('/bpm/task/todo-page').filter((r) => searchParamsOf(r.url).get('pageSize') === '10')
+  eq('OA09 待办：首屏请求对应接口与首页参数', [firstTodoRequest.length, firstTodoRequest.map((r) => [searchParamsOf(r.url).get('pageNo'), searchParamsOf(r.url).get('pageSize'), r.method])], [1, [['1', '10', 'GET']]])
+  await expectBox({ key: 'todo', label: '待办', byTask: true }, todos, '待办（首屏）')
+  const boxes = [
+    { key: 'done', label: '已办', path: '/bpm/task/done-page', byTask: false },
+    { key: 'mine', label: '我发起的', path: '/bpm/process-instance/my-page', byTask: false },
+    { key: 'copy', label: '抄送', path: '/bpm/process-instance/copy/page', byTask: false },
+    { key: 'todo', label: '待办', path: '/bpm/task/todo-page', byTask: true },
+  ]
+  let firstTodo = todos.list[0]
+  let todoAfter = null
+  for (const def of boxes) {
+    const response = await api.getData(def.path, token, { pageNo: 1, pageSize: 10 })
+    clearRequests()
+    await page.clickText('a', def.label)
+    await page.waitFor(`location.pathname === '/approvals' && new URLSearchParams(location.search).get('box') === ${JSON.stringify(def.key)}`, { label: `切换到${def.label}` })
+    await page.waitFor(() => reqs(def.path).length > 0, { label: `${def.label}请求对应接口` })
+    await page.waitSettled({ quietMs: 350 })
+    const sent = reqs(def.path)
+    const query = sent.length ? searchParamsOf(sent[0].url) : null
+    eq(`OA09 ${def.label}：切换请求唯一且分页参数正确`, [sent.length, sent.map((r) => r.method), query?.get('pageNo'), query?.get('pageSize')], [1, ['GET'], '1', '10'])
+    eq(`OA09 ${def.label}：切换只读无审批写请求`, reqs('/bpm/').filter((r) => r.method !== 'GET').length, 0)
+    await expectBox(def, response, def.label)
+    await shot(`oa09-box-${def.key}.png`)
+    if (def.key === 'todo') {
+      firstTodo = response.list[0]
+      todoAfter = response
+    }
+  }
+  eq('OA09 四箱往返后待办列表与首屏一致', boxRows(todoAfter?.list, true).map((row) => String(row.id)), boxRows(todos.list, true).map((row) => String(row.id)))
+  const history = await api.getData('/bpm/task/list-by-process-instance-id', token, { processInstanceId: firstTodo.processInstanceId })
+  truthy('OA09 回待办后首条任务有流程历史', history.length)
+  const opened = await page.eval(`(() => {
+    const b = Array.from(document.querySelectorAll('article [data-task-id]')).find((el) => el.dataset.taskId === ${JSON.stringify(String(firstTodo.id))});
+    if (!b) return 'missing';
+    b.click();
+    return 'clicked';
+  })()`)
+  if (opened !== 'clicked') throw new Error(`OA09 回待办后打开历史失败（${opened}）`)
+  await page.waitFor(`(() => {
+    const d = document.querySelector('.el-drawer');
+    if (!d) return false;
+    const r = d.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && d.querySelectorAll('ol li').length === ${history.length};
+  })()`, { label: 'OA09 回待办历史可见且条数与接口一致' })
+  await page.waitFor(`!!document.querySelector('.el-drawer textarea[placeholder="审批意见"]')`, { label: 'OA09 回待办处理人仍可见审批意见' })
+  await shot('oa09-box-todo-history.png')
 }
 
 async function main() {
