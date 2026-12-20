@@ -11,6 +11,9 @@
 spring:
   datasource:
     dynamic:
+      # 必须显式声明 primary：IdTypeEnvironmentPostProcessor 依据它解析数据源 URL，
+      # 才能把 mybatis-plus 的 id-type=NONE 自动改成 MySQL 的 AUTO；缺失时平台 DO 插入后拿不到自增主键。
+      primary: master
       datasource:
         master:
           name: ${FORAY_DB_NAME:foray_oa}
