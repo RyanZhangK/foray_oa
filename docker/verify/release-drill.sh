@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Foray OA 隔离发布演练：备份恢复 + 全部增量迁移 UP 两次/DOWN/再 UP + 失败回滚
+#                    + 真实上一版本镜像回滚（previous 由基线提交构建，不是同构建 retag）
 #
 # 仅用于临时 Compose 项目（Actions ubuntu runner 或本机隔离栈），绝不连接 NAS/生产。
-# 依赖：docker compose、curl、mysqldump（容器内）、bash。
+# 依赖：docker compose、curl、mysqldump（容器内）、python3、bash。
 # 输入：ENV_FILE（默认仓库根 .env.verify）、COMPOSE_PROJECT_NAME（默认 foray-verify）、
-#       EVIDENCE_DIR（默认仓库根 artifacts）。
-# 输出：artifacts/recovery-drill.log 与证据文件；非零退出即演练失败。
+#       EVIDENCE_DIR（默认仓库根 artifacts）、BASELINE_SHA（上一版本提交）、CURRENT_SHA（当前提交）、
+#       PREVIOUS_IMAGE_TAG（默认 foray-oa-server:verify-previous）、DRILL_ADMIN_USERNAME/PASSWORD
+#       （仅隔离环境一次性管理员凭据，由 workflow 随机生成后写入数据库，不落日志）。
+# 输出：artifacts/recovery-drill.log、artifacts/rollback-drill.log、rollback-images.txt 与证据文件；
+#       非零退出即演练失败。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -16,9 +20,12 @@ mkdir -p "$EVIDENCE_DIR"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 LOG="$EVIDENCE_DIR/recovery-drill.log"
+ROLLBACK_LOG="$EVIDENCE_DIR/rollback-drill.log"
 : > "$LOG"
+: > "$ROLLBACK_LOG"
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$LOG"; }
+rlog() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$ROLLBACK_LOG"; }
 fail() { log "FAIL: $*"; exit 1; }
 
 [ -f "$ENV_FILE" ] || fail "缺少 ENV_FILE=$ENV_FILE"
@@ -34,9 +41,20 @@ MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:?缺少 MYSQL_ROOT_PASSWORD}"
 export MYSQL_ROOT_PASSWORD
 SERVER_PORT="${FORAY_SERVER_PORT:-48080}"
 HTTP_PORT="${FORAY_HTTP_PORT:-18080}"
+ADMIN_USERNAME="${DRILL_ADMIN_USERNAME:-admin}"
+ADMIN_PASSWORD="${DRILL_ADMIN_PASSWORD:?缺少 DRILL_ADMIN_PASSWORD（仅隔离环境一次性管理员口令）}"
+BASELINE_SHA="${BASELINE_SHA:?缺少 BASELINE_SHA（真实上一版本镜像对应的提交）}"
+CURRENT_SHA="${CURRENT_SHA:-$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || true)}"
+PREVIOUS_IMAGE_REF="${PREVIOUS_IMAGE_TAG:-foray-oa-server:verify-previous}"
+NEW_IMAGE_REF="foray-oa-server:local"
 
 compose() {
   docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$ROOT_DIR/docker-compose.yml" "$@"
+}
+
+compose_previous() {
+  docker compose -p "$PROJECT" --env-file "$ENV_FILE" \
+    -f "$ROOT_DIR/docker-compose.yml" -f "$WORK_DIR/compose-previous.yml" "$@"
 }
 
 mysql_exec() {
@@ -79,6 +97,79 @@ wait_container_healthy() {
   done
   log "容器未健康：$svc status=$status"
   return 1
+}
+
+server_image_id() { docker inspect -f '{{.Image}}' "$(compose ps -q server)" | tr -d '[:space:]'; }
+server_image_label() {
+  docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$1"
+}
+
+# 只输出业务字段；口令/Token 不入日志。所有 API 调用集中在隔离 Compose 的回环端口。
+api() {
+  local method="$1" path="$2" data="${3:-}" token="${4:-}"
+  local args=(-sS -m 60 -X "$method" "http://127.0.0.1:${SERVER_PORT}/admin-api${path}" -H 'tenant-id: 1')
+  [ -z "$token" ] || args+=(-H "Authorization: Bearer $token")
+  if [ -n "$data" ]; then
+    args+=(-H 'Content-Type: application/json' --data-binary "$data")
+  fi
+  curl "${args[@]}"
+}
+
+json_path() {
+  python3 -c '
+import json, sys
+path = sys.argv[1]
+d = json.load(sys.stdin)
+if isinstance(d, dict) and "code" in d and d["code"] != 0:
+    raise SystemExit("接口返回失败 code=%s msg=%s" % (d["code"], d.get("msg")))
+cur = d
+for part in path.split("."):
+    if not part:
+        continue
+    if part.endswith("]"):
+        name, idx = part[:-1].split("[")
+        cur = cur[name][int(idx)]
+    else:
+        cur = cur[part]
+print(cur)
+' "$1"
+}
+
+api_login() {
+  local payload resp
+  payload="$(ADMIN_USERNAME="$ADMIN_USERNAME" ADMIN_PASSWORD="$ADMIN_PASSWORD" python3 -c '
+import json, os
+print(json.dumps({"username": os.environ["ADMIN_USERNAME"], "password": os.environ["ADMIN_PASSWORD"]}))
+')"
+  resp="$(api POST /system/auth/login "$payload")"
+  printf '%s' "$resp" | json_path data.accessToken
+}
+
+check_schedule_readonly() {
+  local token="$1" label="$2" schedule_id="$3" expected_name="$4" actual
+  actual="$(api GET "/foray/schedule/get?id=${schedule_id}" "" "$token" | json_path data.name)"
+  assert_eq "$label 日程 $schedule_id 名称" "$expected_name" "$actual"
+  rlog "$label 日程 id=$schedule_id name=$actual 可读"
+}
+
+check_procurement_readonly() {
+  local token="$1" label="$2" no amount
+  no="$(api GET "/foray/procurement/application/get?id=900001" "" "$token" | json_path data.applicationNo)"
+  amount="$(api GET "/foray/procurement/application/get?id=900001" "" "$token" | json_path data.totalAmount)"
+  assert_eq "$label 采购单号" "2027-DRILL-0001" "$no"
+  assert_eq "$label 采购金额" "12345.67" "$amount"
+  rlog "$label 采购 id=900001 applicationNo=$no totalAmount=$amount 可读"
+}
+
+check_process_readonly() {
+  local token="$1" label="$2" process_id="$3" definition_id="$4" got task_id
+  got="$(api GET "/bpm/process-instance/get?id=${process_id}" "" "$token" | json_path data.id)"
+  assert_eq "$label 流程实例" "$process_id" "$got"
+  got="$(api GET "/bpm/process-instance/get?id=${process_id}" "" "$token" | json_path data.processDefinitionId)"
+  assert_eq "$label 流程定义" "$definition_id" "$got"
+  task_id="$(api GET "/bpm/task/list-by-process-instance-id?processInstanceId=${process_id}" "" "$token" | json_path 'data[0].id')"
+  [ -n "$task_id" ] || fail "$label 流程任务历史为空"
+  rlog "$label 流程实例 id=$process_id definition=$definition_id 任务历史 task=$task_id 可访问"
 }
 
 table_list() {
@@ -358,10 +449,29 @@ apply_down() {
   done
 }
 
-ORIG_IMAGE_ID="$(compose images -q server)"
-[ -n "$ORIG_IMAGE_ID" ] || fail "无法读取 server 镜像 ID"
-docker tag "$ORIG_IMAGE_ID" foray-oa-server:verify-baseline
-log "baseline 镜像已标记：$ORIG_IMAGE_ID（同一构建的符号回退；真实发布须用上一发布镜像）"
+ORIG_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$NEW_IMAGE_REF")" || fail "无法读取当前新镜像 $NEW_IMAGE_REF"
+PREVIOUS_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$PREVIOUS_IMAGE_REF")" || fail "缺少上一版本镜像 $PREVIOUS_IMAGE_REF：真实回滚必须先由基线提交构建 previous 镜像"
+PREVIOUS_REV="$(server_image_label "$PREVIOUS_IMAGE_REF" | tr -d '[:space:]')"
+NEW_REV="$(server_image_label "$NEW_IMAGE_REF" | tr -d '[:space:]')"
+[ "$ORIG_IMAGE_ID" != "$PREVIOUS_IMAGE_ID" ] || fail "previous 与 new 镜像 ID 相同，不是真实上一版本回滚"
+[ "$PREVIOUS_REV" = "$BASELINE_SHA" ] || fail "previous 镜像 revision=$PREVIOUS_REV 与 BASELINE_SHA=$BASELINE_SHA 不一致"
+[ -n "$CURRENT_SHA" ] || fail "无法确定当前提交 SHA"
+[ "$NEW_REV" = "$CURRENT_SHA" ] || fail "new 镜像 revision=$NEW_REV 与当前提交 CURRENT_SHA=$CURRENT_SHA 不一致"
+rlog "镜像身份核对通过：previous=$PREVIOUS_IMAGE_REF id=$PREVIOUS_IMAGE_ID revision=$PREVIOUS_REV；new=$NEW_IMAGE_REF id=$ORIG_IMAGE_ID revision=$NEW_REV；baseline=$BASELINE_SHA current=$CURRENT_SHA"
+{
+  echo "previous_image_ref=$PREVIOUS_IMAGE_REF"
+  echo "previous_image_id=$PREVIOUS_IMAGE_ID"
+  echo "previous_image_revision=$PREVIOUS_REV"
+  echo "previous_image_digest=$PREVIOUS_IMAGE_ID"
+  echo "previous_image_created=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.created" }}' "$PREVIOUS_IMAGE_REF")"
+  echo "new_image_ref=$NEW_IMAGE_REF"
+  echo "new_image_id=$ORIG_IMAGE_ID"
+  echo "new_image_revision=$NEW_REV"
+  echo "new_image_digest=$ORIG_IMAGE_ID"
+  echo "new_image_created=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.created" }}' "$NEW_IMAGE_REF")"
+  echo "baseline_sha=$BASELINE_SHA"
+  echo "current_sha=$CURRENT_SHA"
+} | tee "$EVIDENCE_DIR/rollback-images.txt" | tee -a "$ROLLBACK_LOG"
 
 # 0) OA-10/11a/15/18 迁移基线：release 工作流已通过 oa_migrations.py stage 预置；
 #    这里仅幂等执行 OA 分离迁移，保证备份/夹具包含 OA 结构、菜单种子与历史行。
@@ -469,28 +579,121 @@ apply_down "$FAIL_DB"
 check_data "$FAIL_DB" "失败后 DOWN"
 check_oa_down_state "$FAIL_DB" "失败后 DOWN" 1 1
 
-# 5) 回退到旧镜像（同一构建的 baseline tag）与 DOWN 后主库仍可读/health
+# 5) 真实上一版本镜像回滚：
+#    当前 UP 后用新镜像写入新增日程与 BPM 流程实例 → 停写/停消费者 → DOWN → 启动 previous 镜像
+#    → 验证健康、登录、业务只读，以及新增数据与流程历史仍可访问。
+log "启动当前新镜像并写入回滚前新增数据（日程）与流程历史"
+compose up -d --no-build --force-recreate server >> "$LOG" 2>&1
+wait_health "http://127.0.0.1:${SERVER_PORT}/actuator/health" '"status":"UP"' || fail "新版本写入前 health 失败"
+wait_container_healthy server || fail "新版本写入前容器未健康"
+assert_eq "写入前运行镜像为当前新镜像" "$ORIG_IMAGE_ID" "$(server_image_id)"
+new_token="$(api_login)"
+
+START_DATE="$(date -u +%F)"
+new_schedule_payload="$(START_DATE="$START_DATE" python3 -c '
+import json, os
+print(json.dumps({"name": "发布回滚-新版本新增日程", "type": 1, "startDate": os.environ["START_DATE"],
+                  "allDay": True, "precision": 1, "ownerUserId": 1}, ensure_ascii=False))
+')"
+new_schedule_resp="$(api POST /foray/schedule/create "$new_schedule_payload" "$new_token")"
+new_schedule_id="$(printf '%s' "$new_schedule_resp" | json_path data)"
+case "$new_schedule_id" in
+  ''|*[!0-9]*) fail "新镜像创建日程返回无效 ID：$new_schedule_id" ;;
+esac
+check_schedule_readonly "$new_token" "新镜像写入后" "$new_schedule_id" "发布回滚-新版本新增日程"
+
+definition_id="$(api GET "/bpm/process-definition/list?suspensionState=1" "" "$new_token" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+if d.get("code") != 0:
+    raise SystemExit("流程定义列表失败 code=%s msg=%s" % (d.get("code"), d.get("msg")))
+items = [x for x in (d.get("data") or []) if x.get("key") == "foray_procurement"]
+if not items:
+    raise SystemExit("未找到 foray_procurement 流程定义")
+print(items[0]["id"])
+')"
+[ -n "$definition_id" ] || fail "未找到 foray_procurement 流程定义"
+new_process_payload="$(python3 -c '
+import json, sys
+print(json.dumps({"processDefinitionId": sys.argv[1],
+                  "variables": {"deptLeaderUserId": 1, "applicationNo": "ROLLBACK-DRILL", "totalAmount": 1}}))
+' "$definition_id")"
+new_process_resp="$(api POST /bpm/process-instance/create "$new_process_payload" "$new_token")"
+new_process_id="$(printf '%s' "$new_process_resp" | json_path data)"
+[ -n "$new_process_id" ] || fail "新镜像创建流程实例未返回 ID"
+check_process_readonly "$new_token" "新镜像写入后" "$new_process_id" "$definition_id"
+
+assert_eq "新镜像写入后新增日程落库" 1 "$(q "$DB" "SELECT COUNT(*) FROM foray_schedule WHERE id=${new_schedule_id} AND name='发布回滚-新版本新增日程' AND deleted=0")"
+assert_eq "新镜像写入后流程实例落库" 1 "$(q "$DB" "SELECT COUNT(*) FROM ACT_HI_PROCINST WHERE ID_='${new_process_id}' AND PROC_DEF_KEY_='foray_procurement'")"
+task_count="$(q "$DB" "SELECT COUNT(*) FROM ACT_HI_TASKINST WHERE PROC_INST_ID_='${new_process_id}'")"
+[ "$task_count" -ge 1 ] || fail "新镜像写入后流程任务历史为空"
+rlog "回滚前新增数据已落库：日程 id=$new_schedule_id，流程实例 id=$new_process_id（历史任务 $task_count 条）"
+
+log "停止新版本服务（停写/停消费者），随后执行迁移 DOWN"
+compose stop server >> "$LOG" 2>&1
+rlog "新版本服务已停止（停写/停消费者）；开始迁移 DOWN"
 apply_down "$DB"
 [ "$(data_fp "$DB")" = "$fp_before" ] || fail "回退前 DOWN 主库数据指纹变化"
-check_oa_down_state "$DB" "旧镜像+DOWN" 0 0
-docker tag foray-oa-server:verify-baseline foray-oa-server:local
-compose up -d --no-build --force-recreate server >> "$LOG" 2>&1
-wait_health "http://127.0.0.1:${SERVER_PORT}/actuator/health" '"status":"UP"' || fail "旧镜像 + DOWN 后 health 失败"
-wait_container_healthy server || fail "旧镜像 + DOWN 后容器未健康"
-check_data "$DB" "旧镜像+DOWN"
-log "回退验证通过：baseline 镜像 + DOWN 数据库 health=UP，数据可读"
+[ "$(summary_count "$DB")" = "$v1_before" ] || fail "回退前 DOWN 旧版本行数变化"
+check_data "$DB" "上一版本回滚前 DOWN"
+check_oa_down_state "$DB" "上一版本镜像+DOWN" 0 0
+if docker ps --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Label "com.docker.compose.service"}}' | grep -qx 'server'; then
+  fail "回退前仍存在运行中的 server 容器（未完成停写/停消费者）"
+fi
 
-# 6) 恢复最终状态：再 UP + 恢复构建镜像，health 通过
+# 生成回滚 override：固定上一版本镜像；上一版本回滚期间关闭进程内任务消费者与 XXL Job。
+cat > "$WORK_DIR/compose-previous.yml" <<EOF
+services:
+  server:
+    image: ${PREVIOUS_IMAGE_REF}
+    environment:
+      FORAY_IN_PROCESS_JOB_ENABLED: "false"
+      FORAY_XXL_JOB_ENABLED: "false"
+EOF
+rlog "启动上一版本镜像：$PREVIOUS_IMAGE_REF ($PREVIOUS_IMAGE_ID, revision=$PREVIOUS_REV)"
+compose_previous up -d --no-build --force-recreate server >> "$LOG" 2>&1
+wait_health "http://127.0.0.1:${SERVER_PORT}/actuator/health" '"status":"UP"' || fail "上一版本镜像 + DOWN 后 health 失败"
+wait_container_healthy server || fail "上一版本镜像 + DOWN 后容器未健康"
+assert_eq "回滚后运行镜像为上一版本" "$PREVIOUS_IMAGE_ID" "$(server_image_id)"
+prev_cid="$(compose ps -q server)"
+docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$prev_cid" | grep -qx 'FORAY_IN_PROCESS_JOB_ENABLED=false' \
+  || fail "上一版本回滚容器的进程内任务消费者未关闭"
+rlog "上一版本镜像启动成功：health=UP，container=$(docker inspect -f '{{.Name}}' "$prev_cid") image=$PREVIOUS_IMAGE_ID，FORAY_IN_PROCESS_JOB_ENABLED=false"
+
+old_token="$(api_login)"
+rlog "上一版本镜像登录成功（admin）"
+check_schedule_readonly "$old_token" "回滚后（上一版本镜像）" "$new_schedule_id" "发布回滚-新版本新增日程"
+check_schedule_readonly "$old_token" "回滚后（上一版本镜像）" 900001 "发布演练-中文日程"
+check_procurement_readonly "$old_token" "回滚后（上一版本镜像）"
+check_process_readonly "$old_token" "回滚后（上一版本镜像）" "$new_process_id" "$definition_id"
+
+assert_eq "回滚后新增日程行保留" 1 "$(q "$DB" "SELECT COUNT(*) FROM foray_schedule WHERE id=${new_schedule_id} AND name='发布回滚-新版本新增日程' AND deleted=0")"
+assert_eq "回滚后流程实例历史保留" 1 "$(q "$DB" "SELECT COUNT(*) FROM ACT_HI_PROCINST WHERE ID_='${new_process_id}' AND PROC_DEF_KEY_='foray_procurement'")"
+task_count="$(q "$DB" "SELECT COUNT(*) FROM ACT_HI_TASKINST WHERE PROC_INST_ID_='${new_process_id}'")"
+[ "$task_count" -ge 1 ] || fail "回滚后流程任务历史丢失"
+rlog "回滚后数据保留：新增日程 id=${new_schedule_id}、流程实例 id=${new_process_id}（历史任务 ${task_count} 条）均存在且上一版本镜像可读"
+check_data "$DB" "上一版本镜像+DOWN"
+log "真实上一版本镜像回退通过：previous=$PREVIOUS_IMAGE_REF rev=$PREVIOUS_REV + DOWN 后 health=UP，登录/只读业务/新增数据/流程历史可访问"
+
+# 6) 清理回滚容器并恢复最终状态：再 UP + 当前新镜像，health 与新增数据/流程历史仍可访问
+compose stop server >> "$LOG" 2>&1
+rlog "停止上一版本镜像容器，执行迁移 UP 并恢复当前新镜像"
 apply_up "$DB"
-docker tag "$ORIG_IMAGE_ID" foray-oa-server:local
 compose up -d --no-build --force-recreate server >> "$LOG" 2>&1
 wait_health "http://127.0.0.1:${SERVER_PORT}/actuator/health" '"status":"UP"' || fail "最终恢复后 health 失败"
 wait_container_healthy server || fail "最终恢复后容器未健康"
+assert_eq "最终恢复后运行镜像为当前新镜像" "$ORIG_IMAGE_ID" "$(server_image_id)"
 [ "$(schema_fp "$DB")" = "$schema_up1" ] || fail "最终恢复后结构与 UP1 不一致"
 check_data "$DB" "最终恢复"
 check_oa_up_state "$DB" "最终恢复" 1
-log "最终恢复通过：schema=UP1，server healthy"
+final_token="$(api_login)"
+check_schedule_readonly "$final_token" "最终恢复（当前新镜像）" "$new_schedule_id" "发布回滚-新版本新增日程"
+check_process_readonly "$final_token" "最终恢复（当前新镜像）" "$new_process_id" "$definition_id"
+assert_eq "最终恢复后新增日程行保留" 1 "$(q "$DB" "SELECT COUNT(*) FROM foray_schedule WHERE id=${new_schedule_id} AND name='发布回滚-新版本新增日程' AND deleted=0")"
+assert_eq "最终恢复后流程实例历史保留" 1 "$(q "$DB" "SELECT COUNT(*) FROM ACT_HI_PROCINST WHERE ID_='${new_process_id}' AND PROC_DEF_KEY_='foray_procurement'")"
+log "最终恢复通过：schema=UP1，当前镜像=$NEW_IMAGE_REF，新增数据/流程历史仍可访问，server healthy"
+rlog "回滚演练完成：previous=$PREVIOUS_IMAGE_REF id=$PREVIOUS_IMAGE_ID sha=$BASELINE_SHA -> new=$NEW_IMAGE_REF id=$ORIG_IMAGE_ID sha=$CURRENT_SHA；回滚后健康/登录/只读/新增数据/流程历史通过；已恢复当前新镜像"
 
 # 清理临时库（保留主库演练数据直到环境销毁；日志/证据已落盘）
 mysql_exec mysql -e "DROP DATABASE IF EXISTS \`$RESTORE_DB\`; DROP DATABASE IF EXISTS \`$FAIL_DB\`" >> "$LOG" 2>&1 || true
-log "DRILL_OK：备份恢复、迁移幂等/回滚、失败回滚、健康检查全部通过（隔离临时项目 $PROJECT）"
+log "DRILL_OK：备份恢复、迁移幂等/回滚、失败回滚、真实上一版本镜像回退（$PREVIOUS_IMAGE_REF → $NEW_IMAGE_REF）、恢复与健康检查全部通过（隔离临时项目 $PROJECT）"
