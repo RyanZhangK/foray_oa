@@ -1,0 +1,633 @@
+/**
+ * 真实交互测试（#6 本轮层：08 / 09 / 10；后续单元用例随各自层加入）
+ *
+ * 运行：npm --prefix foray-ui test（需要本机已安装 Chrome/Chromium）
+ * 方式：真实 Vue 页面 + 真实 axios 拦截器 + 真实路由 + 真实 Vite 编译；
+ *       /admin-api 由 tests/lib/mock.mjs 的假后端应答（不连任何数据库 / BPM / 远程服务）。
+ *
+ * 每个用例断言：
+ *   - 真实接口路径、方法、参数 / 请求体形状（对齐契约与 API2 落盘口径）
+ *   - 页面可见结果（含失败提示、重试、筛选、深链跳转）
+ *   - 权限与归属：无权限 / 非本人时按钮不出现
+ */
+import { test, before, after, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { startHarness, openAs, assertNoPageErrors, todayShanghai, mondayOf } from './lib/harness.mjs'
+import { sleep } from './lib/mock.mjs'
+import {
+  answerMessageBox,
+  answerPopconfirm,
+  attachFile,
+  checkByText,
+  click,
+  fillByLabel,
+  fillPlaceholder,
+  hasAction,
+  hasText,
+  isVisible,
+  waitUntil,
+  waitVisible,
+} from './lib/actions.mjs'
+
+const TODAY = todayShanghai()
+const MONDAY = mondayOf(TODAY)
+const DAY = 86400000
+const addDays = (dateStr, days) => new Date(new Date(`${dateStr}T00:00:00Z`).getTime() + days * DAY).toISOString().slice(0, 10)
+const WEEK_END = addDays(MONDAY, 6)
+
+let h
+before(async () => {
+  h = await startHarness()
+})
+after(async () => {
+  await h.close()
+})
+beforeEach(() => {
+  h.mock.reset()
+  h.page.clearRequests()
+})
+
+function week(overrides = {}) {
+  return {
+    userId: 7,
+    weekStartDate: MONDAY,
+    weekEndDate: WEEK_END,
+    settled: false,
+    workedMinutes: 120,
+    workedHours: 2,
+    requiredMinutesPerWeek: 960,
+    requiredHours: 16,
+    metRequired: false,
+    onLeave: false,
+    leaveDays: 0,
+    anomalyDays: 0,
+    days: [],
+    leaveDates: [],
+    dutyUserIds: [],
+    ...overrides,
+  }
+}
+
+/** 概览页需要的全部接口（08 首页打卡 + 今日待办）；每个用例按需覆盖 */
+function registerOverview(mock, options = {}) {
+  const {
+    weekData = week(),
+    todoTotal = 3,
+    todoError = false,
+    punchPage = () => ({ list: [], total: 0 }),
+    noticeError = false,
+    notices = [],
+  } = options
+  mock.on('GET', '/foray/attendance/week/my', () => ({ data: weekData }))
+  mock.on('GET', '/foray/schedule/list-by-user-and-period', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/application/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 0, inFlightCount: 0, approvedCount: 0, approvedAmount: 0, statusCounts: [] },
+  }))
+  mock.on('GET', '/bpm/task/todo-page', (req) => {
+    if (req.query.processDefinitionKey === 'foray_procurement') return { data: { list: [], total: 0 } }
+    if (todoError) return { error: { code: 500, msg: '待办服务不可用' } }
+    return { data: { list: [], total: todoTotal } }
+  })
+  mock.on('GET', '/system/notice/my-page', () =>
+    noticeError ? { error: { code: 500, msg: '公告服务不可用' } } : { data: { list: notices, total: notices.length } },
+  )
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [] }))
+  mock.on('GET', '/foray/attendance/punch/my-page', () => ({ data: punchPage() }))
+}
+
+function assertPunchBody(body) {
+  assert.equal(body.punchType, 1)
+  assert.equal(body.source, 1)
+  assert.equal(body.deviceId, 'web')
+  assert.match(body.clientRequestId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+}
+
+/* ───────────────────────── 08 今日打卡（首页 TodayActions） ───────────────────────── */
+
+test('08 首页：取消不提交；失败重试沿用同一 clientRequestId；成功后刷新今日记录与本周', async () => {
+  const { mock, page } = h
+  let punched = false
+  registerOverview(mock, {
+    punchPage: () =>
+      punched
+        ? { list: [{ id: 1, punchType: 1, punchTime: `${TODAY} 08:55:00`, source: 1, status: 0 }], total: 1 }
+        : { list: [], total: 0 },
+  })
+  let attempt = 0
+  mock.on('POST', '/foray/attendance/punch', () => {
+    attempt += 1
+    if (attempt === 1) return { error: { code: 500, msg: '打卡服务暂不可用' } }
+    punched = true
+    return { data: 1 }
+  })
+
+  await openAs(page, '/overview')
+
+  // 首页真实展示：今日签到、待办数、本周缺口深链
+  await waitUntil(() => hasAction(page, null, '今日签到', { includes: true }), { label: '今日签到按钮' })
+  await waitUntil(() => hasText(page, null, '我的待办 3'), { label: '我的待办 3' })
+  const gapHref = await page.eval(
+    `Array.from(document.querySelectorAll('a')).find((a) => a.textContent.includes('看本周缺口'))?.getAttribute('href')`,
+  )
+  assert.equal(gapHref, `/attendance?weekStart=${MONDAY}`)
+
+  // 1) 打开确认框后点「取消」：不发送打卡请求
+  await click(page, null, '今日签到', { includes: true })
+  await waitVisible(page, '.el-message-box', { includes: '确认签到？' })
+  assert.ok(await hasText(page, '.el-message-box', TODAY), '确认框标题带今天')
+  await answerMessageBox(page, false)
+  await sleep(250)
+  assert.equal(mock.calls('POST', '/foray/attendance/punch').length, 0)
+
+  // 2) 确认打卡：首次失败 → 页面提示，按钮仍为「今日签到」
+  await click(page, null, '今日签到', { includes: true })
+  await waitVisible(page, '.el-message-box', { includes: '确认签到？' })
+  await answerMessageBox(page, true)
+  await waitUntil(() => mock.calls('POST', '/foray/attendance/punch').length === 1, { label: '第一次打卡请求' })
+  await waitUntil(() => hasText(page, null, '打卡服务暂不可用，请重试'), { label: '失败提示' })
+  assert.ok(await hasAction(page, null, '今日签到', { includes: true }), '失败后仍是签到按钮')
+
+  // 3) 重试：确认框再次出现，请求体的 clientRequestId 与第一次相同
+  await click(page, null, '今日签到', { includes: true })
+  await waitVisible(page, '.el-message-box', { includes: '确认签到？' })
+  await answerMessageBox(page, true)
+  await waitUntil(() => mock.calls('POST', '/foray/attendance/punch').length === 2, { label: '重试打卡请求' })
+  const [first, second] = mock.calls('POST', '/foray/attendance/punch')
+  assertPunchBody(first.body)
+  assertPunchBody(second.body)
+  assert.equal(second.body.clientRequestId, first.body.clientRequestId, '重试沿用同一 clientRequestId')
+  assert.deepEqual(second.body, first.body)
+
+  // 4) 成功后：今日记录刷新为已签到 → 按钮变「今日签退」，并重新拉本周
+  await waitUntil(() => hasAction(page, null, '今日签退', { includes: true }), { label: '签退按钮' })
+  assert.ok(!(await hasText(page, null, '打卡服务暂不可用')), '成功后失败提示消失')
+  assert.ok(mock.calls('GET', '/foray/attendance/week/my').length >= 2, '成功后重新拉本周')
+  assert.ok(mock.calls('GET', '/foray/attendance/punch/my-page').length >= 2, '成功后重新拉今日记录')
+  assertNoPageErrors(page)
+})
+
+test('08 首页：今日记录不完整与待办失败都给出重试；待办数不冒充 0', async () => {
+  const { mock, page } = h
+  let complete = false
+  let todoDown = true
+  registerOverview(mock, {
+    punchPage: () =>
+      complete
+        ? { list: [{ id: 2, punchType: 1, punchTime: `${TODAY} 08:05:00`, source: 1, status: 0 }], total: 1 }
+        : { list: [{ id: 2, punchType: 1, punchTime: `${TODAY} 08:05:00`, source: 1, status: 0 }], total: 5 },
+    todoError: false,
+  })
+  mock.on('GET', '/bpm/task/todo-page', (req) => {
+    if (req.query.processDefinitionKey === 'foray_procurement') return { data: { list: [], total: 0 } }
+    if (todoDown) return { error: { code: 500, msg: '待办服务不可用' } }
+    return { data: { list: [], total: 3 } }
+  })
+
+  await openAs(page, '/overview')
+
+  await waitUntil(() => hasAction(page, null, '今日记录不完整 · 重试'), { label: '今日记录不完整提示' })
+  assert.ok(!(await hasAction(page, null, '今日签到', { includes: true })), '记录不完整时不显示打卡按钮')
+  assert.ok(!(await hasText(page, null, '我的待办 0')), '待办失败不冒充 0')
+  assert.ok(await hasAction(page, null, '待办未知 · 重试'), '待办失败提供重试')
+
+  // 两个重试按钮分别点击：今日记录恢复 → 显示签退；待办恢复 → 3
+  complete = true
+  todoDown = false
+  await click(page, null, '今日记录不完整 · 重试')
+  await waitUntil(() => hasAction(page, null, '今日签退', { includes: true }), { label: '重试后签退按钮' })
+  await click(page, null, '待办未知 · 重试')
+  await waitUntil(() => hasText(page, null, '我的待办 3'), { label: '待办重试后 3' })
+  assert.ok(mock.calls('GET', '/foray/attendance/punch/my-page').length >= 2, '重试重新请求今日记录')
+  const todoCalls = mock.calls('GET', '/bpm/task/todo-page')
+  assert.ok(todoCalls.length >= 3, '重试重新请求待办')
+  assert.equal(todoCalls[todoCalls.length - 1].query.processDefinitionKey, undefined, '重试的是本人全部待办')
+  assertNoPageErrors(page)
+})
+
+
+/* ───────────────────────── 09 审批（四箱去重 / 审批动作 / 深链） ───────────────────────── */
+
+const taskProc = {
+  id: 'r1',
+  taskId: 't-1',
+  processInstanceId: 'pi-1',
+  name: '采购申请 A',
+  processInstance: { name: '采购申请', businessKey: 'PO-001', processDefinitionKey: 'foray_procurement' },
+  assigneeUser: { id: 7, nickname: '陈小北' },
+}
+function registerApprovalHistory(mock) {
+  mock.on('GET', '/bpm/task/list-by-process-instance-id', () => ({
+    data: [
+      {
+        id: 'h1',
+        name: '初审',
+        status: 2,
+        assigneeUser: { id: 8, nickname: '王五' },
+        createTime: '2026-12-19 10:00:00',
+        reason: '同意',
+      },
+    ],
+  }))
+  mock.on('GET', '/bpm/task/done-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/bpm/process-instance/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/bpm/process-instance/copy/page', () => ({ data: { list: [], total: 0 } }))
+}
+
+test('09 审批：taskId 去重、流程记录、通过 PUT、驳回失败重试', async () => {
+  const { mock, page } = h
+  let approved = false
+  let rejectAttempt = 0
+  registerApprovalHistory(mock)
+  mock.on('GET', '/bpm/task/todo-page', (req) => {
+    if (req.query.processDefinitionKey === 'foray_procurement') return { data: { list: [], total: 0 } }
+    // 去重按 Map 后者覆盖前者：把重复行放前面，剩下来的应是 taskProc
+    const rows = approved ? [taskProc] : [{ ...taskProc, id: 'r1-dup' }, taskProc]
+    return { data: { list: rows, total: rows.length } }
+  })
+  mock.on('PUT', '/bpm/task/approve', () => {
+    approved = true
+    return { data: true }
+  })
+  mock.on('PUT', '/bpm/task/reject', () => {
+    rejectAttempt += 1
+    if (rejectAttempt === 1) return { error: { code: 403, msg: '没有驳回权限' } }
+    return { data: true }
+  })
+
+  await openAs(page, '/approvals', {
+    permissions: ['bpm:task:update', 'bpm:process-instance:query'],
+  })
+  // 同一 taskId 的两行只渲染一条
+  await waitUntil(async () => (await page.count('article')) === 1, { label: 'taskId 去重后一条' })
+  assert.ok(await hasText(page, null, '采购申请 #r1'))
+  assert.ok(!(await hasText(page, null, 'r1-dup')), '重复行未渲染')
+  assert.ok(mock.calls('GET', '/bpm/task/todo-page').length >= 1)
+
+  // 打开抽屉：流程记录来自 list-by-process-instance-id；审批按钮按权限显示
+  await click(page, null, '采购申请 #r1')
+  await waitVisible(page, '.el-drawer', { includes: '流程记录' })
+  await waitUntil(() => hasText(page, '.el-drawer', '2026-12-19T10:00:00 · 初审 · 王五 · 审批通过 同意'), {
+    label: '流程记录',
+  })
+  assert.equal(
+    mock.last('GET', '/bpm/task/list-by-process-instance-id').query.processInstanceId,
+    'pi-1',
+  )
+  assert.ok(await hasAction(page, '.el-drawer', '通过'))
+  assert.ok(await hasAction(page, '.el-drawer', '驳回'))
+
+  // 通过：PUT /bpm/task/approve {id, reason}
+  await fillPlaceholder(page, '审批意见', '同意采购', { within: '.el-drawer' })
+  await click(page, '.el-drawer', '通过')
+  await waitUntil(() => mock.calls('PUT', '/bpm/task/approve').length === 1, { label: '通过请求' })
+  assert.deepEqual(mock.last('PUT', '/bpm/task/approve').body, { id: 'r1', reason: '同意采购' })
+  await waitUntil(async () => !(await isVisible(page, '.el-drawer')), { label: '通过后抽屉关闭' })
+  await waitUntil(() => mock.calls('GET', '/bpm/task/todo-page').length >= 2, { label: '通过后重拉待办' })
+  assert.ok(await hasText(page, null, '采购申请 #r1'), '刷新后的待办仍在')
+
+  // 驳回：第一次失败保留抽屉与原因，重试后同体成功
+  await click(page, null, '采购申请 #r1')
+  await waitVisible(page, '.el-drawer', { includes: '流程记录' })
+  await fillPlaceholder(page, '审批意见', '预算不足', { within: '.el-drawer' })
+  await click(page, '.el-drawer', '驳回')
+  await waitUntil(() => mock.calls('PUT', '/bpm/task/reject').length === 1, { label: '第一次驳回请求' })
+  await waitUntil(() => hasText(page, '.el-drawer', '没有驳回权限'), { label: '驳回失败提示' })
+  assert.ok(await isVisible(page, '.el-drawer'), '失败后抽屉不关闭')
+  await click(page, '.el-drawer', '驳回')
+  await waitUntil(() => mock.calls('PUT', '/bpm/task/reject').length === 2, { label: '重试驳回请求' })
+  const rejects = mock.calls('PUT', '/bpm/task/reject')
+  assert.deepEqual(rejects[0].body, { id: 'r1', reason: '预算不足' })
+  assert.deepEqual(rejects[1].body, rejects[0].body)
+  await waitUntil(async () => !(await isVisible(page, '.el-drawer')), { label: '驳回后抽屉关闭' })
+  assertNoPageErrors(page)
+})
+
+/* ───────────────────────── 10 公告（阅读 / 确认 / 附件 / 发布者管理） ───────────────────────── */
+
+function registerNoticeRoutes(mock, options = {}) {
+  const { manage = false } = options
+  const state = {
+    read: { 11: false, 12: false },
+    confirmed: { 11: false, 12: false },
+    archived: { 11: false },
+    deleted: { 13: false },
+    fail12: true,
+  }
+  const notice11 = () => ({
+    id: 11,
+    title: '重要通知',
+    content: '请确认\n第二行',
+    important: true,
+    pinned: true,
+    status: 0,
+    archived: state.archived[11],
+    read: state.read[11],
+    confirmed: state.confirmed[11],
+    attachments: [{ id: 3, name: '说明.txt' }],
+    canViewReceipts: manage,
+    publishAt: '2026-12-19 09:00:00',
+    createTime: '2026-12-19 09:00:00',
+    fileIds: [],
+  })
+  const notice12 = () => ({
+    id: 12,
+    title: '普通通知',
+    content: '普通内容',
+    important: false,
+    read: state.read[12],
+    confirmed: false,
+    attachments: [],
+    canViewReceipts: false,
+    createTime: '2026-12-19 09:10:00',
+  })
+  const notice13 = () => ({
+    id: 13,
+    title: '草稿公告',
+    content: '草稿内容',
+    important: false,
+    status: 1,
+    archived: false,
+    read: false,
+    confirmed: false,
+    attachments: [],
+    canViewReceipts: false,
+    createTime: '2026-12-19 09:20:00',
+  })
+
+  mock.on('GET', '/system/notice/my-page', () => ({
+    data: {
+      list: [
+        {
+          id: 11,
+          title: '重要通知',
+          important: true,
+          pinned: true,
+          read: state.read[11],
+          confirmed: state.confirmed[11],
+          publishAt: '2026-12-19 09:00:00',
+          createTime: '2026-12-19 09:00:00',
+        },
+        {
+          id: 12,
+          title: '普通通知',
+          important: false,
+          read: state.read[12],
+          confirmed: false,
+          publishAt: '2026-12-19 09:10:00',
+          createTime: '2026-12-19 09:10:00',
+        },
+      ],
+      total: 2,
+    },
+  }))
+  mock.on('GET', '/system/notice/page', () => ({
+    data: {
+      list: state.deleted[13] ? [notice11()] : [notice11(), notice13()],
+      total: state.deleted[13] ? 1 : 2,
+    },
+  }))
+  const getHandler = (req) => {
+    const id = String(req.query.id)
+    if (id === '11') return { data: notice11() }
+    if (id === '12') {
+      if (state.fail12) {
+        state.fail12 = false
+        return { error: { code: 404, msg: '公告不存在或无权限' } }
+      }
+      return { data: notice12() }
+    }
+    if (id === '13') return { data: notice13() }
+    return { error: { code: 404, msg: '公告不存在或无权限' } }
+  }
+  mock.on('GET', '/system/notice/my-get', getHandler)
+  mock.on('GET', '/system/notice/get', getHandler)
+  mock.on('POST', '/system/notice/read', (req) => {
+    state.read[req.body.id] = true
+    return { data: true }
+  })
+  mock.on('POST', '/system/notice/confirm', (req) => {
+    state.confirmed[req.body.id] = true
+    return { data: true }
+  })
+  mock.on('GET', '/system/notice/download', () => ({
+    raw: '附件内容',
+    contentType: 'text/plain; charset=utf-8',
+  }))
+  mock.on('GET', '/system/notice/receipt-page', () => ({
+    data: {
+      list: [
+        {
+          id: 1,
+          userId: 8,
+          nickname: '王五',
+          readTime: '2026-12-19 10:00:00',
+          confirmTime: '2026-12-19 10:05:00',
+        },
+      ],
+      total: 1,
+    },
+  }))
+  mock.on('POST', '/system/notice/archive', (req) => {
+    state.archived[req.body.id] = true
+    return { data: true }
+  })
+  mock.on('DELETE', '/system/notice/delete', (req) => {
+    state.deleted[req.query.id] = true
+    return { data: true }
+  })
+  mock.on('PUT', '/system/notice/update', () => ({ data: true }))
+  mock.on('POST', '/system/notice/create', () => ({ data: 99 }))
+  mock.on('POST', '/system/notice/upload', () => ({ data: { id: 3 } }))
+  return { state, manage }
+}
+
+test('10 公告（队员）：打开自动已读但仍需显式确认；附件下载；管理员入口不显示', async () => {
+  const { mock, page } = h
+  registerNoticeRoutes(mock)
+  await openAs(page, '/notices')
+
+  await waitUntil(async () => (await page.count('article')) === 2, { label: '我的公告两条' })
+  assert.ok(await hasText(page, null, '未读'), '未读标态')
+  assert.ok(!(await hasAction(page, null, '公告管理')), '普通队员无公告管理入口')
+  assert.ok(!(await hasAction(page, null, '新建公告')), '普通队员无新建入口')
+
+  // 打开公告：只自动记已读，不自动确认
+  await click(page, null, '重要通知')
+  await page.waitFor(`location.search.includes('id=11')`, { label: '公告 id=11 深链' })
+  await waitVisible(page, '.el-drawer', { includes: '公告详情' })
+  await waitUntil(() => hasText(page, '.el-drawer', '请确认'), { label: '公告正文' })
+  await waitUntil(() => mock.calls('POST', '/system/notice/read').length === 1, { label: '阅读上报' })
+  assert.deepEqual(mock.last('POST', '/system/notice/read').body, { id: 11 })
+  assert.equal(mock.calls('POST', '/system/notice/confirm').length, 0, '打开不等于确认')
+  assert.ok(await hasAction(page, '.el-drawer', '确认已阅'), '重要公告需要显式确认')
+  assert.ok(!(await hasAction(page, '.el-drawer', '公告管理')))
+  assert.ok(!(await hasAction(page, '.el-drawer', '实名回执')), '队员看不到实名回执')
+  assert.ok(!(await hasAction(page, '.el-drawer', '归档')), '队员不能归档')
+
+  // 附件下载：GET /system/notice/download?noticeId=11&fileId=3
+  await click(page, '.el-drawer', '说明.txt')
+  await waitUntil(() => mock.calls('GET', '/system/notice/download').length === 1, { label: '附件下载' })
+  const download = mock.last('GET', '/system/notice/download')
+  assert.equal(download.query.noticeId, '11')
+  assert.equal(download.query.fileId, '3')
+  await waitUntil(async () => !(await hasText(page, '.el-drawer', '附件不可用或无权限')), { label: '无下载错误' })
+
+  // 显式确认：POST confirm {id:11}；成功后按钮变已确认且不再重复已读
+  await click(page, '.el-drawer', '确认已阅')
+  await waitUntil(() => mock.calls('POST', '/system/notice/confirm').length === 1, { label: '确认请求' })
+  assert.deepEqual(mock.last('POST', '/system/notice/confirm').body, { id: 11 })
+  await waitUntil(() => hasAction(page, '.el-drawer', '已确认'), { label: '已确认按钮' })
+  await waitUntil(
+    () => page.eval(`!!Array.from(document.querySelectorAll('.el-drawer button')).find((b) => b.textContent.replace(/\\s+/g, ' ').trim() === '已确认')?.disabled`),
+    { label: '已确认按钮禁用' },
+  )
+  assert.equal(mock.calls('POST', '/system/notice/read').length, 1, '确认后不重复已读')
+  assert.equal(mock.calls('POST', '/system/notice/confirm').length, 1, '确认只提交一次')
+  assert.ok(mock.calls('GET', '/system/notice/my-get').length >= 2, '确认后重新拉取最新公告')
+  assertNoPageErrors(page)
+})
+
+test('10 公告：不可见/无权限时隐藏存在性并可重试；普通公告无确认按钮', async () => {
+  const { mock, page } = h
+  registerNoticeRoutes(mock)
+  await openAs(page, '/notices?id=12')
+
+  // 第一次 my-get 返回 NOT_FOUND：抽屉内显示「公告不存在或无权限 · 重试」，不渲染标题，不上报已读
+  await waitUntil(() => hasText(page, '.el-drawer', '公告不存在或无权限 · 重试'), {
+    label: '不可见提示',
+  })
+  assert.ok(!(await hasText(page, '.el-drawer', '普通通知')), '错误时不显示标题')
+  assert.equal(mock.calls('POST', '/system/notice/read').length, 0, '取不到公告不上报已读')
+  assert.equal(await page.count('.el-drawer h2'), 0)
+
+  // 重试成功 → 展示正文并自动已读；非重要公告不出现确认按钮
+  await click(page, '.el-drawer', '公告不存在或无权限 · 重试')
+  await waitUntil(() => hasText(page, '.el-drawer', '普通内容'), { label: '重试后正文' })
+  await waitUntil(() => mock.calls('POST', '/system/notice/read').length === 1, { label: '重试后已读' })
+  assert.equal(mock.last('POST', '/system/notice/read').body.id, 12)
+  assert.ok(!(await hasAction(page, '.el-drawer', '确认已阅')), '普通公告不要求确认')
+  assert.ok(!(await hasAction(page, '.el-drawer', '已确认')), '普通公告无确认态')
+  assert.ok(mock.calls('GET', '/system/notice/my-get').length >= 2, '重试重新拉取')
+  assertNoPageErrors(page)
+})
+
+test('10 公告（发布者）：管理列表只读最新、实名回执、归档与删除草稿、编辑更新', async () => {
+  const { mock, page } = h
+  registerNoticeRoutes(mock, { manage: true })
+  await openAs(page, '/notices', {
+    permissions: ['system:notice:query', 'system:notice:create', 'system:notice:update', 'system:notice:delete'],
+  })
+
+  await waitUntil(() => hasAction(page, null, '公告管理'), { label: '管理入口' })
+  assert.ok(await hasAction(page, null, '新建公告'))
+  await click(page, null, '公告管理')
+  await waitUntil(() => hasText(page, null, '已发布/定时'), { label: '管理列表状态' })
+  assert.ok(mock.calls('GET', '/system/notice/page').length >= 1)
+  assert.ok(await hasText(page, null, '草稿'), '草稿状态显示')
+
+  // 打开管理详情：走 /get，不上报已读
+  await click(page, null, '重要通知')
+  await waitVisible(page, '.el-drawer', { includes: '公告详情' })
+  await waitUntil(async () => (await hasText(page, '.el-drawer', '已发布/定时')) || (await hasText(page, '.el-drawer', '请确认')), { label: '管理详情' })
+  assert.equal(mock.calls('POST', '/system/notice/read').length, 0, '发布者查看不上报已读')
+  assert.ok(
+    mock.calls('GET', '/system/notice/get').some((call) => call.query.id === '11'),
+    '管理详情走 get 而不是 my-get',
+  )
+
+  // 实名回执：receipt-page?noticeId=11&pageNo=1&pageSize=10
+  await click(page, '.el-drawer', '实名回执')
+  await waitUntil(() => hasText(page, '.el-drawer', '王五 #8'), { label: '实名回执行' })
+  const receipt = mock.last('GET', '/system/notice/receipt-page')
+  assert.equal(receipt.query.noticeId, '11')
+  assert.equal(receipt.query.pageNo, '1')
+  assert.equal(receipt.query.pageSize, '10')
+  assert.ok(await hasText(page, '.el-drawer', '2026-12-19T10:00:00'), '阅读时间')
+
+  // 编辑：PUT /system/notice/update（回填原字段，正文修改）
+  await click(page, '.el-drawer', '编辑')
+  await waitVisible(page, '.el-dialog', { includes: '公告编辑' })
+  await fillByLabel(page, '正文', '修改后的正文', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '发布')
+  await waitUntil(() => mock.calls('PUT', '/system/notice/update').length === 1, { label: '更新请求' })
+  assert.deepEqual(mock.last('PUT', '/system/notice/update').body, {
+    id: 11,
+    title: '重要通知',
+    content: '修改后的正文',
+    type: 2,
+    important: true,
+    pinned: true,
+    publishAt: '2026-12-19 09:00:00',
+    fileIds: [],
+    status: 0,
+  })
+  await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '更新后弹窗关闭' })
+  await page.waitFor(`location.search === ''`, { label: '更新后清空 query' })
+  await waitUntil(async () => !(await isVisible(page, '.el-drawer')), { label: '更新后抽屉关闭' })
+
+  // 归档：二次确认 → POST archive {id:11} → 关闭抽屉并从地址栏移除 id
+  await waitUntil(() => hasText(page, null, '重要通知'), { label: '列表回到重要通知' })
+  await click(page, null, '重要通知')
+  await waitVisible(page, '.el-drawer', { includes: '公告详情' })
+  await waitUntil(() => hasAction(page, '.el-drawer', '归档'), { label: '归档按钮' })
+  await click(page, '.el-drawer', '归档')
+  await answerPopconfirm(page)
+  await waitUntil(() => mock.calls('POST', '/system/notice/archive').length === 1, { label: '归档请求' })
+  assert.deepEqual(mock.last('POST', '/system/notice/archive').body, { id: 11 })
+  await page.waitFor(`location.search === ''`, { label: '归档后清空 query' })
+  await waitUntil(async () => !(await isVisible(page, '.el-drawer')), { label: '归档后抽屉关闭' })
+
+  // 删除草稿：Popconfirm → DELETE /system/notice/delete?id=13（query 参数）
+  await waitUntil(() => hasText(page, null, '草稿公告'), { label: '草稿行' })
+  await click(page, null, '草稿公告')
+  await waitVisible(page, '.el-drawer', { includes: '公告详情' })
+  await waitUntil(() => hasAction(page, '.el-drawer', '删除草稿'), { label: '删除草稿按钮' })
+  await click(page, '.el-drawer', '删除草稿')
+  await answerPopconfirm(page)
+  await waitUntil(() => mock.calls('DELETE', '/system/notice/delete').length === 1, { label: '删除请求' })
+  assert.equal(mock.last('DELETE', '/system/notice/delete').query.id, '13')
+  assert.equal(mock.last('DELETE', '/system/notice/delete').body, undefined)
+  await waitUntil(async () => !(await isVisible(page, '.el-drawer')), { label: '删除后抽屉关闭' })
+  assertNoPageErrors(page)
+})
+
+test('10 公告（发布者）：新建含重要确认、附件上传与发布请求', async () => {
+  const { mock, page } = h
+  registerNoticeRoutes(mock)
+  await openAs(page, '/notices', {
+    permissions: ['system:notice:query', 'system:notice:create', 'system:notice:update', 'system:notice:delete'],
+  })
+
+  await waitUntil(() => hasAction(page, null, '新建公告'), { label: '新建按钮' })
+  await click(page, null, '新建公告')
+  await waitVisible(page, '.el-dialog', { includes: '公告编辑' })
+  await fillByLabel(page, '标题', '新公告', { within: '.el-dialog' })
+  await fillByLabel(page, '正文', '新公告正文', { within: '.el-dialog' })
+  await checkByText(page, '重要 · 需要确认', { within: '.el-dialog' })
+  assert.ok(await hasAction(page, '.el-dialog', '发布'))
+  assert.ok(await hasAction(page, '.el-dialog', '存草稿'))
+
+  // 附件：选择文件后 POST multipart，返回 {id:3} → 标签「附件 #3」
+  await attachFile(page, '.el-dialog input[type=file]', '说明.txt', '附件内容')
+  await waitUntil(() => mock.calls('POST', '/system/notice/upload').length === 1, { label: '附件上传' })
+  assert.match(String(mock.last('POST', '/system/notice/upload').body), /filename="说明\.txt"/)
+  await waitUntil(() => hasText(page, '.el-dialog', '附件 #3'), { label: '附件标签' })
+
+  // 发布：POST create，带重要=true、附件 fileIds=[3]，无发布时间=null
+  await click(page, '.el-dialog', '发布')
+  await waitUntil(() => mock.calls('POST', '/system/notice/create').length === 1, { label: '发布请求' })
+  assert.deepEqual(mock.last('POST', '/system/notice/create').body, {
+    title: '新公告',
+    content: '新公告正文',
+    type: 2,
+    important: true,
+    pinned: false,
+    publishAt: null,
+    fileIds: [3],
+    status: 0,
+  })
+  await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '发布后弹窗关闭' })
+  assert.ok(mock.calls('GET', '/system/notice/my-page').length >= 2, '发布后刷新列表')
+  assertNoPageErrors(page)
+})

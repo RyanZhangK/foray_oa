@@ -1,0 +1,42 @@
+# foray-ui 交互测试（真实页面 × 真实接口形状）
+
+`npm run test` 用 `node --test` 驱动一套零额外依赖的交互测试：
+真实 Vite 编译 `src/` 里的 Vue 页面，真实 axios 请求拦截器、Vue Router、Pinia 身份与权限判断，
+**只有后端是假的**（`tests/lib/mock.mjs` 起的本地 HTTP 服务，按 API2 的接口契约应答）。
+
+- 不连接数据库 / BPM / 远程服务；`/admin-api` 全部由本地 mock 应答，mock 监听随机端口。
+- 浏览器用本机 Chrome/Chromium 无头模式（CDP，无需 puppeteer）；找不到时可用
+  `BROWSER_CHROME_BIN=/path/to/chrome` 指定。
+- 身份通过预置与登录后相同结构的 `localStorage`（`foray:accessToken`、`foray:user`
+  平铺用户字段 + roles + permissions）切换，不绕过路由守卫与请求拦截器。
+- 每个用例在末尾 `assertNoPageErrors`：页面有未捕获异常即失败。
+
+运行：
+
+```bash
+cd foray-ui
+npm run test
+```
+
+静态门禁仍是 `npm run typecheck`、`npm run lint`、`npm run build`；交互测试不依赖新增 npm 包。
+
+## 覆盖的流程（按单元，截至 OA-10 层）
+
+| 单元 | 用例文件内标题前缀 | 覆盖 |
+| --- | --- | --- |
+| 08 今日 | `08 首页` | 取消打卡不提交；失败保留并重试沿用同一 `clientRequestId`；成功后刷新今日记录与本周；今日记录不完整 / 待办失败的重试；待办数不冒充 0；看本周缺口深链 |
+| 09 审批 | `09 审批` | 本层 1 个用例：待办按 `taskId` 去重（四箱走同一 WorkPage）；流程记录抽屉；通过 `PUT /bpm/task/approve`、驳回失败保留原因并重试；采购详情深链（`GET /foray/procurement/application/get`） |
+| 10 公告 | `10 公告` | 打开自动已读但重要公告仍需显式确认（已读 ≠ 确认）；附件下载（非 JSON 判错）；不可见 / 无权限隐藏存在性并可重试；发布者管理列表、实名回执、归档、删除草稿、编辑更新；新建含重要确认与附件上传 |
+
+说明：09 的「无权限 / 非本人 / 抄送只读 / 关联流程」用例需等待 OA-18 `a7a5bfa` 的「关联流程」入口，
+随该层补齐；后续单元（11a / 11b / 15 / 18）的用例随各自提交层加入，本层不包含。
+公告回执可见性（`canViewReceipts`）由后端按「本人所发或公告管理」返回，前端只按字段渲染。
+
+## 目录
+
+- `tests/interaction.test.mjs`：7 个用例，按单元分组；共享的 mock 路由注册函数在用例前就近定义。
+- `tests/lib/harness.mjs`：启动 Vite 开发服务器（`/admin-api` 代理到 mock）+ 无头 Chrome，提供 `openAs(page, path, identity)`。
+- `tests/lib/mock.mjs`：可记录请求（method / path / query / body）的本地 HTTP mock，返回 `{data}` 或 `{error}`。
+- `tests/lib/cdp.mjs`：极简 CDP 客户端与 Chrome 查找 / 启动。
+- `tests/lib/page.mjs`：页面导航、等待网络与脚本无异常、请求清空、`eval`。
+- `tests/lib/actions.mjs`：按「当前可见」容器操作 Element Plus 的点击 / 填写 / 下拉 / 弹窗 / 确认框 / 附件等辅助函数。
