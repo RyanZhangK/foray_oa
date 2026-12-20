@@ -15,7 +15,7 @@
  * 退出码：0 通过；1 断言失败（仍写报告与已采集截图）；2 环境未就绪（Node/Chrome/UI/API）。
  * 证据只写 QA_EVIDENCE_DIR：report.md、report.json、console.log、shots/*.png。
  */
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { attachPage, findChrome, launchChrome } from './lib/cdp.mjs'
@@ -1304,6 +1304,33 @@ async function scenarioNotice() {
   await shot('oa10-confirmed.png')
 }
 
+async function readApiState(name) {
+  return readFileSync(join(EVIDENCE_DIR, '..', 'api', name), 'utf8').trim()
+}
+
+async function scenarioRequest() {
+  const token = await loginAs(USERS.self)
+  // before 已落盘唯一 QA-OA11a 申请 ID：浏览器只撤回该目标，不能按列表首条/任意 PENDING 命中别的申请。
+  const tracked = Number(await readApiState('oa11a-rid'))
+  truthy('OA11a 唯一申请 ID 已由 before 落盘', Number.isInteger(tracked) && tracked > 0, { tracked })
+  const before = await api.getData('/foray/attendance/request/get', token, { id: tracked })
+  eq('撤回前唯一申请为 QA-OA11a 待审批', [before.id, before.reason, before.status], [tracked, 'QA-OA11a', 'PENDING'])
+  const list = await api.getData('/foray/attendance/request/my-page', token, { pageNo: 1, pageSize: 100 })
+  const row = list.list.find(r => r.id === tracked)
+  eq('本人分页含同一待审批申请', [row?.id, row?.status], [tracked, 'PENDING'])
+  await page.goto('/requests?id=' + tracked)
+  await page.waitFor(`document.querySelector('.el-drawer')?.textContent.includes('审批中')`, { label: '本人假勤待审批' })
+  check('详情抽屉为同一申请', await page.eval(`document.querySelector('.el-drawer')?.textContent.includes('QA-OA11a')`))
+  await shot('oa11a-before-withdraw.png')
+  await page.clickText('.el-drawer button', '撤回')
+  await page.waitSettled({ quietMs: 600 })
+  await page.waitFor(`document.querySelector('.el-drawer')?.textContent.includes('已撤回')`, { label: '本人假勤申请显示已撤回' })
+  await shot('oa11a-after-withdraw.png')
+  const item = await api.getData('/foray/attendance/request/get', token, { id: tracked })
+  eq('本人撤回同一申请', [item.id, item.status], [tracked, 'WITHDRAWN'])
+  writeFileSync(join(EVIDENCE_DIR, '..', 'api', 'oa11a-browser-withdrawn'), String(tracked))
+}
+
 async function main() {
   mkdirSync(SHOTS_DIR, { recursive: true })
   log(`[browser] 开始：UI=${UI_URL} API=${API_URL} 证据目录=${EVIDENCE_DIR} Node=${process.version}`)
@@ -1345,6 +1372,7 @@ async function main() {
 
     if (process.env.OA_QA === 'true') await scenario('oa08', '工作台打卡与回跳', scenarioWorkbench)
     if (process.env.OA_QA === 'true') await scenario('oa10', '公告显式确认', scenarioNotice)
+    if (process.env.OA_QA === 'true') await scenario('oa11a', '本人假勤申请与撤回', scenarioRequest)
     if (failedCount() === 0) log('\n====================================\nALL CHECKS PASSED')
     else log(`\n====================================\nFAILED CHECKS: ${failedCount()}`)
   } catch (error) {

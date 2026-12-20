@@ -50,4 +50,9 @@ public interface BpmProcessInstanceApi {
             @RequestParam("processDefinitionKey") String processDefinitionKey,
             @RequestParam("businessKey") String businessKey);
 
+    @GetMapping(PREFIX + "/current-assignees")
+    @Operation(summary = "获得流程实例当前运行任务的审批人编号（提供给内部）")
+    @Parameter(name = "processInstanceId", description = "流程实例编号", required = true)
+    CommonResult<List<Long>> getCurrentAssigneeUserIds(@RequestParam("processInstanceId") String processInstanceId);
+
 }

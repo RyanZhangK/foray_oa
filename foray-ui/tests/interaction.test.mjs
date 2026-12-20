@@ -1,5 +1,5 @@
 /**
- * 真实交互测试（#6 本轮层：08 / 09 / 10；后续单元用例随各自层加入）
+ * 真实交互测试（#6 本轮层：08 / 09 / 10 / 11a；后续单元用例随各自层加入）
  *
  * 运行：npm --prefix foray-ui test（需要本机已安装 Chrome/Chromium）
  * 方式：真实 Vue 页面 + 真实 axios 拦截器 + 真实路由 + 真实 Vite 编译；
@@ -629,5 +629,219 @@ test('10 公告（发布者）：新建含重要确认、附件上传与发布�
   })
   await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '发布后弹窗关闭' })
   assert.ok(mock.calls('GET', '/system/notice/my-page').length >= 2, '发布后刷新列表')
+  assertNoPageErrors(page)
+})
+
+/* ───────────────────────── 11a 假勤申请（提交 / 撤回 / 重提 / 权限） ───────────────────────── */
+
+test('11a 申请：补卡预填与校验、失败重试同 requestKey、提交后深链、撤回后重拉', async () => {
+  const { mock, page } = h
+  const requests = new Map()
+  mock.on('GET', '/foray/attendance/request/my-page', () => ({
+    data: { list: Array.from(requests.values()), total: requests.size },
+  }))
+  mock.on('GET', '/foray/attendance/request/get', (req) => {
+    const row = requests.get(Number(req.query.id))
+    if (!row) return { error: { code: 404, msg: '申请不存在或无权限' } }
+    return { data: row }
+  })
+  let submitAttempt = 0
+  mock.on('POST', '/foray/attendance/request/submit', () => {
+    submitAttempt += 1
+    if (submitAttempt === 1) return { error: { code: 500, msg: '提交服务暂时不可用' } }
+    requests.set(43, {
+      id: 43,
+      userId: 7,
+      type: 'CORRECTION',
+      status: 'PENDING',
+      reason: '忘记打卡',
+      punchTime: `${TODAY} 09:00:00`,
+      punchType: 1,
+      currentHandlerId: 8,
+    })
+    return { data: 43 }
+  })
+  mock.on('POST', '/foray/attendance/request/withdraw', (req) => {
+    const row = requests.get(req.body.id)
+    if (row) row.status = 'WITHDRAWN'
+    return { data: true }
+  })
+
+  // ?date= 打开补卡弹窗并预填打卡时间；周起点保留在地址栏
+  await openAs(page, `/requests?weekStart=${MONDAY}&date=${TODAY}`)
+  await waitVisible(page, '.el-dialog', { includes: '提交申请 · 审批通过才生效' })
+  await waitUntil(
+    () =>
+      page.eval(
+        `(() => { const d = ${'document.querySelectorAll'}.call(document, '.el-dialog'); const el = Array.from(d).filter((n) => n.offsetParent !== null).pop(); const i = el && Array.from(el.querySelectorAll('.el-form-item')).find((n) => n.innerText.includes('打卡时间'))?.querySelector('input'); return i?.value === ${JSON.stringify(`${TODAY} 09:00:00`)}; })()`,
+      ),
+    { label: '补卡时间预填' },
+  )
+
+  // 缺原因：前端拦截，不请求
+  await click(page, '.el-dialog', '提交申请')
+  await waitUntil(() => hasText(page, '.el-dialog', '请输入原因'), { label: '缺原因提示' })
+  assert.equal(mock.calls('POST', '/foray/attendance/request/submit').length, 0)
+
+  // 填原因提交：第一次 500 失败，弹窗保留并提示
+  await fillPlaceholder(page, '申请原因', '忘记打卡', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '提交申请')
+  await waitUntil(() => mock.calls('POST', '/foray/attendance/request/submit').length === 1, { label: '第一次提交' })
+  await waitUntil(() => hasText(page, '.el-dialog', '提交服务暂时不可用'), { label: '提交失败提示' })
+  assert.ok(await isVisible(page, '.el-dialog'), '失败后弹窗不关闭')
+
+  // 重试成功：两次 requestKey 相同；成功后弹窗关闭、地址栏得到 id、打开详情
+  await click(page, '.el-dialog', '提交申请')
+  await waitUntil(() => mock.calls('POST', '/foray/attendance/request/submit').length === 2, { label: '重试提交' })
+  const submits = mock.calls('POST', '/foray/attendance/request/submit')
+  for (const call of submits) {
+    assert.equal(call.body.type, 'CORRECTION')
+    assert.equal(call.body.reason, '忘记打卡')
+    assert.equal(call.body.punchTime, `${TODAY} 09:00:00`)
+    assert.equal(call.body.punchType, 1)
+    assert.match(call.body.requestKey, /^[0-9a-f-]{36}$/i)
+    assert.equal(call.body.punchId, undefined)
+    assert.equal(call.body.originalId, undefined)
+  }
+  assert.equal(submits[0].body.requestKey, submits[1].body.requestKey, '重试沿用同一 requestKey')
+  await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '成功后弹窗关闭' })
+  await page.waitFor(`location.search.includes('id=43') && location.search.includes('weekStart=${MONDAY}') && !location.search.includes('date=')`, { label: '提交后深链' })
+  await waitVisible(page, '.el-drawer', { includes: '申请详情' })
+  await waitUntil(() => hasText(page, '.el-drawer', `补卡 ${TODAY}T09:00:00 签到`), { label: '详情标题' })
+  assert.ok(await hasText(page, '.el-drawer', '审批中 · 忘记打卡'))
+  assert.ok(await hasText(page, '.el-drawer', '当前处理人 #8'))
+  assert.ok(await hasAction(page, '.el-drawer', '撤回'), '本人待审批可撤回')
+
+  // 撤回：POST {id:43}，详情与列表都重拉
+  const listBefore = mock.calls('GET', '/foray/attendance/request/my-page').length
+  await click(page, '.el-drawer', '撤回')
+  await waitUntil(() => mock.calls('POST', '/foray/attendance/request/withdraw').length === 1, { label: '撤回请求' })
+  assert.deepEqual(mock.last('POST', '/foray/attendance/request/withdraw').body, { id: 43 })
+  await waitUntil(() => hasText(page, '.el-drawer', '已撤回 · 忘记打卡'), { label: '撤回后状态' })
+  assert.ok(!(await hasAction(page, '.el-drawer', '撤回')), '已撤回后不再显示撤回')
+  await waitUntil(
+    () => mock.calls('GET', '/foray/attendance/request/my-page').length > listBefore,
+    { label: '撤回后刷新列表' },
+  )
+  assertNoPageErrors(page)
+})
+
+test('11a 申请：请假校验、驳回修改重提带 originalId、非本人无操作、不可见隐藏存在性', async () => {
+  const { mock, page } = h
+  const entries = {
+    51: {
+      id: 51,
+      userId: 7,
+      type: 'LEAVE',
+      status: 'REJECTED',
+      reason: '年假',
+      startTime: '2026-12-18 09:00:00',
+      endTime: '2026-12-18 18:00:00',
+    },
+    52: {
+      id: 52,
+      userId: 7,
+      type: 'LEAVE',
+      status: 'PENDING',
+      reason: '年假（调整）',
+      startTime: '2026-12-18 09:00:00',
+      endTime: '2026-12-18 18:00:00',
+      originalId: 51,
+      currentHandlerId: 8,
+    },
+    53: {
+      id: 53,
+      userId: 8,
+      type: 'CORRECTION',
+      status: 'PENDING',
+      reason: '别人补卡',
+      punchTime: '2026-12-17 09:00:00',
+      punchType: 1,
+    },
+  }
+  mock.on('GET', '/foray/attendance/request/my-page', () => ({
+    data: { list: [entries[51], entries[53]], total: 2 },
+  }))
+  mock.on('GET', '/foray/attendance/request/get', (req) => {
+    const row = entries[Number(req.query.id)]
+    if (!row) return { error: { code: 404, msg: '申请不存在或无权限' } }
+    return { data: row }
+  })
+  mock.on('POST', '/foray/attendance/request/submit', () => ({ data: 52 }))
+
+  await openAs(page, `/requests?weekStart=${MONDAY}`)
+  await waitUntil(async () => (await page.count('article')) === 2, { label: '两条申请' })
+
+  // 本人已驳回：可「修改重提」，无「撤回」
+  await click(page, null, '#51', { includes: true })
+  await waitVisible(page, '.el-drawer', { includes: '申请详情' })
+  await waitUntil(() => hasText(page, '.el-drawer', '已驳回 · 年假'), { label: '驳回详情' })
+  assert.ok(await hasAction(page, '.el-drawer', '修改重提'))
+  assert.ok(!(await hasAction(page, '.el-drawer', '撤回')), '已驳回不能撤回')
+
+  // 修改重提：回填原字段，originalId=51，提交后打开新单 52
+  await click(page, '.el-drawer', '修改重提')
+  await waitVisible(page, '.el-dialog', { includes: '提交申请 · 审批通过才生效' })
+  await waitUntil(
+    () =>
+      page.eval(
+        `(() => { const d = Array.from(document.querySelectorAll('.el-dialog')).filter((n) => n.offsetParent !== null).pop(); if (!d) return false; const items = Array.from(d.querySelectorAll('.el-form-item')); const val = (label) => items.find((n) => n.querySelector('.el-form-item__label')?.textContent.trim() === label)?.querySelector('input')?.value; return val('开始') === '2026-12-18 09:00:00' && val('结束') === '2026-12-18 18:00:00' && d.querySelector('textarea')?.value === '年假'; })()`,
+      ),
+    { label: '重提回填原字段' },
+  )
+  await fillPlaceholder(page, '申请原因', '年假（调整）', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '提交申请')
+  await waitUntil(() => mock.calls('POST', '/foray/attendance/request/submit').length === 1, { label: '重提请求' })
+  const resubmit = mock.last('POST', '/foray/attendance/request/submit')
+  assert.equal(resubmit.body.originalId, 51)
+  assert.equal(resubmit.body.type, 'LEAVE')
+  assert.equal(resubmit.body.reason, '年假（调整）')
+  assert.equal(resubmit.body.startTime, '2026-12-18 09:00:00')
+  assert.equal(resubmit.body.endTime, '2026-12-18 18:00:00')
+  assert.match(resubmit.body.requestKey, /^[0-9a-f-]{36}$/i)
+  await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '重提后弹窗关闭' })
+  await page.waitFor(`location.search.includes('id=52')`, { label: '重提后深链 id=52' })
+  await waitUntil(() => hasText(page, '.el-drawer', '审批中 · 年假（调整）'), { label: '新单详情' })
+  assert.ok(await hasText(page, '.el-drawer', '原申请 #51'))
+  assert.ok(await hasAction(page, '.el-drawer', '撤回'), '新单可撤回')
+
+  // 别人（userId=8）的待审批单：不显示撤回/修改重提
+  await page.goto(`/requests?weekStart=${MONDAY}&id=53`)
+  await page.waitSettled()
+  await waitVisible(page, '.el-drawer', { includes: '申请详情' })
+  await waitUntil(() => hasText(page, '.el-drawer', '审批中 · 别人补卡'), { label: '他人申请详情' })
+  assert.ok(!(await hasAction(page, '.el-drawer', '撤回')), '非本人不能撤回')
+  assert.ok(!(await hasAction(page, '.el-drawer', '修改重提')), '非本人不能重提')
+
+  // 不可见：get 404 → 只显示错误与重试，不渲染标题/摘要/操作
+  await page.goto(`/requests?id=999&weekStart=${MONDAY}`)
+  await page.waitSettled()
+  await waitUntil(() => hasText(page, '.el-drawer', '申请不存在或无权限 · 重试'), { label: '不可见提示' })
+  assert.equal(await page.count('.el-drawer h2'), 0, '不可见不渲染标题')
+  assert.ok(!(await hasAction(page, '.el-drawer', '撤回')))
+  assert.ok(!(await hasAction(page, '.el-drawer', '修改重提')))
+
+  // 新建请假：缺时间 / 结束早于开始都拦截；补齐后成功提交
+  await page.goto(`/requests?weekStart=${MONDAY}`)
+  await page.waitSettled()
+  await click(page, null, '申请请假')
+  await waitVisible(page, '.el-dialog', { includes: '提交申请 · 审批通过才生效' })
+  await fillPlaceholder(page, '申请原因', '事假', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '提交申请')
+  await waitUntil(() => hasText(page, '.el-dialog', '请检查起止或打卡时间'), { label: '缺时间提示' })
+  assert.equal(mock.calls('POST', '/foray/attendance/request/submit').length, 1, '缺时间不提交')
+  await fillByLabel(page, '开始', '2026-12-18 09:00:00', { within: '.el-dialog' })
+  await fillByLabel(page, '结束', '2026-12-17 18:00:00', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '提交申请')
+  await waitUntil(() => hasText(page, '.el-dialog', '请检查起止或打卡时间'), { label: '倒挂时间提示' })
+  assert.equal(mock.calls('POST', '/foray/attendance/request/submit').length, 1, '结束早于开始不提交')
+  await fillByLabel(page, '结束', '2026-12-18 18:00:00', { within: '.el-dialog' })
+  await click(page, '.el-dialog', '提交申请')
+  await waitUntil(() => mock.calls('POST', '/foray/attendance/request/submit').length === 2, { label: '补齐后提交' })
+  const leave = mock.last('POST', '/foray/attendance/request/submit')
+  assert.equal(leave.body.type, 'LEAVE')
+  assert.equal(leave.body.reason, '事假')
+  assert.equal(leave.body.startTime, '2026-12-18 09:00:00')
+  assert.equal(leave.body.endTime, '2026-12-18 18:00:00')
   assertNoPageErrors(page)
 })

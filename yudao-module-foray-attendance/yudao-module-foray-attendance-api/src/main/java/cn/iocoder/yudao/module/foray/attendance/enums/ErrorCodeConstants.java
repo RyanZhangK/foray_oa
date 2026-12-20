@@ -57,4 +57,34 @@ public interface ErrorCodeConstants {
     ErrorCode WEEK_START_INVALID = new ErrorCode(1_030_001_200, "考勤周起点不正确");
     ErrorCode WEEK_SUMMARY_NOT_EXISTS = new ErrorCode(1_030_001_201, "周结算记录不存在");
 
+    // ========== 假勤申请（OA-11a）1_030_002_xxx ==========
+
+    ErrorCode REQUEST_NOT_EXISTS = new ErrorCode(1_030_002_000, "假勤申请不存在");
+    ErrorCode REQUEST_LOGIN_REQUIRED = new ErrorCode(1_030_002_001, "未登录，无法操作假勤申请");
+    ErrorCode REQUEST_NOT_OWNER = new ErrorCode(1_030_002_002, "只能操作本人的假勤申请");
+    ErrorCode REQUEST_TYPE_INVALID = new ErrorCode(1_030_002_003, "申请类型不合法：{}");
+    ErrorCode REQUEST_LEAVE_TIME_REQUIRED = new ErrorCode(1_030_002_004, "请假申请必须填写开始与结束时间");
+    ErrorCode REQUEST_LEAVE_TIME_INVALID = new ErrorCode(1_030_002_005,
+            "请假开始时间必须早于结束时间，且跨度不能超过 {} 天");
+    ErrorCode REQUEST_CORRECTION_FIELD_REQUIRED = new ErrorCode(1_030_002_006,
+            "补卡申请必须填写目标打卡时间与打卡类型");
+    ErrorCode REQUEST_ORIGINAL_INVALID = new ErrorCode(1_030_002_007,
+            "只能关联本人已驳回的申请重新提交");
+    ErrorCode REQUEST_ORIGINAL_ALREADY_RESUBMITTED = new ErrorCode(1_030_002_008,
+            "原申请已被重新提交，不能重复关联");
+    ErrorCode REQUEST_NOT_WITHDRAWABLE = new ErrorCode(1_030_002_009, "只有审批中的申请可以撤回");
+    ErrorCode REQUEST_NO_LEADER = new ErrorCode(1_030_002_010, "未找到可用的直属负责人：{}");
+    ErrorCode REQUEST_SUBMIT_BPM_ERROR = new ErrorCode(1_030_002_011, "提交审批失败：{}");
+    ErrorCode REQUEST_CANCEL_BPM_ERROR = new ErrorCode(1_030_002_012, "撤回审批失败：{}");
+    ErrorCode REQUEST_LEAVE_OVERLAP = new ErrorCode(1_030_002_013, "与已有请假或审批中的请假申请重叠：{}");
+    ErrorCode REQUEST_PUNCH_DUPLICATED = new ErrorCode(1_030_002_014,
+            "该时间已存在同类型的有效打卡或审批中的补卡申请：{}");
+    ErrorCode REQUEST_PUNCH_NOT_OWNER = new ErrorCode(1_030_002_015, "关联的打卡记录不属于本人");
+    ErrorCode REQUEST_PUNCH_NOT_CORRECTABLE = new ErrorCode(1_030_002_016,
+            "关联的打卡记录不可用：已作废或本身是更正记录");
+    ErrorCode REQUEST_LEAVE_EXISTS_AT_APPROVAL = new ErrorCode(1_030_002_017,
+            "审批通过时发现请假日期已有记录（{}），申请未生效");
+    ErrorCode REQUEST_PUNCH_EXISTS_AT_APPROVAL = new ErrorCode(1_030_002_018,
+            "审批通过时发现该时间已有同类型有效打卡（{}），申请未生效");
+
 }

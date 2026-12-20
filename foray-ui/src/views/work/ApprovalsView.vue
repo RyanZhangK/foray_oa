@@ -90,6 +90,7 @@ function openProcurement(applicationNo:string) {
         >
 <TaskHistory :id="active.processInstanceId ?? active.id" />
         <el-button v-if="definition==='foray_procurement' && instance?.businessKey" :disabled="busy" @click="openProcurement(instance.businessKey)">采购详情</el-button>
+        <RouterLink v-if="definition === 'foray_attendance_request' && instance?.businessKey" :to="{ path: '/requests', query: { id: instance.businessKey } }">假勤详情</RouterLink>
         <p role="alert">{{ failure }}</p>
         <template
           v-if="
