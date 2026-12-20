@@ -13,9 +13,10 @@ Covered:
   2. the same event keeps failing through five real INSERT attempts (1 immediate +
      4 scheduled), recording 1/5/15/60 minute backoffs and then DEAD; after removing
      the fault, further scheduler ticks do not retry or create a message;
-  3. stale PROCESSING rows (>5 min) are reclaimed by the scheduler: one with an
-     already-existing message ends SENT with still one message, one with its message
-     deleted is redelivered exactly once;
+  3. stale PROCESSING rows (>5 min) are reclaimed by the scheduler as one failed
+     attempt with the normal 1-minute backoff; after the retry becomes due, the row
+     ends SENT attempts=2: one with an already-existing message takes the duplicate-key
+     path and still has one message, one with its message deleted is redelivered once;
   4. a real business transaction (notice publish) rolls back when the event insert
      fails for the last recipient: no event and no message remain.
 
@@ -651,6 +652,8 @@ def main():
 
         # 3) stale PROCESSING reclaim: A) message already exists -> duplicate-key path, still one;
         #    B) message deleted -> reclaimed and redelivered exactly once.
+        # An interrupted PROCESSING delivery counts as one failed attempt with the normal
+        # 1-minute backoff; after the retry becomes due, delivery is attempt #2.
         a = event_of(k3, 9001)
         b = event_of(k3, 9002)
         runtime["event_ids"]["n3_9001"] = int(a[0])
@@ -658,10 +661,18 @@ def main():
         hits_before_a = fault_hits("msg_insert", k3, 9001)
         sql("UPDATE foray_notify_event SET status='PROCESSING',attempts=0,sent_time=NULL,"
             "next_retry_at=NULL,last_error=NULL,update_time=NOW() - INTERVAL 6 MINUTE WHERE id=%d" % int(a[0]))
-        a_done = wait_event(k3, 9001, lambda e: e[1] == "SENT" and e[2] == "1", timeout=35)
+        a_reclaimed = wait_event(k3, 9001,
+                                 lambda e: e[1] == "FAILED" and e[2] == "1" and e[4] != "", timeout=30)
+        a_backoff = backoff_seconds(k3, 9001)
+        check("notify-retry: stale PROCESSING with existing message reclaimed -> FAILED attempts=1 with ~60s backoff",
+              bool(a_reclaimed) and 55 <= a_backoff <= 65 and "投递中断，已回收重试" in a_reclaimed[3],
+              "row=%s backoff=%ss" % (a_reclaimed, a_backoff))
+        sql("UPDATE foray_notify_event SET next_retry_at=NOW() - INTERVAL 1 SECOND "
+            "WHERE id=%d AND tenant_id=1 AND status='FAILED' AND attempts=1" % int(a[0]))
+        a_done = wait_event(k3, 9001, lambda e: e[1] == "SENT" and e[2] == "2", timeout=30)
         a_logs = docker_logs(short)
         dup_lines = filter_log(a_logs, ["[deliverInTransaction][事件(%d) 对应的站内信已存在" % int(a[0])])
-        check("notify-retry: stale PROCESSING with existing message reclaimed and ends SENT attempts=1",
+        check("notify-retry: stale PROCESSING with existing message delivered after backoff -> SENT attempts=2",
               bool(a_done) and a_done[6] != "" and message_count(k3, 9001) == 1,
               "row=%s msgs=%d" % (a_done, message_count(k3, 9001)))
         check("notify-retry: reclaim duplicate path did not create a second message; trigger saw a real retry INSERT",
@@ -674,8 +685,16 @@ def main():
         sql("DELETE FROM system_notify_message WHERE tenant_id=1 AND event_key='%s' AND user_id=9002" % k3)
         sql("UPDATE foray_notify_event SET status='PROCESSING',attempts=0,sent_time=NULL,"
             "next_retry_at=NULL,last_error=NULL,update_time=NOW() - INTERVAL 6 MINUTE WHERE id=%d" % int(b[0]))
-        b_done = wait_event(k3, 9002, lambda e: e[1] == "SENT" and e[2] == "1", timeout=35)
-        check("notify-retry: stale PROCESSING without message reclaimed and redelivered SENT attempts=1",
+        b_reclaimed = wait_event(k3, 9002,
+                                 lambda e: e[1] == "FAILED" and e[2] == "1" and e[4] != "", timeout=30)
+        b_backoff = backoff_seconds(k3, 9002)
+        check("notify-retry: stale PROCESSING without message reclaimed -> FAILED attempts=1 with ~60s backoff",
+              bool(b_reclaimed) and 55 <= b_backoff <= 65 and "投递中断，已回收重试" in b_reclaimed[3],
+              "row=%s backoff=%ss" % (b_reclaimed, b_backoff))
+        sql("UPDATE foray_notify_event SET next_retry_at=NOW() - INTERVAL 1 SECOND "
+            "WHERE id=%d AND tenant_id=1 AND status='FAILED' AND attempts=1" % int(b[0]))
+        b_done = wait_event(k3, 9002, lambda e: e[1] == "SENT" and e[2] == "2", timeout=30)
+        check("notify-retry: stale PROCESSING without message delivered after backoff -> SENT attempts=2",
               bool(b_done) and b_done[6] != "" and message_count(k3, 9002) == 1,
               "row=%s msgs=%d" % (b_done, message_count(k3, 9002)))
         check("notify-retry: reclaimed redelivery occurred exactly once (trigger attempt +1, message=1)",
