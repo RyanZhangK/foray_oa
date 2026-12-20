@@ -175,6 +175,9 @@ public class OrgMemberServiceImpl implements OrgMemberService {
             createReq.setNickname(reqVO.getNickname().trim());
             createReq.setDeptId(reqVO.getDeptId());
             Long userId = adminUserService.createUser(createReq);
+            // 单组织模式关闭租户拦截器时，平台 system_users 的 insert 不带 tenant_id（落库为默认 0）；
+            // 统一归一到当前解析租户，后续按租户查询、授权与审计才可见。
+            db.update("UPDATE system_users SET tenant_id=? WHERE id=? AND tenant_id=0", tenantId, userId);
             audit(tenantId, userId, "JOIN", operatorId, reqVO.getReason(), null,
                     deptJson(reqVO.getDeptId(), CommonStatusEnum.ENABLE.getStatus()), null, null);
             return userId;

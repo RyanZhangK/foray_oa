@@ -61,6 +61,9 @@ public class NoticeAudience {
     }
 
     void save(Long id, NoticeSaveReqVO request) {
+        // 单组织模式关闭租户拦截器时，平台 system_notice 的 insert 不带 tenant_id（落库为默认 0）；
+        // 统一归一到当前解析租户，保证策略、回执与发布事件按同一租户读写。
+        db.update("UPDATE system_notice SET tenant_id=? WHERE id=? AND tenant_id=0", tenant(), id);
         db.update("""
                 INSERT INTO oa_notice_policy (tenant_id,notice_id,important,pinned,publish_at) VALUES(?,?,COALESCE(?,0),COALESCE(?,0),?)
                 ON DUPLICATE KEY UPDATE important=COALESCE(?,important),pinned=COALESCE(?,pinned),publish_at=IF(?,VALUES(publish_at),publish_at)

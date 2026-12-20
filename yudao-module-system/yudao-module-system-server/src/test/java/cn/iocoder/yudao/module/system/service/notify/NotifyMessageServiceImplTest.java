@@ -285,6 +285,60 @@ public class NotifyMessageServiceImplTest extends BaseDbUnitTest {
         assertNotNull(notifyMessage.getReadTime());
     }
 
+    @Test
+    public void testGetMyNotifyMessagePageTenantIsolated() {
+        NotifyMessageDO legacy = randomPojo(NotifyMessageDO.class, o -> {
+            o.setUserId(1L);
+            o.setUserType(UserTypeEnum.ADMIN.getValue());
+            o.setReadStatus(false);
+            o.setCategory("NOTICE");
+            o.setBusinessType(null);
+            o.setBusinessId(null);
+            o.setTemplateParams(randomTemplateParams());
+        });
+        notifyMessageMapper.insert(legacy); // 历史/平台写入默认 tenant_id=0，本组织兼容可见
+        NotifyMessageDO otherTenant = cloneIgnoreId(legacy, o -> {
+            o.setCategory("NOTICE");
+            o.setBusinessType(null);
+            o.setBusinessId(null);
+            o.setTemplateParams(randomTemplateParams());
+        });
+        notifyMessageMapper.insert(otherTenant);
+        notifyMessageMapper.normalizeTenantId(otherTenant.getId(), 2L); // 他租户同收件人的消息不可见
+
+        PageResult<NotifyMessageDO> page = notifyMessageService.getMyMyNotifyMessagePage(
+                new NotifyMessageMyPageReqVO(), 1L, UserTypeEnum.ADMIN.getValue());
+
+        assertEquals(1, page.getTotal());
+        assertEquals(legacy.getId(), page.getList().get(0).getId());
+    }
+
+    @Test
+    public void testUpdateReadTenantIsolated() {
+        NotifyMessageDO legacy = randomPojo(NotifyMessageDO.class, o -> {
+            o.setUserId(1L);
+            o.setUserType(UserTypeEnum.ADMIN.getValue());
+            o.setReadStatus(false);
+            o.setReadTime(null);
+            o.setTemplateParams(randomTemplateParams());
+        });
+        notifyMessageMapper.insert(legacy);
+        NotifyMessageDO otherTenant = cloneIgnoreId(legacy, o -> {
+            o.setReadStatus(false);
+            o.setReadTime(null);
+            o.setTemplateParams(randomTemplateParams());
+        });
+        notifyMessageMapper.insert(otherTenant);
+        notifyMessageMapper.normalizeTenantId(otherTenant.getId(), 2L);
+
+        assertEquals(1, notifyMessageService.updateNotifyMessageRead(
+                List.of(legacy.getId(), otherTenant.getId()), 1L, UserTypeEnum.ADMIN.getValue()));
+
+        assertTrue(notifyMessageMapper.selectById(legacy.getId()).getReadStatus());
+        assertFalse(notifyMessageMapper.selectById(otherTenant.getId()).getReadStatus(),
+                "他租户消息不能被本租户已读");
+    }
+
     private static Map<String, Object> randomTemplateParams() {
         return MapUtil.<String, Object>builder().put(randomString(), randomString())
                 .put(randomString(), randomString()).build();

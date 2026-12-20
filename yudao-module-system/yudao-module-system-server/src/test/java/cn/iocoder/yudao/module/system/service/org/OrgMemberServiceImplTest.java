@@ -121,6 +121,9 @@ class OrgMemberServiceImplTest {
 
         verify(adminUserService).createUser(any());
         verify(adminUserService, never()).updateUser(any());
+        Object[] tenantArgs = db.argsOf("UPDATE system_users SET tenant_id=?");
+        assertEquals(9L, tenantArgs[0]);
+        assertEquals(55L, tenantArgs[1]);
         Object[] auditArgs = db.argsOf("INSERT INTO foray_member_audit");
         assertEquals(55L, auditArgs[1]);
         assertEquals("JOIN", auditArgs[2]);

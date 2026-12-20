@@ -29,6 +29,7 @@ class NoticeAudienceTest {
             var req = new NoticeSaveReqVO().setFileIds(new ArrayList<>(List.of(4L)));
             assertThrows(ServiceException.class, () -> audience.save(42L, req));
             verify(jdbc).update(contains("owner_id=? AND notice_id IS NULL"),eq(42L),eq(9L),eq(4L),eq(6L));
+            verify(jdbc).update(contains("UPDATE system_notice SET tenant_id=?"),eq(9L),eq(42L));
         }
     }
 }

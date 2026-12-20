@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.system.service.notify;
 
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.module.system.controller.admin.notify.vo.message.NotifyMessageMyPageReqVO;
 import cn.iocoder.yudao.module.system.controller.admin.notify.vo.message.NotifyMessagePageReqVO;
 import cn.iocoder.yudao.module.system.dal.dataobject.notify.NotifyMessageDO;
@@ -49,6 +50,8 @@ public class NotifyMessageServiceImpl implements NotifyMessageService {
         // 写入前也做白名单清洗，脏数据不会进入新消息
         NotifyDeepLinkUtils.sanitize(message);
         notifyMessageMapper.insert(message);
+        // 单组织模式关闭租户拦截器时，平台 insert 不带 tenant_id（落库默认 0），统一归一到当前解析租户
+        notifyMessageMapper.normalizeTenantId(message.getId(), ForayTenantResolver.resolve());
         return message.getId();
     }
 
@@ -62,7 +65,8 @@ public class NotifyMessageServiceImpl implements NotifyMessageService {
     @Override
     public PageResult<NotifyMessageDO> getMyMyNotifyMessagePage(NotifyMessageMyPageReqVO pageReqVO, Long userId, Integer userType) {
         validateCategory(pageReqVO.getCategory());
-        PageResult<NotifyMessageDO> page = notifyMessageMapper.selectPage(pageReqVO, userId, userType);
+        PageResult<NotifyMessageDO> page = notifyMessageMapper.selectPage(pageReqVO, userId, userType,
+                ForayTenantResolver.resolve());
         // 读取时二次清洗：历史脏数据/人工改库也不会产生白名单外的深链
         page.getList().forEach(NotifyDeepLinkUtils::sanitize);
         return page;
@@ -83,24 +87,25 @@ public class NotifyMessageServiceImpl implements NotifyMessageService {
 
     @Override
     public List<NotifyMessageDO> getUnreadNotifyMessageList(Long userId, Integer userType, Integer size) {
-        List<NotifyMessageDO> list = notifyMessageMapper.selectUnreadListByUserIdAndUserType(userId, userType, size);
+        List<NotifyMessageDO> list = notifyMessageMapper.selectUnreadListByUserIdAndUserType(userId, userType, size,
+                ForayTenantResolver.resolve());
         list.forEach(NotifyDeepLinkUtils::sanitize);
         return list;
     }
 
     @Override
     public Long getUnreadNotifyMessageCount(Long userId, Integer userType) {
-        return notifyMessageMapper.selectUnreadCountByUserIdAndUserType(userId, userType);
+        return notifyMessageMapper.selectUnreadCountByUserIdAndUserType(userId, userType, ForayTenantResolver.resolve());
     }
 
     @Override
     public int updateNotifyMessageRead(Collection<Long> ids, Long userId, Integer userType) {
-        return notifyMessageMapper.updateListRead(ids, userId, userType);
+        return notifyMessageMapper.updateListRead(ids, userId, userType, ForayTenantResolver.resolve());
     }
 
     @Override
     public int updateAllNotifyMessageRead(Long userId, Integer userType) {
-        return notifyMessageMapper.updateListRead(userId, userType);
+        return notifyMessageMapper.updateListRead(userId, userType, ForayTenantResolver.resolve());
     }
 
 }
