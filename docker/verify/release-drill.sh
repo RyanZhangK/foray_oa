@@ -134,6 +134,124 @@ check_data() {
   log "$label 数据核对通过：金额合计=$amount 中文/日程/周版本行数保持"
 }
 
+# OA-10/11a/15/18 迁移演练夹具与断言（与 docker/verify/qa/api/oa_migrations.py 同口径）。
+# 夹具 id 一律 990001/990002，避开历史种子与 QA 夹具。
+q() { mysql_exec "$1" -N -B -e "$2" | tr -d '[:space:]'; }
+assert_eq() {
+  local label="$1" expected="$2" actual="$3"
+  [ "$actual" = "$expected" ] || fail "$label：期望=$expected 实际=$actual"
+}
+
+seed_oa_drill_data() {
+  local db="$1"
+  mysql_exec "$db" <<'SQL' >> "$LOG" 2>&1 || return 1
+SET NAMES utf8mb4;
+-- OA-10：990001 为无策略行的历史公告（回滚不得改写状态）；990002 为已归档公告（DOWN 必须隐藏）
+-- 重复演练时重置夹具状态，历史公告 990001 始终无策略行且保持可见
+INSERT INTO system_notice (id,title,content,type,status,creator,create_time,updater,update_time,deleted,tenant_id)
+VALUES (990001,'发布演练-历史公告','发布演练-历史公告正文',1,0,'1',NOW(),'1',NOW(),b'0',1),
+       (990002,'发布演练-归档公告','发布演练-归档公告正文',1,0,'1',NOW(),'1',NOW(),b'0',1)
+ON DUPLICATE KEY UPDATE status=0, deleted=b'0';
+INSERT INTO oa_notice_policy (tenant_id,notice_id,important,pinned,publish_at,archived,archived_by,archived_at)
+VALUES (1,990002,0,0,NULL,1,1,NOW())
+ON DUPLICATE KEY UPDATE archived=1, archived_by=1, archived_at=NOW();
+INSERT INTO oa_notice_receipt (tenant_id,notice_id,user_id,read_time,confirm_time)
+VALUES (1,990001,990001,NOW(),NOW())
+ON DUPLICATE KEY UPDATE read_time=NOW(), confirm_time=NOW();
+INSERT INTO oa_notice_file (id,tenant_id,notice_id,owner_id,name,content,created_at)
+VALUES (990001,1,990001,1,'drill.txt',0x616263,NOW())
+ON DUPLICATE KEY UPDATE name='drill.txt', content=0x616263;
+-- OA-15 审计、OA-18 事件箱与分类站内信、OA-11a 假勤申请
+INSERT IGNORE INTO foray_member_audit (id,tenant_id,user_id,action,operator_id,reason,create_time)
+VALUES (990001,1,990001,'JOIN',1,'发布演练归档',NOW());
+INSERT IGNORE INTO foray_notify_event (id,tenant_id,event_key,user_id,user_type,category,content,status,attempts,sent_time,creator,create_time,updater,update_time,deleted)
+VALUES (990001,1,'qa-migration',990001,2,'NOTICE','发布演练归档事件','SENT',1,NOW(),'1',NOW(),'1',NOW(),b'0');
+INSERT INTO system_notify_message (id,user_id,user_type,template_id,template_code,template_nickname,template_content,template_type,template_params,category,business_type,business_id,event_key,read_status,read_time,creator,create_time,updater,update_time,deleted,tenant_id)
+VALUES (990002,990001,2,1,'qa','QA','发布演练历史站内信',2,'{}','NOTICE','NOTICE','990001','qa-history',b'0',NULL,'1',NOW(),'1',NOW(),b'0',1)
+ON DUPLICATE KEY UPDATE template_content='发布演练历史站内信', category='NOTICE', business_type='NOTICE', business_id='990001', event_key='qa-history', deleted=b'0';
+INSERT IGNORE INTO foray_attendance_request (id,tenant_id,user_id,request_key,type,reason,status,approver_id,create_time,update_time,deleted)
+VALUES (990001,1,990001,'drill-key','LEAVE','发布演练归档申请','APPROVED',1,NOW(),NOW(),0);
+SQL
+}
+
+check_menu_seed() {
+  local db="$1" menu_id="$2" permission="$3" label="$4" ok
+  ok="$(q "$db" "SELECT ((SELECT COUNT(*) FROM system_menu WHERE id=$menu_id AND permission='$permission' AND deleted=b'0') = 1) AND ((SELECT COUNT(*) FROM system_role_menu rm JOIN system_role r ON r.id=rm.role_id WHERE rm.menu_id=$menu_id AND rm.deleted=0 AND r.code='tenant_admin') = (SELECT COUNT(*) FROM system_role WHERE code='tenant_admin' AND deleted=b'0')) AND ((SELECT COUNT(*) FROM system_role_menu rm JOIN system_role r ON r.id=rm.role_id WHERE rm.menu_id=$menu_id AND rm.deleted=0 AND r.code<>'tenant_admin') = 0)")"
+  assert_eq "$label 菜单 $menu_id 仅自动授予 tenant_admin" 1 "$ok"
+}
+
+check_oa_up_state() {
+  local db="$1" label="$2" after_down="$3" t expected_990002
+  expected_990002=0
+  [ "$after_down" = "1" ] && expected_990002=1
+  for t in oa_notice_policy oa_notice_receipt oa_notice_file; do
+    assert_eq "$label OA-10 表 $t" 1 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='$t'")"
+  done
+  assert_eq "$label OA-10 历史公告 990001 保持未隐藏" 0 "$(q "$db" "SELECT status FROM system_notice WHERE id=990001")"
+  assert_eq "$label OA-10 历史公告 990001 无策略行" 0 "$(q "$db" "SELECT COUNT(*) FROM oa_notice_policy WHERE tenant_id=1 AND notice_id=990001")"
+  assert_eq "$label OA-10 归档公告 990002 状态" "$expected_990002" "$(q "$db" "SELECT status FROM system_notice WHERE id=990002")"
+  assert_eq "$label OA-10 归档策略保留" 1 "$(q "$db" "SELECT COUNT(*) FROM oa_notice_policy WHERE tenant_id=1 AND notice_id=990002 AND archived=1")"
+  assert_eq "$label OA-10 回执保留" 1 "$(q "$db" "SELECT COUNT(*) FROM oa_notice_receipt WHERE tenant_id=1 AND notice_id=990001 AND user_id=990001")"
+  assert_eq "$label OA-10 附件内容保留" 616263 "$(q "$db" "SELECT HEX(content) FROM oa_notice_file WHERE id=990001")"
+
+  assert_eq "$label OA-15 审计表存在" 1 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_member_audit'")"
+  check_menu_seed "$db" 2407 'system:member:manage' "$label OA-15"
+  assert_eq "$label OA-15 现表夹具行数" "$([ "$after_down" = "1" ] && echo 0 || echo 1)" "$(q "$db" "SELECT COUNT(*) FROM foray_member_audit WHERE id=990001")"
+  if [ "$after_down" = "1" ]; then
+    assert_eq "$label OA-15 归档审计保留" 1 "$(q "$db" "SELECT COUNT(*) FROM foray_member_audit_archive WHERE id=990001 AND action='JOIN'")"
+  fi
+
+  assert_eq "$label OA-11a 申请表存在" 1 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_attendance_request'")"
+  assert_eq "$label OA-11a 互斥表存在" 1 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_attendance_request_mutex'")"
+  assert_eq "$label OA-11a 申请行保留" 1 "$(q "$db" "SELECT COUNT(*) FROM foray_attendance_request WHERE id=990001 AND reason='发布演练归档申请'")"
+  assert_eq "$label OA-11a 归档表已还原撤销" 0 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_attendance_request_archive'")"
+
+  assert_eq "$label OA-18 消息四列齐全" 4 "$(q "$db" "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='system_notify_message' AND COLUMN_NAME IN ('category','business_type','business_id','event_key')")"
+  assert_eq "$label OA-18 消息两索引齐全" 2 "$(q "$db" "SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='system_notify_message' AND INDEX_NAME IN ('uk_notify_msg_event','idx_notify_msg_category')")"
+  assert_eq "$label OA-18 事件表存在" 1 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_notify_event'")"
+  check_menu_seed "$db" 2408 'system:notify-message:update' "$label OA-18"
+  assert_eq "$label OA-18 历史站内信行保留" 1 "$(q "$db" "SELECT COUNT(*) FROM system_notify_message WHERE id=990002 AND template_content='发布演练历史站内信'")"
+  if [ "$after_down" = "1" ]; then
+    assert_eq "$label OA-18 归档事件保留" 1 "$(q "$db" "SELECT COUNT(*) FROM foray_notify_event_archive WHERE id=990001 AND event_key='qa-migration'")"
+    assert_eq "$label OA-18 重放 UP 不为历史行伪造分类深链" 1 "$(q "$db" "SELECT COUNT(*) FROM system_notify_message WHERE id=990002 AND category IS NULL AND business_type IS NULL AND business_id IS NULL AND event_key IS NULL")"
+  else
+    assert_eq "$label OA-18 分类深链夹具存在" 1 "$(q "$db" "SELECT COUNT(*) FROM system_notify_message WHERE id=990002 AND category='NOTICE' AND business_type='NOTICE' AND business_id='990001' AND event_key='qa-history'")"
+  fi
+  log "$label OA-10/11a/15/18 UP 状态/归档/夹具核对通过"
+}
+
+check_oa_down_state() {
+  local db="$1" label="$2" audit_live_absent="$3" event_live_absent="$4" t
+  for t in oa_notice_policy oa_notice_receipt oa_notice_file; do
+    assert_eq "$label OA-10 表 $t 保留" 1 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='$t'")"
+  done
+  assert_eq "$label OA-10 历史公告 990001 保持未隐藏" 0 "$(q "$db" "SELECT status FROM system_notice WHERE id=990001")"
+  assert_eq "$label OA-10 归档公告 990002 已隐藏" 1 "$(q "$db" "SELECT status FROM system_notice WHERE id=990002")"
+  assert_eq "$label OA-10 策略/回执/附件保留" 1 "$(q "$db" "SELECT (SELECT COUNT(*) FROM oa_notice_policy WHERE tenant_id=1 AND notice_id=990002 AND archived=1) = 1 AND (SELECT COUNT(*) FROM oa_notice_receipt WHERE tenant_id=1 AND notice_id=990001) = 1 AND (SELECT HEX(content) FROM oa_notice_file WHERE id=990001) = '616263'")"
+
+  assert_eq "$label OA-15 菜单 2407 移除" 0 "$(q "$db" "SELECT COUNT(*) FROM system_menu WHERE id=2407")"
+  assert_eq "$label OA-15 授权 2407 移除" 0 "$(q "$db" "SELECT COUNT(*) FROM system_role_menu WHERE menu_id=2407")"
+  assert_eq "$label OA-15 归档审计保留" 1 "$(q "$db" "SELECT COUNT(*) FROM foray_member_audit_archive WHERE id=990001 AND action='JOIN'")"
+  if [ "$audit_live_absent" = "1" ]; then
+    assert_eq "$label OA-15 现表已撤" 0 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_member_audit'")"
+  fi
+
+  assert_eq "$label OA-11a 现表已撤" 0 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_attendance_request'")"
+  assert_eq "$label OA-11a 互斥表已撤" 0 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_attendance_request_mutex'")"
+  assert_eq "$label OA-11a 归档申请保留" 1 "$(q "$db" "SELECT COUNT(*) FROM foray_attendance_request_archive WHERE id=990001 AND reason='发布演练归档申请'")"
+
+  assert_eq "$label OA-18 消息四列已撤" 0 "$(q "$db" "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='system_notify_message' AND COLUMN_NAME IN ('category','business_type','business_id','event_key')")"
+  assert_eq "$label OA-18 消息两索引已撤" 0 "$(q "$db" "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='system_notify_message' AND INDEX_NAME IN ('uk_notify_msg_event','idx_notify_msg_category')")"
+  assert_eq "$label OA-18 菜单 2408 移除" 0 "$(q "$db" "SELECT COUNT(*) FROM system_menu WHERE id=2408")"
+  assert_eq "$label OA-18 授权 2408 移除" 0 "$(q "$db" "SELECT COUNT(*) FROM system_role_menu WHERE menu_id=2408")"
+  assert_eq "$label OA-18 归档事件保留" 1 "$(q "$db" "SELECT COUNT(*) FROM foray_notify_event_archive WHERE id=990001 AND event_key='qa-migration'")"
+  if [ "$event_live_absent" = "1" ]; then
+    assert_eq "$label OA-18 现表已撤" 0 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_notify_event'")"
+  fi
+  assert_eq "$label OA-18 历史站内信行保留" 1 "$(q "$db" "SELECT COUNT(*) FROM system_notify_message WHERE id=990002 AND template_content='发布演练历史站内信'")"
+  log "$label OA-10/11a/15/18 DOWN 归档/隐藏/菜单移除核对通过"
+}
+
 wait_health "http://127.0.0.1:${SERVER_PORT}/actuator/health" '"status":"UP"' || fail "server 初始 health 失败"
 wait_health "http://127.0.0.1:${HTTP_PORT}/" '<div id="app"' || fail "ui 初始 health 失败"
 wait_container_healthy server || fail "server 未健康"
@@ -158,24 +276,83 @@ admin_users="$(mysql_exec "$DB" -N -B -e "SELECT COUNT(*) FROM system_users WHER
 [ "${admin_users:-0}" -ge 1 ] || fail "平台种子账号 admin 缺失（检查 00-yudao-schema.sql）"
 log "平台表/种子校验通过（admin 种子存在，不登录）"
 
-# 读取迁移文件（所有含 -- DOWN 标记的增量文件）
-mapfile -t MIGS < <(grep -l '^-- DOWN' "$ROOT_DIR"/sql/mysql/*.sql | sort)
-[ "${#MIGS[@]}" -gt 0 ] || fail "未找到含 -- DOWN 的增量迁移脚本"
-log "发现增量迁移：${MIGS[*]}"
+# 增量迁移清单：
+#   combined:<file>  旧式合并文件，按 `-- DOWN` 分段（foray_attendance_rule_grades / foray_procurement_reconcile）
+#   pair:<prefix>    #6 新增的分离 up/down 文件：<prefix>-up.sql / <prefix>-down.sql
+#                    OA-10/15/18 在 sql/mysql；OA-11a 在 attendance 模块 resources/sql
+ATT_SQL_DIR="$ROOT_DIR/yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql"
+MIGRATION_SPECS=(
+  "combined:$ROOT_DIR/sql/mysql/foray_attendance_rule_grades.sql"
+  "combined:$ROOT_DIR/sql/mysql/foray_procurement_reconcile.sql"
+  "pair:$ROOT_DIR/sql/mysql/oa-10"
+  "pair:$ATT_SQL_DIR/oa11a"
+  "pair:$ROOT_DIR/sql/mysql/oa-15"
+  "pair:$ROOT_DIR/sql/mysql/oa-18"
+)
+
+migration_label() {
+  local spec="$1" kind="${1%%:*}" path="${1#*:}"
+  case "$kind" in
+    combined) basename "$path" ;;
+    pair) basename "${path}-up.sql" | sed 's/-up\.sql$//' ;;
+    *) fail "未知迁移规格：$spec" ;;
+  esac
+}
+
+# 剥离脚本里的 USE 语句：目标库由 mysql_exec 参数指定，失败注入库/恢复库不能切回主库。
+strip_use() { sed -E '/^[[:space:]]*USE[[:space:]]+`?[A-Za-z0-9_]+`?[[:space:]]*;/d'; }
+
+migration_sql() {
+  local spec="$1" direction="$2" kind="${spec%%:*}" path="${spec#*:}"
+  case "$kind" in
+    combined)
+      if [ "$direction" = "up" ]; then
+        awk '/^-- DOWN/{exit} {print}' "$path" | strip_use
+      else
+        awk 'found{print} /^-- DOWN/{found=1}' "$path" | strip_use
+      fi
+      ;;
+    pair)
+      [ -s "${path}-${direction}.sql" ] || { log "缺少迁移文件：${path}-${direction}.sql"; return 1; }
+      strip_use < "${path}-${direction}.sql"
+      ;;
+    *) log "未知迁移规格：$spec"; return 1 ;;
+  esac
+}
+
+for _spec in "${MIGRATION_SPECS[@]}"; do
+  _path="${_spec#*:}"
+  if [ "${_spec%%:*}" = "combined" ]; then
+    [ -s "$_path" ] || fail "缺少旧式迁移文件：$_path"
+    grep -q '^-- DOWN' "$_path" || fail "旧式迁移缺少 -- DOWN 分段：$_path"
+    for _dir in up down; do
+      [ -n "$(migration_sql "$_spec" "$_dir")" ] || fail "迁移内容为空：$_spec/$_dir"
+    done
+  else
+    for _dir in up down; do
+      [ -s "${_path}-${_dir}.sql" ] || fail "缺少迁移文件：${_path}-${_dir}.sql"
+      [ -n "$(migration_sql "$_spec" "$_dir")" ] || fail "迁移内容为空：$_spec/$_dir"
+    done
+  fi
+done
+unset _spec _path _dir
+log "发现增量迁移："
+for _spec in "${MIGRATION_SPECS[@]}"; do log "  - $(migration_label "$_spec")"; done
+unset _spec
 
 apply_up() {
-  local db="$1" f
-  for f in "${MIGS[@]}"; do
-    log "  UP $(basename "$f")"
-    awk '/^-- DOWN/{exit} {print}' "$f" | mysql_exec "$db" >> "$LOG" 2>&1 || { log "UP 失败：$f"; return 1; }
+  local db="$1" spec
+  for spec in "${MIGRATION_SPECS[@]}"; do
+    log "  UP $(migration_label "$spec")"
+    migration_sql "$spec" up | mysql_exec "$db" >> "$LOG" 2>&1 || { log "UP 失败：$spec"; return 1; }
   done
 }
 apply_down() {
-  local db="$1" i f
-  for ((i = ${#MIGS[@]} - 1; i >= 0; i--)); do
-    f="${MIGS[$i]}"
-    log "  DOWN $(basename "$f")"
-    awk 'found{print} /^-- DOWN/{found=1}' "$f" | mysql_exec "$db" >> "$LOG" 2>&1 || { log "DOWN 失败：$f"; return 1; }
+  local db="$1" i spec
+  for ((i = ${#MIGRATION_SPECS[@]} - 1; i >= 0; i--)); do
+    spec="${MIGRATION_SPECS[$i]}"
+    log "  DOWN $(migration_label "$spec")"
+    migration_sql "$spec" down | mysql_exec "$db" >> "$LOG" 2>&1 || { log "DOWN 失败：$spec"; return 1; }
   done
 }
 
@@ -184,9 +361,23 @@ ORIG_IMAGE_ID="$(compose images -q server)"
 docker tag "$ORIG_IMAGE_ID" foray-oa-server:verify-baseline
 log "baseline 镜像已标记：$ORIG_IMAGE_ID（同一构建的符号回退；真实发布须用上一发布镜像）"
 
+# 0) OA-10/11a/15/18 迁移基线：release 工作流已通过 oa_migrations.py stage 预置；
+#    这里仅幂等执行 OA 分离迁移，保证备份/夹具包含 OA 结构、菜单种子与历史行。
+#    旧式合并迁移仍留到第 3 步 UP1 从迁移前状态真实执行。
+log "确保 OA-10/11a/15/18 迁移基线已应用（幂等）"
+for _spec in "${MIGRATION_SPECS[@]}"; do
+  case "$_spec" in
+    pair:*)
+      migration_sql "$_spec" up | mysql_exec "$DB" >> "$LOG" 2>&1 || fail "预置 OA 迁移基线失败：$_spec"
+      ;;
+  esac
+done
+unset _spec
+
 # 1) 准备含数据隔离库 + 全库备份
 compose stop server >> "$LOG" 2>&1
 mysql_exec "$DB" < "$ROOT_DIR/docker/verify/sql/drill-data.sql" >> "$LOG" 2>&1
+seed_oa_drill_data "$DB" || fail "OA 迁移演练夹具写入失败"
 BACKUP="$WORK_DIR/${DB}-backup.sql"
 dump_db "$DB" > "$BACKUP"
 log "全库备份完成：大小=$(wc -c < "$BACKUP") 字节 sha256=$(sha256sum "$BACKUP" | awk '{print $1}')（文件仅留运行期临时目录，不上传）"
@@ -203,6 +394,7 @@ data_dump "$RESTORE_DB" "$EVIDENCE_DIR/data-restore.txt"
 diff -u "$EVIDENCE_DIR/data-main.txt" "$EVIDENCE_DIR/data-restore.txt" > "$EVIDENCE_DIR/data.diff" || fail "恢复库表行数/校验和与源库不一致，见 data.diff"
 check_data "$RESTORE_DB" "恢复库"
 log "恢复核对通过：表结构/索引/外键、全表行数与 CHECKSUM 一致"
+check_oa_up_state "$RESTORE_DB" "恢复库" 0
 
 # 3) 迁移演练：UP 两次（幂等）→ DOWN → 再 UP
 fp_before="$(data_fp "$DB")"
@@ -217,6 +409,7 @@ fp_up1="$(data_fp "$DB")"
 [ "$fp_up1" = "$fp_before" ] || fail "UP 后业务数据指纹变化"
 [ "$(summary_count "$DB")" = "$v1_before" ] || fail "UP 后旧版本行数变化"
 check_data "$DB" "UP 后"
+check_oa_up_state "$DB" "UP 第 1 次后" 0
 
 log "迁移 UP 第 2 次（幂等）"
 apply_up "$DB"
@@ -224,6 +417,7 @@ schema_up2="$(schema_fp "$DB")"
 [ "$schema_up2" = "$schema_up1" ] || fail "UP 第二次结构不一致（非幂等）"
 [ "$(data_fp "$DB")" = "$fp_before" ] || fail "UP 第二次业务数据指纹变化"
 log "UP 幂等通过：schema=$schema_up1"
+check_oa_up_state "$DB" "UP 第 2 次后" 0
 
 log "迁移 DOWN（回滚）"
 apply_down "$DB"
@@ -232,6 +426,7 @@ schema_down="$(schema_fp "$DB")"
 [ "$(data_fp "$DB")" = "$fp_before" ] || fail "DOWN 后业务数据指纹变化"
 [ "$(summary_count "$DB")" = "$v1_before" ] || fail "DOWN 后旧版本行数变化"
 check_data "$DB" "DOWN 后"
+check_oa_down_state "$DB" "DOWN 后" 1 1
 
 log "迁移再次 UP"
 apply_up "$DB"
@@ -240,6 +435,7 @@ schema_final="$(schema_fp "$DB")"
 [ "$(data_fp "$DB")" = "$fp_before" ] || fail "再次 UP 后业务数据指纹变化"
 [ "$(summary_count "$DB")" = "$v1_before" ] || fail "再次 UP 后旧版本行数变化"
 check_data "$DB" "再次 UP 后"
+check_oa_up_state "$DB" "再次 UP 后" 1
 log "迁移往返通过：UP2=UP1、DOWN≠UP1、再次UP=UP1，业务指纹与 v1 行数不变"
 
 # 记录元数据列（caliber/update_time）的变化；迁移对历史行回填 caliber='gt' 属已知元数据回填
@@ -257,21 +453,24 @@ mysql_exec mysql -e "DROP DATABASE IF EXISTS \`$FAIL_DB\`; CREATE DATABASE \`$FA
 mysql_exec "$FAIL_DB" < "$BACKUP" >> "$LOG" 2>&1
 BROKEN="$WORK_DIR/broken-migration.sql"
 {
-  for f in "${MIGS[@]}"; do awk '/^-- DOWN/{exit} {print}' "$f"; done
+  for spec in "${MIGRATION_SPECS[@]}"; do migration_sql "$spec" up; done
   printf '\n-- 故意注入的失败语句：模拟增量迁移中途失败\nSELECT * FROM foray_missing_table_rollback_drill;\n'
 } > "$BROKEN"
 if mysql_exec "$FAIL_DB" < "$BROKEN" >> "$LOG" 2>&1; then
   fail "故意失败的迁移竟然成功执行"
 fi
 log "失败注入命中：迁移中途失败（记录退出码非 0）"
+check_oa_up_state "$FAIL_DB" "失败注入后（UP 已执行、回滚前）" 0
 apply_down "$FAIL_DB"
 [ "$(data_fp "$FAIL_DB")" = "$fp_before" ] || fail "失败后 DOWN 数据指纹变化"
 [ "$(summary_count "$FAIL_DB")" = "$v1_before" ] || fail "失败后 DOWN 旧版本行数变化"
 check_data "$FAIL_DB" "失败后 DOWN"
+check_oa_down_state "$FAIL_DB" "失败后 DOWN" 1 1
 
 # 5) 回退到旧镜像（同一构建的 baseline tag）与 DOWN 后主库仍可读/health
 apply_down "$DB"
 [ "$(data_fp "$DB")" = "$fp_before" ] || fail "回退前 DOWN 主库数据指纹变化"
+check_oa_down_state "$DB" "旧镜像+DOWN" 0 0
 docker tag foray-oa-server:verify-baseline foray-oa-server:local
 compose up -d --no-build --force-recreate server >> "$LOG" 2>&1
 wait_health "http://127.0.0.1:${SERVER_PORT}/actuator/health" '"status":"UP"' || fail "旧镜像 + DOWN 后 health 失败"
@@ -287,6 +486,7 @@ wait_health "http://127.0.0.1:${SERVER_PORT}/actuator/health" '"status":"UP"' ||
 wait_container_healthy server || fail "最终恢复后容器未健康"
 [ "$(schema_fp "$DB")" = "$schema_up1" ] || fail "最终恢复后结构与 UP1 不一致"
 check_data "$DB" "最终恢复"
+check_oa_up_state "$DB" "最终恢复" 1
 log "最终恢复通过：schema=UP1，server healthy"
 
 # 清理临时库（保留主库演练数据直到环境销毁；日志/证据已落盘）

@@ -169,6 +169,14 @@ jobs:
             for f in sql/mysql/*.sql; do
               if grep -q '^-- DOWN' "$f"; then echo "  - $(basename "$f") sha256=$(sha256sum "$f" | awk '{print $1}')"; fi
             done
+            # #6 分离 up/down 迁移（OA-10/15/18 在 sql/mysql；OA-11a 在 attendance 模块 resources/sql）
+            for f in sql/mysql/oa-10-up.sql sql/mysql/oa-10-down.sql \
+                     sql/mysql/oa-15-up.sql sql/mysql/oa-15-down.sql \
+                     sql/mysql/oa-18-up.sql sql/mysql/oa-18-down.sql \
+                     yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql/oa11a-up.sql \
+                     yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql/oa11a-down.sql; do
+              echo "  - ${f##*/} path=$f sha256=$(sha256sum "$f" | awk '{print $1}')"
+            done
           } | tee artifacts/version-manifest.txt
 
       - name: 校验环境模板（compose config）
