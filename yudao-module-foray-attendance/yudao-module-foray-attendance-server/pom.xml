@@ -15,8 +15,8 @@
     <name>${project.artifactId}</name>
     <description>
         Foray 考勤模块 Server 实现。
-        只依赖自身的 -api 与 system-api；不得依赖任何其它 foray 模块的 server / api，
-        不得依赖上游 OA 平台模块（见 docs/architecture/baseline.md）；不打 fat jar（只有 foray-server 打）。
+        依赖自身的 -api、bpm-api 与 system-api；不得依赖任何其它 foray 模块的 server / api，
+        不得依赖上游 OA 平台 server 模块（见 docs/architecture/baseline.md）；不打 fat jar（只有 foray-server 打）。
     </description>
 
     <dependencies>
@@ -31,6 +31,16 @@
             <groupId>cn.iocoder.cloud</groupId>
             <artifactId>yudao-module-system-api</artifactId>
             <version>${revision}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>cn.iocoder.cloud</groupId>
+            <artifactId>yudao-module-bpm-api</artifactId>
+            <version>${revision}</version>
+        </dependency>
+        <dependency>
+            <groupId>cn.iocoder.cloud</groupId>
+            <artifactId>yudao-spring-boot-starter-biz-data-permission</artifactId>
         </dependency>
 
         <!-- 业务组件 -->

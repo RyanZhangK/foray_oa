@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  假勤申请（请假 / 补卡）审批流程（Foray，OA-11a 契约 §4）
+  - 流程定义 Key：foray_attendance_request（必须与 AttendanceRequestBpmConstants.PROCESS_KEY 完全一致）
+  - 发起人：假勤申请人（提交申请时调用 BpmProcessInstanceApi#createProcessInstance，businessKey=申请编号）
+  - 审批人：由 AttendanceRequestBpmGateway#resolveApprover 在发起前服务端解析
+    （本部门负责人 → 上级部门负责人逐级上溯，排除申请人本人；停用/不存在/成环继续上溯，无人可用直接拒绝，
+    不会建出无人可审的流程，也不接受入参指定审批人）。
+    解析结果写入流程变量 deptLeaderUserId，BPMN 只消费这个服务端可信变量。
+  - 单人审批，不做会签 / 加签 / 转派；审批只允许当前任务 assignee 本人操作（BPM 任务接口校验），
+    管理员或角色不代批；管理员 handover 只改运行任务 assignee 并在 BPM 写转办评论与审计，
+    假勤详情通过 BPM 运行任务实时读取当前处理人。
+
+  关于候选人策略（务必读完再改）：
+  yudao 的 BpmUserTaskActivityBehavior#handleAssignments 会**忽略** XML 里的 flowable:assignee，
+  只按 <flowable:candidateStrategy> 算出候选用户后随机指派一人。所以审批人由策略决定，不靠 assignee。
+
+  策略 60 = EXPRESSION，candidateParam = ${deptLeaderUserId}：框架用表达式从流程变量取审批人，
+  返回 Long 时 BpmTaskCandidateExpressionStrategy 会转成单元素候选集合，任务 assignee 即该负责人。
+  不要改回 37 = START_USER_DEPT_LEADER：它会在任务创建时按发起人部门重新解析负责人，
+  既不经过假勤的上级部门上溯与负责人校验，也可能把发起人本人指派为审批人（自审）。
+-->
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:flowable="http://flowable.org/bpmn"
+             targetNamespace="http://www.yudao.iocoder.cn/bpm">
+    <process id="foray_attendance_request" name="假勤申请审批" isExecutable="true">
+        <documentation>申请人发起请假 / 补卡申请，由直属负责人（上溯）单人审批；审批通过才生效并写入考勤事实，驳回 / 撤回不产生考勤效果。</documentation>
+
+        <startEvent id="start" name="申请人发起">
+            <extensionElements>
+                <flowable:formProperty id="requestId" name="申请编号" type="string"/>
+            </extensionElements>
+        </startEvent>
+        <sequenceFlow id="flow-start-to-approve" sourceRef="start" targetRef="deptLeaderApprove"/>
+
+        <!-- 直属负责人（发起人本部门或上级部门负责人）单人审批 -->
+        <userTask id="deptLeaderApprove" name="部门负责人审批">
+            <extensionElements>
+                <flowable:candidateStrategy>60</flowable:candidateStrategy>
+                <flowable:candidateParam>${deptLeaderUserId}</flowable:candidateParam>
+            </extensionElements>
+        </userTask>
+        <sequenceFlow id="flow-approve-to-end" sourceRef="deptLeaderApprove" targetRef="end"/>
+
+        <endEvent id="end" name="结束"/>
+    </process>
+</definitions>
