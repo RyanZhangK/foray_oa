@@ -36,10 +36,15 @@ users = {
  9007:('qa9007','QA二部申请人',9002),
  9008:('qa9008','QA二部负责人',9002),
  9009:('qa9009','QA三部申请人',9004),
+ 9010:('qa9010','QA组织管理员',9001),
+ 9011:('qa9011','QA二部组织管理员',9002),
+ 9012:('qa9012','QA二部成员',9002),
+ 9013:('qa9013','QA待入队成员',9001),
 }
 rows=[]
 for uid,(un,nick,dept) in users.items():
-    rows.append(f"({uid},'{un}','{PW}','{nick}',{dept},'1380000{uid}',0,'qa',1)")
+    status = 1 if uid == 9013 else 0
+    rows.append(f"({uid},'{un}','{PW}','{nick}',{dept},'1380000{uid}',{status},'qa',1)")
 w(",".join(rows)+";")
 # 9001 恢复 data_scope=5 (SELF)，与真实申请人一致：无 query 权限时采购读收窄为本人（60）；
 # 负责人解析已由采购审批内部忽略数据权限完成（t46），不再依赖「看得见本部门」，
@@ -58,11 +63,14 @@ roles = {
  9007:('qa_app2','QA二部申请人',2,[25702,25703,25704,25706,25707,3040,2402]),
  9008:('qa_mgr2','QA二部负责人',3,[25702,25704,179,180,2402]),
  9009:('qa_app3','QA三部申请人',3,[25702,25703,25704,25706,25707,3011]),
+ 9010:('qa_org_all','QA组织管理员',1,[2407]),
+ 9011:('qa_org_dept','QA二部组织管理员',3,[2407]),
 }
 w("INSERT INTO system_role(id,name,code,sort,data_scope,data_scope_dept_ids,status,type,creator,tenant_id) VALUES")
 w(",".join(f"({rid},'{r[1]}','{r[0]}',1,{r[2]},'',0,2,'qa',1)" for rid,r in roles.items())+";")
 w("INSERT INTO system_user_role(id,user_id,role_id,creator,tenant_id) VALUES")
-w(",".join(f"({uid},{uid},{uid},'qa',1)" for uid in users)+";")
+user_role = {9012: 9001, 9013: 9001}
+w(",".join(f"({uid},{uid},{user_role.get(uid, uid)},'qa',1)" for uid in users)+";")
 # OA-09: only task-query roles get the two additional personal boxes.
 w("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) SELECT r.id,m.id,'qa',1 FROM system_role r CROSS JOIN system_menu m WHERE r.id IN (9002,9006) AND m.deleted=0 AND m.permission IN ('bpm:process-instance:query','bpm:process-instance-cc:query') AND m.id NOT IN (179,180);")
 rm=[]
