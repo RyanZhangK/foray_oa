@@ -37,6 +37,7 @@ import cn.iocoder.yudao.module.bpm.service.message.dto.BpmMessageSendWhenTaskTim
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
 import cn.iocoder.yudao.module.system.api.notify.ForayNotifyEventApi;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import jakarta.annotation.Resource;
@@ -1171,6 +1172,17 @@ public class BpmTaskServiceImpl implements BpmTaskService {
         Task task = validateTaskExists(taskId);
         String processDefinitionKey = StrUtil.subBefore(task.getProcessDefinitionId(), ":", false);
         if (!StrUtil.startWith(processDefinitionKey, "foray_")) {
+            throw exception(TASK_HANDOVER_FAIL_SCOPE);
+        }
+        // 租户一致性：显式租户的 task/process 必须属于当前租户且彼此一致；单组织下 Flowable 的中性租户（-1/0）视为未指定。
+        // 任何校验失败都在写入前拒绝（零评论、零改派），避免跨租户任务被本租户管理员交接。
+        Long currentTenantId = ForayTenantResolver.resolve();
+        ProcessInstance processInstance = processInstanceService.getProcessInstance(task.getProcessInstanceId());
+        Long taskTenantId = ForayTenantResolver.parseTenantId(task.getTenantId());
+        Long processTenantId = processInstance == null ? null : ForayTenantResolver.parseTenantId(processInstance.getTenantId());
+        if ((taskTenantId != null && !taskTenantId.equals(currentTenantId))
+                || (processTenantId != null && !processTenantId.equals(currentTenantId))
+                || (taskTenantId != null && processTenantId != null && !taskTenantId.equals(processTenantId))) {
             throw exception(TASK_HANDOVER_FAIL_SCOPE);
         }
         // 2. 幂等：已经是目标处理人，不重复改派、不重复留痕
