@@ -180,6 +180,8 @@ def before():
     check('OA15 原处理人 9002 持有该在途任务', len(tasks) == 1, len(tasks))
     tid = str(tasks[0]['id'])
     check('OA15 交接前数据库任务处理人为 9002', one(f"SELECT ASSIGNEE_ FROM ACT_RU_TASK WHERE ID_='{tid}'") == '9002', tid)
+    r = call('GET', '/bpm/task/todo-page', tok(9004), params=dict(pageNo=1, pageSize=100))
+    check('OA15 qa9004 按契约无 bpm:task:query（不得授权放宽）', r.get('code') == 403, r.get('code'))
     r = post('handover', dict(taskId=tid, assigneeUserId=9004, reason=REASON + ' 交接'))
     check('OA15 交接成功改派给 9004', ok(r) and r.get('data') is True and one(f"SELECT ASSIGNEE_ FROM ACT_RU_TASK WHERE ID_='{tid}'") == '9004', (r.get('code'), r.get('data')))
     r = call('GET', '/bpm/task/todo-page', tok(9002), params=dict(pageNo=1, pageSize=100))

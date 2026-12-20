@@ -1393,14 +1393,17 @@ async function scenarioMembers() {
   await shot('oa15-after-leave.png')
 
   const selfToken = await api.login(USERS.self, DEFAULT_PASSWORD)
-  const financeToken = await api.login(USERS.finance, DEFAULT_PASSWORD)
+  const adminToken = await api.login('admin', DEFAULT_PASSWORD)
   const requests = await api.getData('/foray/attendance/request/my-page', selfToken, { pageNo: 1, pageSize: 100 })
   const pending = requests.list.find((r) => r.reason === 'QA-OA11a' && r.status === 'PENDING')
   truthy('OA11a 仍为待审批供交接', pending?.processInstanceId)
   const pid = pending.processInstanceId
-  const todo = await api.getData('/bpm/task/todo-page', financeToken, { pageNo: 1, pageSize: 100 })
-  const task = todo.list.find((t) => t.processInstanceId === pid)
+  // 任务被 oa15.py 前置改派给 9004；qa9004 按契约无 BPM 任务查询权限，不能再用它的 token 查待办。
+  // 这里用有 bpm:task:query + manager-query 的合成 admin 只读真实任务列表，核对当前处理人。
+  const tasks = await api.getData('/bpm/task/list-by-process-instance-id', adminToken, { processInstanceId: pid })
+  const task = tasks.find((t) => t.status === 1)
   truthy('待交接的在途任务存在', task?.id)
+  check('浏览器交接前任务处理人为 9004', String(task.assigneeUser?.id) === '9004')
 
   await page.clickText('button', '交接')
   await waitVisibleDialog('交接')
@@ -1415,8 +1418,10 @@ async function scenarioMembers() {
   const deptToken = await api.login(USERS.dept, DEFAULT_PASSWORD)
   const newTodo = await api.getData('/bpm/task/todo-page', deptToken, { pageNo: 1, pageSize: 100 })
   check('浏览器交接后 9002 持有任务', newTodo.list.some((t) => t.processInstanceId === pid && String(t.id) === String(task.id)))
-  const oldTodo = await api.getData('/bpm/task/todo-page', financeToken, { pageNo: 1, pageSize: 100 })
-  check('浏览器交接后 9004 不再持有任务', !oldTodo.list.some((t) => t.processInstanceId === pid))
+  // 9004 无任务查询权不能由它验证“失去任务”；由 admin 读同一任务，确认处理人已从 9004 改派为 9002。
+  const finalTasks = await api.getData('/bpm/task/list-by-process-instance-id', adminToken, { processInstanceId: pid })
+  const finalTask = finalTasks.find((t) => String(t.id) === String(task.id))
+  check('浏览器交接后任务处理人为 9002（9004 已失去任务）', String(finalTask?.assigneeUser?.id) === '9002' && finalTask?.status === 1)
   await shot('oa15-after-handover.png')
 }
 
