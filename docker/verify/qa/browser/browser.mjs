@@ -15,7 +15,7 @@
  * 退出码：0 通过；1 断言失败（仍写报告与已采集截图）；2 环境未就绪（Node/Chrome/UI/API）。
  * 证据只写 QA_EVIDENCE_DIR：report.md、report.json、console.log、shots/*.png。
  */
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { attachPage, findChrome, launchChrome } from './lib/cdp.mjs'
@@ -235,6 +235,135 @@ async function loginAs(username, { password = DEFAULT_PASSWORD, screenshot = nul
   return page.eval(`localStorage.getItem('foray:accessToken')`)
 }
 
+/* ── OA-15/18 页面操作（Element Plus 弹窗与表格行） ───────────────────── */
+function visibleDialogExpr(title) {
+  return `(() => {
+    const visible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const s = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+    };
+    const title = ${JSON.stringify(title)};
+    return Array.from(document.querySelectorAll('.el-dialog')).find((d) =>
+      visible(d) && ((d.querySelector('.el-dialog__title')?.textContent || '').trim() === title)
+    ) || null;
+  })()`;
+}
+
+async function waitVisibleDialog(title) {
+  await page.waitFor(`!!(${visibleDialogExpr(title)})`, { label: `${title}弹窗可见` })
+}
+
+async function waitDialogClosed(title) {
+  await page.waitFor(`!(${visibleDialogExpr(title)})`, { label: `${title}弹窗关闭` })
+}
+
+function dialogFormItemExpr(title, label) {
+  return `(() => {
+    const d = ${visibleDialogExpr(title)};
+    if (!d) return null;
+    const wanted = ${JSON.stringify(label)};
+    return Array.from(d.querySelectorAll('.el-form-item')).find((item) =>
+      ((item.querySelector('.el-form-item__label')?.textContent || '').replace(/\\s+/g, ' ').trim() === wanted)
+    ) || null;
+  })()`;
+}
+
+async function fillDialogField(title, label, value) {
+  const result = await page.eval(`(() => {
+    const item = ${dialogFormItemExpr(title, label)};
+    if (!item) return 'missing-item';
+    const el = item.querySelector('input:not([disabled]), textarea:not([disabled])');
+    if (!el) return 'missing-input';
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    el.focus();
+    if (setter) setter.call(el, ${JSON.stringify(String(value))}); else el.value = ${JSON.stringify(String(value))};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.blur();
+    return 'filled';
+  })()`)
+  if (result !== 'filled') throw new Error(`填写弹窗字段失败（${result}）：${title} / ${label}`)
+}
+
+async function fillDialogPlaceholder(title, placeholder, value) {
+  const result = await page.eval(`(() => {
+    const d = ${visibleDialogExpr(title)};
+    if (!d) return 'missing-dialog';
+    const el = d.querySelector('textarea[placeholder=' + JSON.stringify(${JSON.stringify(placeholder)}) + ']');
+    if (!el) return 'missing-textarea';
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    el.focus();
+    if (setter) setter.call(el, ${JSON.stringify(String(value))}); else el.value = ${JSON.stringify(String(value))};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.blur();
+    return 'filled';
+  })()`)
+  if (result !== 'filled') throw new Error(`填写弹窗文本框失败（${result}）：${title} / ${placeholder}`)
+}
+
+async function selectDialogOption(title, label, optionText) {
+  const opened = await page.eval(`(() => {
+    const item = ${dialogFormItemExpr(title, label)};
+    if (!item) return 'missing-item';
+    const wrapper = item.querySelector('.el-select__wrapper');
+    if (!wrapper) return 'missing-select';
+    wrapper.click();
+    return 'clicked';
+  })()`)
+  if (opened !== 'clicked') throw new Error(`打开弹窗下拉失败（${opened}）：${title} / ${label}`)
+  await page.waitFor(`Array.from(document.querySelectorAll('.el-select-dropdown__item')).some((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && ((el.textContent || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(optionText)});
+  })`, { label: `${label}选项 ${optionText}` })
+  const picked = await page.eval(`(() => {
+    const el = Array.from(document.querySelectorAll('.el-select-dropdown__item')).find((node) => {
+      const r = node.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && ((node.textContent || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(optionText)});
+    });
+    if (!el) return 'missing-option';
+    el.click();
+    return 'picked';
+  })()`)
+  if (picked !== 'picked') throw new Error(`选择弹窗下拉失败（${picked}）：${title} / ${label}`)
+}
+
+async function clickDialogButton(title, text) {
+  const result = await page.eval(`(() => {
+    const d = ${visibleDialogExpr(title)};
+    if (!d) return 'missing-dialog';
+    const b = Array.from(d.querySelectorAll('button')).find((btn) =>
+      btn.getBoundingClientRect().width > 0 && ((btn.textContent || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(text)}));
+    if (!b) return 'missing-button';
+    if (b.disabled) return 'disabled';
+    b.click();
+    return 'clicked';
+  })()`)
+  if (result !== 'clicked') throw new Error(`点击弹窗按钮失败（${result}）：${title} / ${text}`)
+}
+
+async function memberRowAction(userId, text) {
+  const result = await page.eval(`(() => {
+    const rows = Array.from(document.querySelectorAll('article')).filter((a) => (a.textContent || '').includes('#${userId}'));
+    const row = rows.find((a) => a.getBoundingClientRect().width > 0);
+    if (!row) return 'missing-row';
+    const b = Array.from(row.querySelectorAll('button')).find((btn) =>
+      (btn.textContent || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(text)});
+    if (!b) return 'missing-button';
+    if (b.disabled) return 'disabled';
+    b.click();
+    return 'clicked';
+  })()`)
+  if (result !== 'clicked') throw new Error(`点击成员行操作失败（${result}）：${userId} / ${text}`)
+}
+
+async function readApiState(name) {
+  return readFileSync(join(EVIDENCE_DIR, '..', 'api', name), 'utf8').trim()
+}
+
 async function gotoProcurement() {
   await page.goto('/procurement')
   await page.waitFor(`document.querySelectorAll('.summary__item').length === 4`, { label: '采购页渲染' })
@@ -380,8 +509,10 @@ async function scenarioOverview() {
   eq('概览在途列表只请求一次', pageReqs.length, 1)
   const statsReqs = statsRequests()
   eq('概览采购统计只请求一次（一次聚合）', statsReqs.length, 1)
-  const todoReqs = todoRequests()
-  eq('概览待办只请求一次', todoReqs.length, 1)
+  const allTodo = todoRequests()
+  const todoReqs = allTodo.filter(r => searchParamsOf(r.url).has('processDefinitionKey'))
+  eq('概览另查本人全部待办一次', allTodo.length - todoReqs.length, 1)
+  eq('概览采购待办只请求一次', todoReqs.length, 1)
   if (pageReqs[0]) {
     const q = searchParamsOf(pageReqs[0].url)
     eq('在途列表 pageNo=1', q.get('pageNo'), '1')
@@ -435,11 +566,13 @@ async function scenarioOverview() {
     eq('采购卡 footer 与未显示条数一致', procurement.footer, hidden > 0 ? `还有 ${hidden} 张，去采购看` : '')
   }
 
-  /* 待办卡（本周，默认范围） */
+  eq('待办范围默认为今天', (await readCard('todo')).checked, ['今天'])
+  await clickSegment('待办范围', '本周')
+  await page.waitSettled({ quietMs: 400 })
   const todoCard = await readCard('todo')
   truthy('本周待办卡片存在', todoCard)
   if (todoCard) {
-    eq('待办范围默认为本周', todoCard.checked, ['本周'])
+    eq('待办范围切换到本周', todoCard.checked, ['本周'])
     eq('待办卡 meta = 本周未完成数', todoCard.meta, oracle.todoMetaText(buckets.weekItems))
     const top = buckets.weekItems.slice(0, oracle.TODO_LIMIT.week)
     if (top.length) {
@@ -500,6 +633,35 @@ async function scenarioOverview() {
   eq('页脚「我的采购待办」= 限定采购流程待办总数（无权限显示 —）', footer[1], `我的采购待办 ${wantTodo} 个`)
 
   await shot('02-overview-self.png')
+
+  /* OA-08 布局自定义：隐藏卡片 → 刷新后仍隐藏 → 两次确认重置恢复默认 */
+  await page.clickText('summary.ov-btn--text', '布局')
+  await page.waitFor(`!!document.querySelector('details.ov-details[open] .ov-panel')`, { label: '布局面板打开' })
+  await page.eval(`(() => {
+    const row = Array.from(document.querySelectorAll('.ov-row')).find((el) => (el.textContent || '').includes('最近提醒'));
+    const input = row && row.querySelector('input.ov-row__check');
+    if (!input) throw new Error('找不到最近提醒布局开关');
+    input.click();
+  })()`)
+  await page.waitFor(`!document.querySelector('[data-card="reminder"]')`, { label: '隐藏最近提醒卡片' })
+  const hiddenLayout = await page.eval(`JSON.parse(localStorage.getItem('foray:overview.layout') || 'null')`)
+  check('OA08 隐藏最近提醒写入本地布局', Boolean(hiddenLayout && Array.isArray(hiddenLayout.hidden) && hiddenLayout.hidden.includes('reminder')), show(hiddenLayout))
+  await shot('02b-overview-layout-hidden.png')
+
+  await page.goto('/overview')
+  await page.waitFor(`!!document.querySelector('[data-card="procurement"]')`, { label: '刷新后的概览渲染' })
+  await page.waitFor(`!document.querySelector('[data-card="reminder"]')`, { label: '刷新后最近提醒仍隐藏' })
+  const hiddenAfterReload = await page.eval(`!document.querySelector('[data-card="reminder"]')`)
+  check('OA08 刷新后最近提醒仍隐藏', hiddenAfterReload === true)
+
+  await page.clickText('summary.ov-btn--text', '布局')
+  await page.waitFor(`!!document.querySelector('details.ov-details[open] .ov-panel')`, { label: '刷新后的布局面板打开' })
+  await page.click('.ov-panel__foot .ov-reset')
+  await page.waitFor(`(document.querySelector('.ov-panel__foot .ov-reset')?.textContent || '').includes('确认重置')`, { label: '布局重置二次确认' })
+  await page.click('.ov-panel__foot .ov-reset')
+  await page.waitFor(`!!document.querySelector('[data-card="reminder"]')`, { label: '重置后最近提醒恢复' })
+  const resetLayout = await page.eval(`JSON.parse(localStorage.getItem('foray:overview.layout') || 'null')`)
+  check('OA08 重置恢复默认布局并清空隐藏', Boolean(resetLayout && Array.isArray(resetLayout.hidden) && resetLayout.hidden.length === 0 && resetLayout.order?.[0] === 'hours'), show(resetLayout))
 }
 
 
@@ -1014,13 +1176,15 @@ async function scenarioFaults() {
     await page.goto('/overview')
     await overviewCardReady('procurement')
     await page.waitFor(`(document.querySelector('[data-card="procurement"] .bento__meta')?.textContent || '').trim() === '采购在途暂未取到'`, { label: '采购卡 meta 未取到' })
+    /* DsEmptyState 是异步组件：卡片先渲染、空态稍后才挂载，meta 变成未取到不等于空态已渲染 */
+    await page.waitFor(`(() => { const card = document.querySelector('[data-card="procurement"]'); return !!(card?.querySelector('.empty__title') && card?.querySelector('.empty__desc') && card?.querySelector('.empty__action')); })()`, { label: '采购卡失败空态渲染' })
     const proc = await readCard('procurement')
     eq('采购卡失败空态标题', proc.emptyTitle, '采购在途暂未取到。')
     eq('采购卡失败空态描述含后端原文', proc.emptyDesc, '在途接口挂了（没取到不等于没有在途单据）')
     eq('采购卡失败空态动作=重试', proc.emptyAction, '重试')
     const todo = await readCard('todo')
     eq('待办卡失败 meta 不冒充 0', todo.meta, '— 个未完成')
-    eq('待办卡失败空态标题', todo.emptyTitle, '本周待办暂未取到。')
+    eq('待办卡失败空态标题', todo.emptyTitle, '今天待办暂未取到。')
     eq('待办卡失败空态描述含后端原文', todo.emptyDesc, '日程接口挂了（没取到不等于没有待办）')
     eq('待办卡失败空态动作=重试', todo.emptyAction, '重试')
     const reminder = await readCard('reminder')
@@ -1037,7 +1201,7 @@ async function scenarioFaults() {
     eq('采购卡重试后行 = 在途前 4 条', procOk.rows.map((r) => r.no), inFlight.list.slice(0, 4).map((r) => r.applicationNo))
     eq('采购卡重试后空态消失', procOk.emptyTitle, '')
     await page.click('[data-card="todo"] .empty__action')
-    await page.waitFor(`(document.querySelector('[data-card="todo"] .empty__title')?.textContent || '').trim() !== '本周待办暂未取到。'`, { label: '待办卡重试恢复' })
+    await page.waitFor(`(document.querySelector('[data-card="todo"] .empty__title')?.textContent || '').trim() !== '今天待办暂未取到。'`, { label: '待办卡重试恢复' })
     await page.click('[data-card="reminder"] .empty__action')
     await page.waitFor(`(document.querySelector('[data-card="reminder"] .empty__title')?.textContent || '').trim() !== '最近提醒暂未取到。'`, { label: '提醒卡重试恢复' })
     await page.waitSettled({ quietMs: 500 })
@@ -1050,7 +1214,7 @@ async function scenarioFaults() {
     })
     const b2 = oracle.expectedScheduleBuckets(raw2, now2)
     const todoCard = await readCard('todo')
-    eq('待办卡重试后 meta = 本周未完成数', todoCard.meta, oracle.todoMetaText(b2.weekItems))
+    eq('待办卡重试后 meta = 今日未完成数', todoCard.meta, oracle.todoMetaText(b2.todayItems))
     eq('待办卡重试后空态消失', todoCard.emptyTitle, '')
     const remCard = await readCard('reminder')
     eq('提醒卡重试后行 = 全部未来前 2 条', remCard.rows.map((r) => r.title), b2.futureItems.slice(0, 2).map((i) => i.name))
@@ -1151,6 +1315,290 @@ async function scenarioFaults() {
 }
 
 /* ── 主流程 ───────────────────────────────────────────────────────────── */
+async function scenarioWorkbench() {
+  net.clear()
+  clearRequests()
+  const token = await loginAs(USERS.dept)
+  const button = `Array.from(document.querySelectorAll('button')).find(b => /^今日签[到退]$/.test(b.textContent.trim()))`
+  await page.waitFor(`!!(${button})`, { label: 'qa9002 今日打卡可用' })
+  const text = await page.eval(`(${button}).textContent.trim()`)
+  // 只认“当前可见”的确认框：取消后的旧弹窗可能仍在退场动画中，不能让它抢走下一次点击
+  const visibleBoxes = `Array.from(document.querySelectorAll('.el-message-box')).filter((box) => {
+    const style = getComputedStyle(box);
+    const rect = box.getBoundingClientRect();
+    return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+  })`
+  await page.clickText('button', text)
+  await page.waitFor(`(() => { const boxes = ${visibleBoxes}; return boxes.length === 1 && boxes[0].textContent.includes('确认${text.slice(2)}？'); })()`, { label: '明确确认动作' })
+  await shot('oa08-confirm.png')
+  await page.clickVisible('.el-message-box__btns button:not(.el-button--primary)')
+  await page.waitFor(`(${visibleBoxes}).length === 0`, { label: '取消后旧弹窗退场' })
+  await page.waitSettled({ quietMs: 500 })
+  const posts = () => reqs('/foray/attendance/punch').filter(r => r.method === 'POST').length
+  eq('取消不发打卡请求', posts(), 0)
+  await page.clickText('button', text)
+  await page.waitFor(`(() => { const boxes = ${visibleBoxes}; return boxes.length === 1 && boxes[0].textContent.includes('确认${text.slice(2)}？') && !!boxes[0].querySelector('.el-message-box__btns .el-button--primary'); })()`, { label: '再次确认' })
+  await page.clickVisible('.el-message-box__btns .el-button--primary')
+  await page.waitFor(() => posts() === 1, { label: '确认后发出打卡请求' })
+  await page.waitFor(`(${visibleBoxes}).length === 0`, { label: '确认后弹窗退场' })
+  await page.waitSettled({ quietMs: 800 })
+  eq('确认仅发一次', posts(), 1)
+  const monday = oracle.toLocalDateTime(oracle.startOfWeek(new Date())).slice(0, 10)
+  clearRequests()
+  await page.clickText('a', '看本周缺口')
+  await page.waitFor(`location.pathname === '/attendance' && new URLSearchParams(location.search).get('weekStart') === '${monday}'`, { label: '落到本周考勤' })
+  await page.waitSettled({ quietMs: 500 })
+  check('周缺口按对应周查接口', reqs('/attendance/week/my').some(r => searchParamsOf(r.url).get('weekStart') === monday))
+  await page.goto('/overview')
+  const todos = await api.getData('/bpm/task/todo-page', token, { pageNo: 1, pageSize: 10 })
+  truthy('qa9002 有在途任务', todos.list.length)
+  await page.waitFor(`!!document.querySelector('a[href="/approvals?box=todo"]')`, { label: '我的待办入口' })
+  await page.click('a[href="/approvals?box=todo"]')
+  await page.waitFor(`location.pathname === '/approvals' && new URLSearchParams(location.search).get('box') === 'todo' && Array.from(document.querySelectorAll('[data-task-id]')).some(el => el.dataset.taskId === ${JSON.stringify(String(todos.list[0].id))})`, { label: '本人待办列表含真实任务' })
+  await shot('oa08-todo.png')
+  await page.click('[data-task-id]')
+  await page.waitFor(`!!document.querySelector('.el-drawer ol li') && !!document.querySelector('.el-drawer textarea[placeholder="审批意见"]')`, { label: '处理人可见历史和审批意见' })
+  await shot('oa09-history.png')
+  /* OA-09：四箱逐一切换证据。只读访问，逐箱核对真实接口的请求参数、列表/空态与总数，全程不审批、不改派、不抄送。 */
+  await page.click('.el-drawer__close-btn')
+  await page.waitFor(`(() => { const d = document.querySelector('.el-drawer'); return !d || d.getBoundingClientRect().width === 0; })()`, { label: '关闭流程记录抽屉' })
+  const readBox = () => page.eval(`(() => {
+    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+    const nav = Array.from(document.querySelectorAll('a')).filter((a) => /^\\/approvals\\?box=(todo|done|mine|copy)$/.test(a.getAttribute('href') || ''));
+    return {
+      box: new URLSearchParams(location.search).get('box'),
+      active: nav.filter((a) => a.querySelector('.el-button--primary')).map((a) => norm(a.textContent)),
+      ids: Array.from(document.querySelectorAll('article [data-task-id]')).map((el) => el.dataset.taskId),
+      labels: Array.from(document.querySelectorAll('article')).map((a) => norm(a.textContent)),
+      empty: norm(document.querySelector('.el-empty__description')?.textContent),
+      total: norm(document.querySelector('.el-pagination__total')?.textContent),
+      alert: norm(document.querySelector('.el-alert')?.textContent),
+    };
+  })()`)
+  const totalOf = (text) => {
+    const m = String(text || '').replace(/,/g, '').match(/(\d+)/)
+    return m ? Number(m[1]) : null
+  }
+  const boxRows = (rows, byTask) => Array.from(new Map((rows || []).map((row) => [byTask && row.taskId ? row.taskId : row.id, row])).values())
+  const expectBox = async (def, response, label) => {
+    const expected = boxRows(response.list, def.byTask)
+    await page.waitFor(async () => {
+      const dom = await readBox()
+      if (dom.box !== def.key) return false
+      if (!expected.length) return dom.empty === '暂无记录' && dom.ids.length === 0
+      return dom.ids.length === expected.length && dom.ids.every((id, i) => id === String(expected[i].id))
+    }, { label: `OA09 ${label}：页面数据/空态与接口一致` })
+    const dom = await readBox()
+    const ids = expected.map((row) => String(row.id))
+    const names = expected.map((row) => row.processInstance?.name ?? row.processInstanceName ?? row.name).filter(Boolean)
+    eq(`OA09 ${label}：URL 与激活箱一致`, [dom.box, dom.active], [def.key, [def.label]])
+    eq(`OA09 ${label}：接口响应与页面行一致`, dom.ids, ids)
+    eq(`OA09 ${label}：页面呈现接口任务编号`, ids.every((id) => dom.labels.some((t) => t.includes('#' + id))), true)
+    eq(`OA09 ${label}：页面呈现接口任务名`, names.every((name) => dom.labels.join(' ').includes(String(name).replace(/\s+/g, ' ').trim())), true)
+    eq(`OA09 ${label}：空态与接口一致`, [dom.empty === '暂无记录', dom.ids.length], [!ids.length, ids.length])
+    eq(`OA09 ${label}：分页总数与接口一致`, totalOf(dom.total), response.total)
+    check(`OA09 ${label}：无加载错误`, !dom.alert, dom.alert)
+  }
+  const firstTodoRequest = reqs('/bpm/task/todo-page').filter((r) => searchParamsOf(r.url).get('pageSize') === '10')
+  eq('OA09 待办：首屏请求对应接口与首页参数', [firstTodoRequest.length, firstTodoRequest.map((r) => [searchParamsOf(r.url).get('pageNo'), searchParamsOf(r.url).get('pageSize'), r.method])], [1, [['1', '10', 'GET']]])
+  await expectBox({ key: 'todo', label: '待办', byTask: true }, todos, '待办（首屏）')
+  const boxes = [
+    { key: 'done', label: '已办', path: '/bpm/task/done-page', byTask: false },
+    { key: 'mine', label: '我发起的', path: '/bpm/process-instance/my-page', byTask: false },
+    { key: 'copy', label: '抄送', path: '/bpm/process-instance/copy/page', byTask: false },
+    { key: 'todo', label: '待办', path: '/bpm/task/todo-page', byTask: true },
+  ]
+  let firstTodo = todos.list[0]
+  let todoAfter = null
+  for (const def of boxes) {
+    const response = await api.getData(def.path, token, { pageNo: 1, pageSize: 10 })
+    clearRequests()
+    await page.clickText('a', def.label)
+    await page.waitFor(`location.pathname === '/approvals' && new URLSearchParams(location.search).get('box') === ${JSON.stringify(def.key)}`, { label: `切换到${def.label}` })
+    await page.waitFor(() => reqs(def.path).length > 0, { label: `${def.label}请求对应接口` })
+    await page.waitSettled({ quietMs: 350 })
+    const sent = reqs(def.path)
+    const query = sent.length ? searchParamsOf(sent[0].url) : null
+    eq(`OA09 ${def.label}：切换请求唯一且分页参数正确`, [sent.length, sent.map((r) => r.method), query?.get('pageNo'), query?.get('pageSize')], [1, ['GET'], '1', '10'])
+    eq(`OA09 ${def.label}：切换只读无审批写请求`, reqs('/bpm/').filter((r) => r.method !== 'GET').length, 0)
+    await expectBox(def, response, def.label)
+    await shot(`oa09-box-${def.key}.png`)
+    if (def.key === 'todo') {
+      firstTodo = response.list[0]
+      todoAfter = response
+    }
+  }
+  eq('OA09 四箱往返后待办列表与首屏一致', boxRows(todoAfter?.list, true).map((row) => String(row.id)), boxRows(todos.list, true).map((row) => String(row.id)))
+  const history = await api.getData('/bpm/task/list-by-process-instance-id', token, { processInstanceId: firstTodo.processInstanceId })
+  truthy('OA09 回待办后首条任务有流程历史', history.length)
+  const opened = await page.eval(`(() => {
+    const b = Array.from(document.querySelectorAll('article [data-task-id]')).find((el) => el.dataset.taskId === ${JSON.stringify(String(firstTodo.id))});
+    if (!b) return 'missing';
+    b.click();
+    return 'clicked';
+  })()`)
+  if (opened !== 'clicked') throw new Error(`OA09 回待办后打开历史失败（${opened}）`)
+  await page.waitFor(`(() => {
+    const d = document.querySelector('.el-drawer');
+    if (!d) return false;
+    const r = d.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && d.querySelectorAll('ol li').length === ${history.length};
+  })()`, { label: 'OA09 回待办历史可见且条数与接口一致' })
+  await page.waitFor(`!!document.querySelector('.el-drawer textarea[placeholder="审批意见"]')`, { label: 'OA09 回待办处理人仍可见审批意见' })
+  await shot('oa09-box-todo-history.png')
+}
+
+async function scenarioNotice() {
+  const token = await loginAs(USERS.self)
+  const list = await api.getData('/system/notice/my-page', token, { pageNo: 1, pageSize: 10 })
+  const notice = list.list.find(r => r.title === 'QA-OA10')
+  await page.goto('/notices?id=' + notice.id)
+  await page.waitFor(`document.querySelector('.el-drawer')?.textContent.includes('确认已阅')`, { label: '重要公告待确认' })
+  check('普通成员无实名回执按钮', !(await page.eval(`document.querySelector('.el-drawer').textContent.includes('实名回执')`)))
+  const read = await api.getData('/system/notice/my-get', token, { id: notice.id })
+  eq('阅读不自动确认', [read.read, read.confirmed], [true, false])
+  await page.clickText('.el-drawer button', '确认已阅')
+  await page.waitFor(`document.querySelector('.el-drawer')?.textContent.includes('已确认')`, { label: '显式确认' })
+  await shot('oa10-confirmed.png')
+}
+
+async function scenarioRequest() {
+  const token = await loginAs(USERS.self)
+  // before 已落盘唯一 QA-OA11a 申请 ID：浏览器只撤回该目标，不能按列表首条/任意 PENDING 命中别的申请。
+  const tracked = Number(await readApiState('oa11a-rid'))
+  truthy('OA11a 唯一申请 ID 已由 before 落盘', Number.isInteger(tracked) && tracked > 0, { tracked })
+  const before = await api.getData('/foray/attendance/request/get', token, { id: tracked })
+  eq('撤回前唯一申请为 QA-OA11a 待审批', [before.id, before.reason, before.status], [tracked, 'QA-OA11a', 'PENDING'])
+  const list = await api.getData('/foray/attendance/request/my-page', token, { pageNo: 1, pageSize: 100 })
+  const row = list.list.find(r => r.id === tracked)
+  eq('本人分页含同一待审批申请', [row?.id, row?.status], [tracked, 'PENDING'])
+  await page.goto('/requests?id=' + tracked)
+  await page.waitFor(`document.querySelector('.el-drawer')?.textContent.includes('审批中')`, { label: '本人假勤待审批' })
+  check('详情抽屉为同一申请', await page.eval(`document.querySelector('.el-drawer')?.textContent.includes('QA-OA11a')`))
+  await shot('oa11a-before-withdraw.png')
+  await page.clickText('.el-drawer button', '撤回')
+  await page.waitSettled({ quietMs: 600 })
+  await page.waitFor(`document.querySelector('.el-drawer')?.textContent.includes('已撤回')`, { label: '本人假勤申请显示已撤回' })
+  await shot('oa11a-after-withdraw.png')
+  const item = await api.getData('/foray/attendance/request/get', token, { id: tracked })
+  eq('本人撤回同一申请', [item.id, item.status], [tracked, 'WITHDRAWN'])
+  writeFileSync(join(EVIDENCE_DIR, '..', 'api', 'oa11a-browser-withdrawn'), String(tracked))
+}
+
+async function scenarioMembers() {
+  net.clear()
+  clearRequests()
+  await loginAs('qa9010')
+  await page.goto('/members')
+  await page.waitFor(`!!document.querySelector('input[placeholder="搜索成员"]')`, { label: '通讯录页面' })
+  await page.fill('input[placeholder="搜索成员"]', '9013')
+  await page.waitFor(`document.body.textContent.includes('暂无记录')`, { label: '停用 9013 默认不可见' })
+
+  await page.clickText('button', '入队')
+  await waitVisibleDialog('入队')
+  await fillDialogField('入队', '用户 ID', '9013')
+  await selectDialogOption('入队', '目标部门', 'QA二部')
+  await fillDialogPlaceholder('入队', '操作原因', 'QA-OA15UI入队')
+  await shot('oa15-join-dialog.png')
+  await clickDialogButton('入队', '确认办理')
+  await waitDialogClosed('入队')
+  await page.waitFor(`Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('#9013') && (a.textContent || '').includes('QA二部'))`, { label: '入队后 9013 出现在二部' })
+
+  await memberRowAction(9013, '转组')
+  await waitVisibleDialog('转组')
+  await selectDialogOption('转组', '目标部门', 'QA一部')
+  await fillDialogPlaceholder('转组', '操作原因', 'QA-OA15UI转组')
+  await clickDialogButton('转组', '确认办理')
+  await waitDialogClosed('转组')
+  await page.waitFor(`Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('#9013') && (a.textContent || '').includes('QA一部'))`, { label: '转组后 9013 出现在一部' })
+
+  await memberRowAction(9013, '离队')
+  await waitVisibleDialog('离队')
+  await fillDialogPlaceholder('离队', '操作原因', 'QA-OA15UI离队')
+  await clickDialogButton('离队', '确认办理')
+  await waitDialogClosed('离队')
+  await page.waitFor(`!Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('#9013'))`, { label: '离队后 9013 离开通讯录' })
+  await shot('oa15-after-leave.png')
+
+  const selfToken = await api.login(USERS.self, DEFAULT_PASSWORD)
+  const adminToken = await api.login('admin', DEFAULT_PASSWORD)
+  const requests = await api.getData('/foray/attendance/request/my-page', selfToken, { pageNo: 1, pageSize: 100 })
+  const pending = requests.list.find((r) => r.reason === 'QA-OA11a' && r.status === 'PENDING')
+  truthy('OA11a 仍为待审批供交接', pending?.processInstanceId)
+  const pid = pending.processInstanceId
+  // 任务被 oa15.py 前置改派给 9004；qa9004 按契约无 BPM 任务查询权限，不能再用它的 token 查待办。
+  // 这里用有 bpm:task:query + manager-query 的合成 admin 只读真实任务列表，核对当前处理人。
+  const tasks = await api.getData('/bpm/task/list-by-process-instance-id', adminToken, { processInstanceId: pid })
+  const task = tasks.find((t) => t.status === 1)
+  truthy('待交接的在途任务存在', task?.id)
+  check('浏览器交接前任务处理人为 9004', String(task.assigneeUser?.id) === '9004')
+
+  await page.clickText('button', '交接')
+  await waitVisibleDialog('交接')
+  await fillDialogField('交接', '在途任务 ID', String(task.id))
+  await fillDialogField('交接', '接收人 ID', '9002')
+  await fillDialogPlaceholder('交接', '操作原因', 'QA-OA15UI交接')
+  await shot('oa15-handover-dialog.png')
+  await clickDialogButton('交接', '确认办理')
+  await waitDialogClosed('交接')
+  await page.waitSettled({ quietMs: 600 })
+
+  const deptToken = await api.login(USERS.dept, DEFAULT_PASSWORD)
+  const newTodo = await api.getData('/bpm/task/todo-page', deptToken, { pageNo: 1, pageSize: 100 })
+  check('浏览器交接后 9002 持有任务', newTodo.list.some((t) => t.processInstanceId === pid && String(t.id) === String(task.id)))
+  // 9004 无任务查询权不能由它验证“失去任务”；由 admin 读同一任务，确认处理人已从 9004 改派为 9002。
+  const finalTasks = await api.getData('/bpm/task/list-by-process-instance-id', adminToken, { processInstanceId: pid })
+  const finalTask = finalTasks.find((t) => String(t.id) === String(task.id))
+  check('浏览器交接后任务处理人为 9002（9004 已失去任务）', String(finalTask?.assigneeUser?.id) === '9002' && finalTask?.status === 1)
+  await shot('oa15-after-handover.png')
+}
+
+async function scenarioAttendanceSettlement() {
+  net.clear()
+  clearRequests()
+  const week = await readApiState('.oa11b-week')
+  await loginAs(USERS.self)
+  await page.goto('/attendance?weekStart=' + week)
+  await page.waitFor(`!!document.querySelector('[data-testid="settlement"]') && document.querySelector('[data-testid="settlement"]').textContent.includes('缺口 1h')`, { label: 'OA11b 结算条' })
+  const text = await page.eval(`document.querySelector('[data-testid="settlement"]').textContent.replace(/\\s+/g, ' ').trim()`)
+  for (const expected of ['实际 15h', '有效 15h', '目标 16h', '缺口 1h', '未达标']) {
+    includes(`周结算条含 ${expected}`, text, expected)
+  }
+  check('历史周视图按 weekStart 查接口', reqs('/attendance/week/my').some((r) => searchParamsOf(r.url).get('weekStart') === week))
+  await shot('oa11b-settlement.png')
+}
+
+async function scenarioMessages() {
+  net.clear()
+  clearRequests()
+  const nid = await readApiState('.oa18-notice')
+  await loginAs(USERS.self)
+  await page.goto('/messages')
+  await page.waitFor(`Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('QA-OA18') && (a.textContent || '').includes('公告') && Array.from(a.querySelectorAll('button')).some((b) => (b.textContent || '').trim() === '标为已读'))`, { label: 'OA18 未读公告消息' })
+  await shot('oa18-messages-unread.png')
+  const clicked = await page.eval(`(() => {
+    const a = Array.from(document.querySelectorAll('article')).find((x) => (x.textContent || '').includes('QA-OA18'));
+    const b = a && Array.from(a.querySelectorAll('button')).find((x) => (x.textContent || '').trim() === '标为已读');
+    if (!b) return 'missing';
+    b.click();
+    return 'clicked';
+  })()`)
+  check('点击公告消息「标为已读」', clicked, 'clicked')
+  await page.waitFor(`Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('QA-OA18') && (a.textContent || '').includes('已读') && !Array.from(a.querySelectorAll('button')).some((b) => (b.textContent || '').trim() === '标为已读'))`, { label: '消息变为已读' })
+  await page.waitSettled({ quietMs: 500 })
+  const linked = await page.eval(`(() => {
+    const a = Array.from(document.querySelectorAll('article')).find((x) => (x.textContent || '').includes('QA-OA18'));
+    const link = a && Array.from(a.querySelectorAll('a')).find((x) => (x.textContent || '').trim() === '业务详情');
+    if (!link) return 'missing';
+    link.click();
+    return 'clicked';
+  })()`)
+  check('点击公告消息业务详情深链', linked, 'clicked')
+  await page.waitFor(`location.pathname === '/notices' && new URLSearchParams(location.search).get('id') === '${nid}' && (document.querySelector('.el-drawer')?.textContent || '').includes('QA-OA18')`, { label: '公告深链打开正确公告' })
+  await page.waitSettled({ quietMs: 500 })
+  await shot('oa18-deeplink.png')
+}
+
 async function main() {
   mkdirSync(SHOTS_DIR, { recursive: true })
   log(`[browser] 开始：UI=${UI_URL} API=${API_URL} 证据目录=${EVIDENCE_DIR} Node=${process.version}`)
@@ -1190,6 +1638,12 @@ async function main() {
     await scenario('roles', '五身份实登与可见范围', scenarioRoles)
     await scenario('faults', '概览/采购失败态与重试清错', scenarioFaults)
 
+    if (process.env.OA_QA === 'true') await scenario('oa08', '工作台打卡与回跳', scenarioWorkbench)
+    if (process.env.OA_QA === 'true') await scenario('oa10', '公告显式确认', scenarioNotice)
+    if (process.env.OA_QA === 'true') await scenario('oa11b', '周结算目标缺口与达标', scenarioAttendanceSettlement)
+    if (process.env.OA_QA === 'true') await scenario('oa15', '通讯录入队转组离队与显式交接', scenarioMembers)
+    if (process.env.OA_QA === 'true') await scenario('oa18', '站内消息已读与公告深链', scenarioMessages)
+    if (process.env.OA_QA === 'true') await scenario('oa11a', '本人假勤申请与撤回', scenarioRequest)
     if (failedCount() === 0) log('\n====================================\nALL CHECKS PASSED')
     else log(`\n====================================\nFAILED CHECKS: ${failedCount()}`)
   } catch (error) {
@@ -1243,7 +1697,7 @@ function writeReports(exitCode) {
   lines.push(`- 环境：UI=${UI_URL}，API=${API_URL}，Node=${process.version}`)
   lines.push(`- 结果：${exitCode === 0 ? '通过' : exitCode === 2 ? '环境未就绪（未执行断言）' : '有断言失败'} · 通过 ${summary.passed} / 失败 ${summary.failed} / 共 ${summary.total}`)
   if (envError) lines.push(`- 环境错误：${envError}`)
-  lines.push('- 数据：全部为 QA 合成夹具；故障/乱序由 CDP 拦截请求模拟，浏览器脚本本身只读、未改库、未建身份。qa9002 的真实采购待办由 QA 前置 `prepare_browser.py` 预置（提交夹具单 30001 进审批中，见 QA 运行记录）。')
+  lines.push('- 数据：全部为 QA 合成夹具；故障/乱序由 CDP 拦截请求模拟，OA-08 在旧只读场景后确认一次打卡。qa9002 的真实采购待办由 QA 前置 `prepare_browser.py` 预置（提交夹具单 30001 进审批中，见 QA 运行记录）。')
   lines.push('')
   if (scenarios.length === 0) {
     lines.push('> 未执行任何场景（环境未就绪或致命错误），见 console.log。')

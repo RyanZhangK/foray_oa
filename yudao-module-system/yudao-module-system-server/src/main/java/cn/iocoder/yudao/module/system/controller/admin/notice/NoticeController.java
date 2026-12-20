@@ -11,6 +11,7 @@ import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticePageReqVO
 import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticeRespVO;
 import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticeSaveReqVO;
 import cn.iocoder.yudao.module.system.dal.dataobject.notice.NoticeDO;
+import cn.iocoder.yudao.module.system.service.notice.NoticePublishEventPublisher;
 import cn.iocoder.yudao.module.system.service.notice.NoticeService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -39,6 +40,10 @@ public class NoticeController {
 
     @Resource
     private NoticeService noticeService;
+    @Resource
+    private NoticeAudience audience;
+    @Resource
+    private NoticePublishEventPublisher noticePublishEventPublisher;
 
     @Resource
     private WebSocketSenderApi webSocketSenderApi;
@@ -48,16 +53,25 @@ public class NoticeController {
     @PostMapping("/create")
     @Operation(summary = "创建通知公告")
     @PreAuthorize("@ss.hasPermission('system:notice:create')")
+    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     public CommonResult<Long> createNotice(@Valid @RequestBody NoticeSaveReqVO createReqVO) {
+        audience.requireActive();
+        createReqVO.setId(null);
         Long noticeId = noticeService.createNotice(createReqVO);
+        audience.save(noticeId, createReqVO);
+        noticePublishEventPublisher.publishIfNeeded(noticeId, createReqVO.getTitle(), createReqVO.getStatus());
         return success(noticeId);
     }
 
     @PutMapping("/update")
     @Operation(summary = "修改通知公告")
     @PreAuthorize("@ss.hasPermission('system:notice:update')")
+    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     public CommonResult<Boolean> updateNotice(@Valid @RequestBody NoticeSaveReqVO updateReqVO) {
+        audience.requireActive();
         noticeService.updateNotice(updateReqVO);
+        audience.save(updateReqVO.getId(), updateReqVO);
+        noticePublishEventPublisher.publishIfNeeded(updateReqVO.getId(), updateReqVO.getTitle(), updateReqVO.getStatus());
         return success(true);
     }
 
@@ -84,7 +98,9 @@ public class NoticeController {
     @PreAuthorize("@ss.hasPermission('system:notice:query')")
     public CommonResult<PageResult<NoticeRespVO>> getNoticePage(@Validated NoticePageReqVO pageReqVO) {
         PageResult<NoticeDO> pageResult = noticeService.getNoticePage(pageReqVO);
-        return success(BeanUtils.toBean(pageResult, NoticeRespVO.class));
+        PageResult<NoticeRespVO> page = BeanUtils.toBean(pageResult, NoticeRespVO.class);
+        audience.decorate(page.getList());
+        return success(page);
     }
 
     @GetMapping("/get")
@@ -93,7 +109,7 @@ public class NoticeController {
     @PreAuthorize("@ss.hasPermission('system:notice:query')")
     public CommonResult<NoticeRespVO> getNotice(@RequestParam("id") Long id) {
         NoticeDO notice = noticeService.getNotice(id);
-        return success(BeanUtils.toBean(notice, NoticeRespVO.class));
+        return success(notice == null ? null : audience.detail(id, false));
     }
 
     @PostMapping("/push")
@@ -106,12 +122,12 @@ public class NoticeController {
     public CommonResult<Boolean> push(@RequestParam("id") Long id,
                                       @RequestParam(value = "transport", defaultValue = TRANSPORT_WEBSOCKET) String transport) {
         NoticeDO notice = noticeService.getNotice(id);
-        Assert.notNull(notice, "公告不能为空");
+        audience.detail(id, true);
         // 通过 SSE 或 WebSocket 推送给在线的用户
         if (TRANSPORT_SSE.equals(transport)) {
-            sseSenderApi.sendObject(UserTypeEnum.ADMIN.getValue(), "notice-push", notice);
+            sseSenderApi.sendObject(UserTypeEnum.ADMIN.getValue(), "notice-push", java.util.Map.of("refresh", true));
         } else if (TRANSPORT_WEBSOCKET.equals(transport)) {
-            webSocketSenderApi.sendObject(UserTypeEnum.ADMIN.getValue(), "notice-push", notice);
+            webSocketSenderApi.sendObject(UserTypeEnum.ADMIN.getValue(), "notice-push", java.util.Map.of("refresh", true));
         } else {
             throw exception0(BAD_REQUEST.getCode(), "推送方式必须是 WEBSOCKET 或 SSE");
         }

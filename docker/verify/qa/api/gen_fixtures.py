@@ -36,10 +36,15 @@ users = {
  9007:('qa9007','QA二部申请人',9002),
  9008:('qa9008','QA二部负责人',9002),
  9009:('qa9009','QA三部申请人',9004),
+ 9010:('qa9010','QA组织管理员',9001),
+ 9011:('qa9011','QA二部组织管理员',9002),
+ 9012:('qa9012','QA二部成员',9002),
+ 9013:('qa9013','QA待入队成员',9001),
 }
 rows=[]
 for uid,(un,nick,dept) in users.items():
-    rows.append(f"({uid},'{un}','{PW}','{nick}',{dept},'1380000{uid}',0,'qa',1)")
+    status = 1 if uid == 9013 else 0
+    rows.append(f"({uid},'{un}','{PW}','{nick}',{dept},'1380000{uid}',{status},'qa',1)")
 w(",".join(rows)+";")
 # 9001 恢复 data_scope=5 (SELF)，与真实申请人一致：无 query 权限时采购读收窄为本人（60）；
 # 负责人解析已由采购审批内部忽略数据权限完成（t46），不再依赖「看得见本部门」，
@@ -48,26 +53,44 @@ w(",".join(rows)+";")
 # 是正常部门申请人身份，读范围=二部（38）；不是 SELF。
 # 9009 用 data_scope=3 (DEPT，本部门范围) 放在 dept 9004：该部门 leader_user_id 为空，
 # 父部门 9002 负责人 9008 → 覆盖「本部门无负责人时上级审批」独立回归（t47）。
+# QA 正向 OA-09 增量：9001 持 close（对本人单关闭）、9005 持 purchase（维护员登记采购）。
+# 这是隔离 QA 角色夹具，不是产品种子权限；生产种子仍由迁移收回维护员的写权限。
 roles = {
- 9001:('qa_self','QA本人',5,[25703,25704,25706,25707,2402,2404,3040]),
+ 9001:('qa_self','QA本人',5,[25703,25704,25706,25707,25709,2402,2404,3040,3011]),
  9002:('qa_dept','QA本组',3,[25702,25703,25704,25706,25707,179,180,2402,2404,3040,3010,3011]),
  9003:('qa_all','QA全队',1,[25702,25703,25704,2402,2404,3040]),
  9004:('qa_finance','QA财务',1,[25702,25720,25723]),
- 9005:('qa_maint','QA维护',3,[25700,25701,25702,25703,25704,25705,25720,25721,25722,25723,2402,3040]),
+ 9005:('qa_maint','QA维护',3,[25700,25701,25702,25703,25704,25705,25708,25720,25721,25722,25723,2402,3040]),
  9006:('qa_recon','QA对账',1,[25702,25710,179]),
  9007:('qa_app2','QA二部申请人',2,[25702,25703,25704,25706,25707,3040,2402]),
  9008:('qa_mgr2','QA二部负责人',3,[25702,25704,179,180,2402]),
- 9009:('qa_app3','QA三部申请人',3,[25702,25703,25704,25706,25707]),
+ 9009:('qa_app3','QA三部申请人',3,[25702,25703,25704,25706,25707,3011]),
+ 9010:('qa_org_all','QA组织管理员',1,[2407]),
+ 9011:('qa_org_dept','QA二部组织管理员',3,[2407]),
 }
 w("INSERT INTO system_role(id,name,code,sort,data_scope,data_scope_dept_ids,status,type,creator,tenant_id) VALUES")
 w(",".join(f"({rid},'{r[1]}','{r[0]}',1,{r[2]},'',0,2,'qa',1)" for rid,r in roles.items())+";")
 w("INSERT INTO system_user_role(id,user_id,role_id,creator,tenant_id) VALUES")
-w(",".join(f"({uid},{uid},{uid},'qa',1)" for uid in users)+";")
+user_role = {9012: 9001, 9013: 9001}
+w(",".join(f"({uid},{uid},{user_role.get(uid, uid)},'qa',1)" for uid in users)+";")
+# OA-09: only task-query roles get the two additional personal boxes.
+w("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) SELECT r.id,m.id,'qa',1 FROM system_role r CROSS JOIN system_menu m WHERE r.id IN (9002,9006) AND m.deleted=0 AND m.permission IN ('bpm:process-instance:query','bpm:process-instance-cc:query') AND m.id NOT IN (179,180);")
 rm=[]
 for rid,r in roles.items():
     for mid in r[3]:
         rm.append(f"({rid},{mid})")
 w("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) VALUES " + ",".join(f"({rid},{mid},'qa',1)" for rid,mid in [(int(x[1:].split(',')[0]),int(x.split(',')[1][:-1])) for x in rm]) + ";")
+# 菜单祖先闭包：后端 filterDisableMenus 要求父菜单也在角色菜单集合内，否则按钮权限会被过滤成空。
+# 对所有 QA 角色（9001-9099）按 system_menu.parent_id 递归补齐到根；只补 QA 夹具数据，不放宽任何权限。
+w("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) WITH RECURSIVE qa_menu_ancestors(role_id,menu_id) AS ("
+  "SELECT rm.role_id,m.parent_id FROM system_role_menu rm JOIN system_menu m ON m.id=rm.menu_id "
+  "WHERE rm.role_id BETWEEN 9001 AND 9099 AND rm.deleted=b'0' AND m.parent_id IS NOT NULL AND m.parent_id<>0 "
+  "UNION ALL "
+  "SELECT a.role_id,m.parent_id FROM qa_menu_ancestors a JOIN system_menu m ON m.id=a.menu_id "
+  "WHERE m.parent_id IS NOT NULL AND m.parent_id<>0) "
+  "SELECT DISTINCT a.role_id,a.menu_id,'qa',1 FROM qa_menu_ancestors a "
+  "JOIN system_menu m ON m.id=a.menu_id AND m.deleted=b'0' "
+  "WHERE NOT EXISTS (SELECT 1 FROM system_role_menu x WHERE x.role_id=a.role_id AND x.menu_id=a.menu_id AND x.deleted=b'0');")
 
 # ===== schedules =====
 w("-- ===== schedules: 1000 history + participant + boundaries =====")

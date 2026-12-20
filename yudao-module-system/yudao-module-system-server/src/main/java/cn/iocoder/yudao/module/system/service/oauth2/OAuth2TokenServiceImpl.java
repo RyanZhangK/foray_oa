@@ -27,11 +27,15 @@ import jakarta.annotation.Resource;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static cn.iocoder.yudao.framework.common.exception.util.ServiceExceptionUtil.exception0;
 import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.convertSet;
@@ -85,8 +89,11 @@ public class OAuth2TokenServiceImpl implements OAuth2TokenService {
 
         // 已过期的情况下，删除刷新令牌及其访问令牌
         if (DateUtils.isExpired(refreshTokenDO.getExpiresTime())) {
-            removeAccessTokenListByRefreshToken(refreshToken);
+            List<OAuth2AccessTokenDO> accessTokens = deleteAccessTokensByRefreshToken(refreshToken);
+            Set<String> accessKeys = new LinkedHashSet<>();
+            accessTokens.forEach(token -> accessKeys.add(token.getAccessToken()));
             oauth2RefreshTokenMapper.deleteById(refreshTokenDO.getId());
+            evictTokenCacheAfterCommit(accessKeys, Set.of(refreshToken));
             throw exception0(GlobalErrorCodeConstants.UNAUTHORIZED.getCode(), "刷新令牌已过期");
         }
 
@@ -145,30 +152,46 @@ public class OAuth2TokenServiceImpl implements OAuth2TokenService {
             return null;
         }
         oauth2AccessTokenMapper.deleteById(accessTokenDO.getId());
-        oauth2AccessTokenRedisDAO.delete(accessToken);
         // 删除同一刷新令牌下的其它访问令牌。原因是：刷新时保留了旧访问令牌，多个标签页可能各持有一个，需一并删除
         // 相关 issue：https://github.com/YunaiV/ruoyi-vue-pro/issues/1332
-        removeAccessTokenListByRefreshToken(accessTokenDO.getRefreshToken());
+        List<OAuth2AccessTokenDO> sameRefreshAccessTokens = deleteAccessTokensByRefreshToken(accessTokenDO.getRefreshToken());
+        Set<String> accessKeys = new LinkedHashSet<>();
+        accessKeys.add(accessTokenDO.getAccessToken());
+        sameRefreshAccessTokens.forEach(token -> accessKeys.add(token.getAccessToken()));
         // 删除刷新令牌
         oauth2RefreshTokenMapper.deleteByRefreshToken(accessTokenDO.getRefreshToken());
-        oauth2AccessTokenRedisDAO.delete(accessTokenDO.getRefreshToken());
+        evictTokenCacheAfterCommit(accessKeys, Set.of(accessTokenDO.getRefreshToken()));
         return accessTokenDO;
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void removeAccessToken(Long userId, Integer userType) {
         List<OAuth2AccessTokenDO> accessTokens = oauth2AccessTokenMapper.selectListByUserIdAndUserType(userId, userType);
-        if (CollUtil.isEmpty(accessTokens)) {
+        List<OAuth2RefreshTokenDO> refreshTokens = oauth2RefreshTokenMapper.selectListByUserIdAndUserType(userId, userType);
+        if (CollUtil.isEmpty(accessTokens) && CollUtil.isEmpty(refreshTokens)) {
             return;
         }
-        accessTokens.forEach(accessToken -> {
-            // 删除访问令牌
-            oauth2AccessTokenMapper.deleteById(accessToken.getId());
-            oauth2AccessTokenRedisDAO.delete(accessToken.getAccessToken());
-            // 删除刷新令牌
-            oauth2RefreshTokenMapper.deleteByRefreshToken(accessToken.getRefreshToken());
-            oauth2AccessTokenRedisDAO.delete(accessToken.getRefreshToken());
-        });
+        Set<String> accessKeys = new LinkedHashSet<>();
+        Set<String> refreshKeys = new LinkedHashSet<>();
+        if (CollUtil.isNotEmpty(accessTokens)) {
+            oauth2AccessTokenMapper.deleteByIds(convertSet(accessTokens, OAuth2AccessTokenDO::getId));
+            accessTokens.forEach(token -> {
+                accessKeys.add(token.getAccessToken());
+                if (token.getRefreshToken() != null) {
+                    refreshKeys.add(token.getRefreshToken());
+                }
+            });
+        }
+        // 刷新令牌可能早于访问令牌存在（access 已过期被清理），必须独立撤销，不能依赖 access 列表。
+        for (OAuth2RefreshTokenDO refreshToken : refreshTokens) {
+            String token = refreshToken.getRefreshToken();
+            List<OAuth2AccessTokenDO> linkedAccessTokens = deleteAccessTokensByRefreshToken(token);
+            linkedAccessTokens.forEach(accessToken -> accessKeys.add(accessToken.getAccessToken()));
+            oauth2RefreshTokenMapper.deleteByRefreshToken(token);
+            refreshKeys.add(token);
+        }
+        evictTokenCacheAfterCommit(accessKeys, refreshKeys);
     }
 
     @Override
@@ -206,17 +229,39 @@ public class OAuth2TokenServiceImpl implements OAuth2TokenService {
     }
 
     /**
-     * 删除刷新令牌下的所有访问令牌
+     * 删除刷新令牌下的所有访问令牌，返回被删除的访问令牌（用于事务提交后清理缓存）。
      *
      * @param refreshToken 刷新令牌
      */
-    private void removeAccessTokenListByRefreshToken(String refreshToken) {
+    private List<OAuth2AccessTokenDO> deleteAccessTokensByRefreshToken(String refreshToken) {
         List<OAuth2AccessTokenDO> accessTokenDOs = oauth2AccessTokenMapper.selectListByRefreshToken(refreshToken);
         if (CollUtil.isEmpty(accessTokenDOs)) {
-            return;
+            return accessTokenDOs;
         }
         oauth2AccessTokenMapper.deleteByIds(convertSet(accessTokenDOs, OAuth2AccessTokenDO::getId));
-        oauth2AccessTokenRedisDAO.deleteList(convertSet(accessTokenDOs, OAuth2AccessTokenDO::getAccessToken));
+        return accessTokenDOs;
+    }
+
+    /**
+     * 令牌失效必须等待数据库事务提交后再清 Redis，避免提交前被并发请求从旧数据回填。
+     */
+    private void evictTokenCacheAfterCommit(Set<String> accessKeys, Set<String> refreshKeys) {
+        Runnable evict = () -> {
+            if (CollUtil.isNotEmpty(accessKeys)) {
+                oauth2AccessTokenRedisDAO.deleteList(accessKeys);
+            }
+            refreshKeys.forEach(oauth2AccessTokenRedisDAO::delete);
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    evict.run();
+                }
+            });
+        } else {
+            evict.run();
+        }
     }
 
     private OAuth2AccessTokenDO convertToAccessToken(OAuth2RefreshTokenDO refreshTokenDO) {

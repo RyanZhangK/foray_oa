@@ -44,6 +44,17 @@ public class NotifySendServiceImpl implements NotifySendService {
 
     @Override
     public Long sendSingleNotify(Long userId, Integer userType, String templateCode, Map<String, Object> templateParams) {
+        return doSendSingleNotify(userId, userType, templateCode, templateParams, null, null, null, false);
+    }
+
+    @Override
+    public Long sendSingleNotify(Long userId, Integer userType, String templateCode, Map<String, Object> templateParams,
+                                 String category, String businessType, String businessId) {
+        return doSendSingleNotify(userId, userType, templateCode, templateParams, category, businessType, businessId, true);
+    }
+
+    private Long doSendSingleNotify(Long userId, Integer userType, String templateCode, Map<String, Object> templateParams,
+                                    String category, String businessType, String businessId, boolean withCategory) {
         // 校验模版
         NotifyTemplateDO template = validateNotifyTemplate(templateCode);
         if (Objects.equals(template.getStatus(), CommonStatusEnum.DISABLE.getStatus())) {
@@ -55,6 +66,10 @@ public class NotifySendServiceImpl implements NotifySendService {
 
         // 发送站内信
         String content = notifyTemplateService.formatNotifyTemplateContent(template.getContent(), templateParams);
+        if (withCategory) {
+            return notifyMessageService.createNotifyMessage(userId, userType, template, content, templateParams,
+                    category, businessType, businessId);
+        }
         return notifyMessageService.createNotifyMessage(userId, userType, template, content, templateParams);
     }
 

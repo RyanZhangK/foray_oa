@@ -243,6 +243,17 @@ public interface BpmTaskService {
     void transferTask(Long userId, BpmTaskTransferReqVO reqVO);
 
     /**
+     * 管理员明确交接一条 OA 业务（foray_*）在途任务：只改派处理人并留意见，不审批、不改流程状态
+     *
+     * @param operatorUserId 操作管理员编号
+     * @param taskId         任务编号
+     * @param assigneeUserId 接收人编号
+     * @param reason         交接原因
+     * @return 原处理人编号；已是目标处理人时原样返回
+     */
+    String handoverTask(Long operatorUserId, String taskId, Long assigneeUserId, String reason);
+
+    /**
      * 将指定流程实例的、进行中的流程任务，移动到结束节点
      *
      * @param processInstanceId 流程编号

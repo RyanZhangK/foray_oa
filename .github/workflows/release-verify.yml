@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   # 端口与镜像 tag 为固定隔离值，所有验证 run 串行，避免并发抢端口/互相覆盖镜像
-  group: release-verify
+  group: release-verify-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -25,10 +25,18 @@ jobs:
       ENV_FILE: ${{ github.workspace }}/.env.verify
       COMPOSE_PROJECT_NAME: foray-verify-${{ github.run_id }}-${{ github.run_attempt }}
       EVIDENCE_DIR: ${{ github.workspace }}/artifacts
+      # t31：真实上一版本回滚对象。previous 由基线提交 96b24d8 在 Actions 隔离环境构建，
+      # new 为当前提交；两者 revision 标签与 SHA 必须分别一致且镜像 ID 不同。
+      BASELINE_SHA: 96b24d8655ebcdd5a039d83f57371135ba94c23d
+      CURRENT_SHA: ${{ github.sha }}
+      PREVIOUS_IMAGE_TAG: foray-oa-server:verify-previous
 
     steps:
       - name: 检出代码（干净工作区）
         uses: actions/checkout@v4
+        with:
+          # 需要完整历史定位并 worktree 检出基线提交（真实上一版本镜像构建）
+          fetch-depth: 0
 
       - name: 清理未跟踪文件（干净构建前提）
         run: |
@@ -101,13 +109,15 @@ jobs:
             echo "PASS 六个 foray_*.sql 副本逐字一致；权限种子含 25710/foray:procurement:reconcile；维护员未持有 submit/cancel/purchase/close"
           } | tee artifacts/sql-cmp.log
 
-      - name: 后端测试 + 打包（仅 foray 测试）
+      - name: 后端测试 + 打包（全 reactor，含 #6 新增 system/bpm/infra 用例）
         run: |
           set -o pipefail
-          mvn -B -ntp -pl foray-server -am \
-            -Dtest="cn.iocoder.yudao.module.foray.**.*Test" \
-            -Dsurefire.failIfNoSpecifiedTests=false \
-            clean test 2>&1 | tee artifacts/backend-test.log
+          # t5-f3：不再只过滤 foray 包，完整运行 foray-server 反应堆测试并保留 surefire 逐类统计
+          mvn -B -ntp -pl foray-server -am clean test 2>&1 | tee artifacts/backend-test.log
+          mkdir -p artifacts/surefire
+          while IFS= read -r f; do
+            cp "$f" "artifacts/surefire/$(echo "$f" | tr '/' '_')"
+          done < <(find . -path '*/target/surefire-reports/*.txt' -type f)
           mvn -B -ntp -pl foray-server -am -DskipTests package 2>&1 | tee artifacts/backend-package.log
 
       - name: 前端 ci / typecheck / lint / build
@@ -130,6 +140,53 @@ jobs:
           set -o pipefail
           docker build --build-arg BUILD_REVISION="${GITHUB_SHA}" --build-arg BUILD_TIME="${BUILD_TIME}" \
             -t foray-oa-server:local . 2>&1 | tee artifacts/docker-build-server-versioned.log
+
+      - name: 构建上一版本（基线 96b24d8）server 镜像（真实回滚对象）
+        run: |
+          set -eo pipefail
+          BASELINE_DIR="$RUNNER_TEMP/foray-baseline-src"
+          rm -rf "$BASELINE_DIR"
+          git cat-file -e "${BASELINE_SHA}^{commit}"
+          git merge-base --is-ancestor "$BASELINE_SHA" "$CURRENT_SHA"
+          git worktree add --detach "$BASELINE_DIR" "$BASELINE_SHA"
+          {
+            echo "baseline_sha=$BASELINE_SHA"
+            echo "current_sha=$CURRENT_SHA"
+            echo "baseline_commit=$(git -C "$BASELINE_DIR" rev-parse HEAD)"
+          } | tee artifacts/rollback-baseline-checkout.log
+          docker build --build-arg BUILD_REVISION="${BASELINE_SHA}" --build-arg BUILD_TIME="${BUILD_TIME}" \
+            -t "$PREVIOUS_IMAGE_TAG" "$BASELINE_DIR" 2>&1 | tee artifacts/docker-build-previous.log
+          PREV_REV="$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$PREVIOUS_IMAGE_TAG")"
+          [ "$PREV_REV" = "$BASELINE_SHA" ] || { echo "previous revision=$PREV_REV != baseline=$BASELINE_SHA"; exit 1; }
+          PREV_ID="$(docker image inspect -f '{{.Id}}' "$PREVIOUS_IMAGE_TAG")"
+          NEW_ID="$(docker image inspect -f '{{.Id}}' foray-oa-server:local)"
+          [ "$PREV_ID" != "$NEW_ID" ] || { echo "previous 与 new 镜像 ID 相同，不是真实上一版本"; exit 1; }
+          echo "previous image=$PREVIOUS_IMAGE_TAG id=$PREV_ID revision=$PREV_REV" | tee artifacts/rollback-image-build.log
+
+      - name: 记录上一版本/当前镜像 digest 与 SHA
+        run: |
+          set -eo pipefail
+          PREV_ID="$(docker image inspect -f '{{.Id}}' "$PREVIOUS_IMAGE_TAG")"
+          NEW_ID="$(docker image inspect -f '{{.Id}}' foray-oa-server:local)"
+          PREV_REV="$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$PREVIOUS_IMAGE_TAG")"
+          NEW_REV="$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' foray-oa-server:local)"
+          [ "$PREV_ID" != "$NEW_ID" ] || { echo "previous 与 new 镜像 ID 相同"; exit 1; }
+          [ "$PREV_REV" = "$BASELINE_SHA" ] || { echo "previous revision=$PREV_REV != baseline=$BASELINE_SHA"; exit 1; }
+          [ "$NEW_REV" = "$CURRENT_SHA" ] || { echo "new revision=$NEW_REV != current=$CURRENT_SHA"; exit 1; }
+          {
+            echo "baseline_sha=$BASELINE_SHA"
+            echo "current_sha=$CURRENT_SHA"
+            echo "previous_image_ref=$PREVIOUS_IMAGE_TAG"
+            echo "previous_image_digest=$PREV_ID"
+            echo "previous_image_revision=$PREV_REV"
+            echo "previous_image_created=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.created" }}' "$PREVIOUS_IMAGE_TAG")"
+            echo "previous_image_repo_digest=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$PREVIOUS_IMAGE_TAG" | head -1)"
+            echo "new_image_ref=foray-oa-server:local"
+            echo "new_image_digest=$NEW_ID"
+            echo "new_image_revision=$NEW_REV"
+            echo "new_image_created=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.created" }}' foray-oa-server:local)"
+            echo "new_image_repo_digest=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' foray-oa-server:local | head -1)"
+          } | tee artifacts/rollback-images.txt
 
       - name: 前端镜像构建
         run: |
@@ -167,6 +224,14 @@ jobs:
             for f in sql/mysql/*.sql; do
               if grep -q '^-- DOWN' "$f"; then echo "  - $(basename "$f") sha256=$(sha256sum "$f" | awk '{print $1}')"; fi
             done
+            # #6 分离 up/down 迁移（OA-10/15/18 在 sql/mysql；OA-11a 在 attendance 模块 resources/sql）
+            for f in sql/mysql/oa-10-up.sql sql/mysql/oa-10-down.sql \
+                     sql/mysql/oa-15-up.sql sql/mysql/oa-15-down.sql \
+                     sql/mysql/oa-18-up.sql sql/mysql/oa-18-down.sql \
+                     yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql/oa11a-up.sql \
+                     yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql/oa11a-down.sql; do
+              echo "  - ${f##*/} path=$f sha256=$(sha256sum "$f" | awk '{print $1}')"
+            done
           } | tee artifacts/version-manifest.txt
 
       - name: 校验环境模板（compose config）
@@ -178,6 +243,7 @@ jobs:
       - name: 下载平台表 SQL（固定 commit + SHA256 校验）
         run: |
           set -o pipefail
+          python3 docker/verify/qa/api/oa_migrations.py stage
           bash docker/fetch-platform-schema.sh 2>&1 | tee artifacts/fetch-platform-schema.log
 
       - name: 生成隔离环境变量（仅合成随机口令，不落证据）
@@ -198,6 +264,10 @@ jobs:
             echo "SPRING_PROFILES_ACTIVE=nas"
             echo "FORAY_XXL_JOB_ENABLED=false"
             echo "FORAY_IN_PROCESS_JOB_ENABLED=true"
+            echo "DRILL_ADMIN_USERNAME=admin"
+            # 仅临时隔离栈的一次性管理员口令：随机生成（12 字符，满足登录接口 4-16 位校验）、
+            # 写入测试库后由演练脚本登录，不落日志/证据
+            echo "DRILL_ADMIN_PASSWORD=$(openssl rand -hex 6)"
           } > "$ENV_FILE"
           chmod 600 "$ENV_FILE"
           docker compose -p "$PROJECT" --env-file "$ENV_FILE" config -q
@@ -207,6 +277,33 @@ jobs:
         run: |
           set -o pipefail
           docker compose -p "$PROJECT" --env-file "$ENV_FILE" up -d --no-build --wait --wait-timeout 600 2>&1 | tee artifacts/compose-up.log
+
+      - name: 随机化隔离演练管理员口令（不落日志/证据）
+        run: |
+          set -eo pipefail
+          DRILL_PASSWORD="$(sed -n 's/^DRILL_ADMIN_PASSWORD=//p' "$ENV_FILE" | head -1)"
+          DB_NAME="$(sed -n 's/^FORAY_DB_NAME=//p' "$ENV_FILE" | head -1)"
+          [ -n "$DRILL_PASSWORD" ] || { echo "缺少 DRILL_ADMIN_PASSWORD"; exit 1; }
+          [ -n "$DB_NAME" ] || DB_NAME=foray_oa
+          CRYPTO_JAR="$(find "$HOME/.m2/repository/org/springframework/security/spring-security-crypto" -name 'spring-security-crypto-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | sort -V | tail -1)"
+          [ -n "$CRYPTO_JAR" ] || { echo "找不到 spring-security-crypto jar"; exit 1; }
+          cat > "$RUNNER_TEMP/Bcrypt.java" <<'JAVA'
+          import org.springframework.security.crypto.bcrypt.BCrypt;
+          public class Bcrypt {
+              public static void main(String[] args) {
+                  System.out.println(BCrypt.hashpw(System.getenv("DRILL_PASSWORD"), BCrypt.gensalt(10)));
+              }
+          }
+          JAVA
+          HASH="$(DRILL_PASSWORD="$DRILL_PASSWORD" java -cp "$CRYPTO_JAR" "$RUNNER_TEMP/Bcrypt.java" | tr -d '\r\n')"
+          case "$HASH" in
+            '$2a$'*) ;;
+            *) echo "bcrypt 生成失败"; exit 1 ;;
+          esac
+          printf "UPDATE system_users SET password='%s' WHERE id=1 AND deleted=0 LIMIT 1;\n" "$HASH" \
+            | docker compose -p "$PROJECT" --env-file "$ENV_FILE" exec -T mysql sh -c \
+              'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot "$1"' sh "$DB_NAME"
+          echo "隔离演练管理员口令已随机化（仅写入临时测试库，不落日志/证据）" | tee artifacts/drill-admin-credential.log
 
       - name: 运行备份恢复/迁移/失败回滚演练
         run: |
@@ -224,7 +321,7 @@ jobs:
                 docker inspect -f '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} image={{.Config.Image}}' "$cid" >> artifacts/container-health.txt 2>&1 || true
               fi
             done
-            docker compose -p "$PROJECT" --env-file "$ENV_FILE" logs --no-color --tail=500 > artifacts/compose-logs.txt 2>&1 || true
+            # Do not publish raw container logs: they can contain authentication material.
           fi
           ls -la artifacts || true
 
@@ -237,10 +334,12 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-      - name: 清理临时 Compose 项目
+      - name: 清理临时 Compose 项目与基线源码 worktree
         if: always()
         run: |
           if [ -f "$ENV_FILE" ]; then
             docker compose -p "$PROJECT" --env-file "$ENV_FILE" down -v --remove-orphans || true
           fi
           rm -f "$ENV_FILE"
+          rm -rf "${RUNNER_TEMP:?}/foray-baseline-src" "$RUNNER_TEMP/Bcrypt.java"
+          git worktree prune || true

@@ -9,6 +9,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
 ROOT_DIR="$(cd "$HERE/../../../.." && pwd)"
+. "$ROOT_DIR/docker/verify/guard.sh"
 
 # 父入口 docker/verify/qa/run.sh 为本次运行生成专属绝对路径并 export；直接调用缺少该变量时不能假装已就绪。
 if [ -z "${QA_READY_FLAG:-}" ]; then
@@ -18,12 +19,41 @@ fi
 rm -f "$QA_READY_FLAG"
 
 # 允许直接调用：若父入口未加载 ENV_FILE，这里加载一次（内容不打印、不 set -x）。
-if [ -n "${ENV_FILE:-}" ] && [ -f "$ENV_FILE" ]; then
-  set -a
-  # shellcheck disable=SC1090
-  . "$ENV_FILE"
-  set +a
+if [ -z "${ENV_FILE:-}" ] || [ ! -f "$ENV_FILE" ]; then
+  echo "FATAL: ENV_FILE 未设置或文件不存在；只能通过隔离 QA 入口运行" >&2
+  exit 1
 fi
+env_base="$(basename "$ENV_FILE")"
+env_real_base="$(basename "$(readlink -f "$ENV_FILE" 2>/dev/null || printf '%s' "$ENV_FILE")")"
+case "$env_base" in
+  .env|.env.nas) echo "FATAL: 拒绝 QA API 使用生产环境文件" >&2; exit 1 ;;
+esac
+case "$env_real_base" in
+  .env|.env.nas) echo "FATAL: 拒绝 QA API 使用指向生产环境的 ENV_FILE" >&2; exit 1 ;;
+esac
+PROJECT="${PROJECT:-${COMPOSE_PROJECT_NAME:-}}"
+case "$PROJECT" in
+  foray-qa*|foray-verify*) ;;
+  *) echo "FATAL: 拒绝 QA API：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离项目" >&2; exit 1 ;;
+esac
+export PROJECT COMPOSE_PROJECT_NAME="$PROJECT"
+ENV_FILE_BEFORE="$ENV_FILE"
+ENV_REAL_BEFORE="$(readlink -f "$ENV_FILE")"
+PROJECT_BEFORE="$PROJECT"
+COMPOSE_PROJECT_BEFORE="${COMPOSE_PROJECT_NAME:-}"
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+if [ "${ENV_FILE:-}" != "$ENV_FILE_BEFORE" ] || [ "$(readlink -f "${ENV_FILE:-}" 2>/dev/null || true)" != "$ENV_REAL_BEFORE" ] \
+    || [ "${PROJECT:-}" != "$PROJECT_BEFORE" ] || [ "${COMPOSE_PROJECT_NAME:-}" != "$COMPOSE_PROJECT_BEFORE" ]; then
+  echo "FATAL: ENV_FILE 不得改写 ENV_FILE/PROJECT/COMPOSE_PROJECT_NAME 隔离控制变量" >&2
+  exit 1
+fi
+PROJECT="$PROJECT_BEFORE"
+COMPOSE_PROJECT_NAME="$PROJECT"
+export PROJECT COMPOSE_PROJECT_NAME
+export QA_DB_HOST=127.0.0.1
 
 ROOT_EVIDENCE="${EVIDENCE_DIR:-$ROOT_DIR/artifacts/qa}"
 QA_EVIDENCE_DIR="${QA_EVIDENCE_DIR:-$ROOT_EVIDENCE/api}"
@@ -37,6 +67,7 @@ export TZ=Asia/Shanghai
 export QA_API_BASE="${QA_API_BASE:-${FORAY_API_URL:-http://127.0.0.1:${FORAY_SERVER_PORT:-48080}}/admin-api}"
 export QA_MIGRATION_LOG="$ROOT_EVIDENCE/migration.log"
 export QA_RECOVERY_LOG="$ROOT_EVIDENCE/recovery.log"
+foray_guard_loopback_url "$QA_API_BASE" "QA_API_BASE" || { echo "FATAL: QA API 只能是本机回环地址" >&2; exit 1; }
 echo "QA API root=$ROOT_DIR evidence=$QA_EVIDENCE_DIR root_evidence=$ROOT_EVIDENCE api=$QA_API_BASE"
 
 FAILED=()
@@ -143,6 +174,9 @@ run_py test_attendance run_dated.py test_attendance.py
 
 # 3) 调度：短 cron 启动隔离实例验证 NORMAL/COMPENSATION/提醒/互斥；会暂停主 server 避免抢任务。
 run_py test_scheduler test_scheduler.py
+
+# 3.1) OA-18 真实调度证据：真实 DB trigger 注入失败 + 短 cron 重试/退避/DEAD/僵死回收/事务回滚。
+run_py test_notify_retry test_notify_retry.py
 
 # 4) 当前运行栈的备份恢复校验（不修改业务库；完整失败回滚演练见 release-drill/t23 证据）。
 run_py test_recovery test_recovery.py

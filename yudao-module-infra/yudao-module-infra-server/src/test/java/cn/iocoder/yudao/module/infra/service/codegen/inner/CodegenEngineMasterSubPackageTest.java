@@ -6,7 +6,7 @@ import cn.iocoder.yudao.module.infra.enums.codegen.CodegenFrontTypeEnum;
 import cn.iocoder.yudao.module.infra.enums.codegen.CodegenTemplateTypeEnum;
 import com.baomidou.mybatisplus.annotation.DbType;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -33,9 +33,13 @@ public class CodegenEngineMasterSubPackageTest extends CodegenEngineAbstractTest
             "^import (cn\\.iocoder\\.yudao\\.module\\.[\\w.]+\\.(?:InfraStudentContact|InfraStudentTeacher)(?:DO|Mapper));",
             Pattern.MULTILINE);
 
-    @ParameterizedTest
-    @EnumSource(value = CodegenTemplateTypeEnum.class, names = {"MASTER_NORMAL", "MASTER_ERP", "MASTER_INNER"})
-    public void testExecute_subTableDifferentModuleAndBusiness(CodegenTemplateTypeEnum templateType) {
+    @ParameterizedTest(name = "{0}, cloudEnable={1}")
+    @CsvSource({
+            "MASTER_NORMAL, false", "MASTER_ERP, false", "MASTER_INNER, false",
+            "MASTER_NORMAL, true", "MASTER_ERP, true", "MASTER_INNER, true"
+    })
+    public void testExecute_subTableDifferentModuleAndBusiness(CodegenTemplateTypeEnum templateType, boolean cloudEnable) {
+        codegenEngine.setCloudEnable(cloudEnable);
         // 准备参数（主表：infra / demo）
         CodegenTableDO table = getTable("student")
                 .setFrontType(CodegenFrontTypeEnum.VUE3_ELEMENT_PLUS.getType())
@@ -58,7 +62,9 @@ public class CodegenEngineMasterSubPackageTest extends CodegenEngineAbstractTest
                 Arrays.asList(contactTable, teacherTable), Arrays.asList(contactColumns, teacherColumns));
 
         // 断言：子表 DO、Mapper 仍生成在主表的 module/businessName 下
-        String javaRoot = "yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/";
+        String javaRoot = cloudEnable
+                ? "yudao-module-infra/yudao-module-infra-server/src/main/java/cn/iocoder/yudao/module/infra/"
+                : "yudao-module-infra/src/main/java/cn/iocoder/yudao/module/infra/";
         for (String path : Arrays.asList("dal/dataobject/demo/InfraStudentContactDO.java",
                 "dal/dataobject/demo/InfraStudentTeacherDO.java",
                 "dal/mysql/demo/InfraStudentContactMapper.java",

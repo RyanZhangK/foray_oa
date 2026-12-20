@@ -7,6 +7,7 @@ import cn.hutool.core.lang.Assert;
 import cn.hutool.core.map.MapUtil;
 import cn.hutool.core.util.*;
 import cn.hutool.extra.spring.SpringUtil;
+import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.common.util.date.DateUtils;
@@ -35,6 +36,8 @@ import cn.iocoder.yudao.module.bpm.service.message.BpmMessageService;
 import cn.iocoder.yudao.module.bpm.service.message.dto.BpmMessageSendWhenTaskTimeoutReqDTO;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
+import cn.iocoder.yudao.module.system.api.notify.ForayNotifyEventApi;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import jakarta.annotation.Resource;
@@ -63,6 +66,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.*;
@@ -113,6 +117,9 @@ public class BpmTaskServiceImpl implements BpmTaskService {
     private AdminUserApi adminUserApi;
     @Resource
     private DeptApi deptApi;
+
+    @Autowired(required = false) // OA-18：可选依赖，未注册事件 API 的旧 BPM 单测不影响
+    private ForayNotifyEventApi forayNotifyEventApi;
 
     // ========== Query 查询相关方法 ==========
 
@@ -235,6 +242,7 @@ public class BpmTaskServiceImpl implements BpmTaskService {
     public PageResult<HistoricTaskInstance> getTaskDonePage(Long userId, BpmTaskPageReqVO pageVO) {
         HistoricTaskInstanceQuery taskQuery = historyService.createHistoricTaskInstanceQuery()
                 .finished() // 已完成
+                .taskTenantId(FlowableUtils.getTenantId())
                 .taskAssignee(String.valueOf(userId)) // 分配给自己
                 .includeTaskLocalVariables()
                 .orderByHistoricTaskInstanceEndTime().desc(); // 审批时间倒序
@@ -1158,6 +1166,55 @@ public class BpmTaskServiceImpl implements BpmTaskService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @DataPermission(enable = false) // 关闭数据权限，避免查询不到用户数据
+    public String handoverTask(Long operatorUserId, String taskId, Long assigneeUserId, String reason) {
+        // 1. 校验任务存在，且只允许 OA 业务单据（foray_*）的明确交接
+        Task task = validateTaskExists(taskId);
+        String processDefinitionKey = StrUtil.subBefore(task.getProcessDefinitionId(), ":", false);
+        if (!StrUtil.startWith(processDefinitionKey, "foray_")) {
+            throw exception(TASK_HANDOVER_FAIL_SCOPE);
+        }
+        // 租户一致性：显式租户的 task/process 必须属于当前租户且彼此一致；单组织下 Flowable 的中性租户（-1/0）视为未指定。
+        // 任何校验失败都在写入前拒绝（零评论、零改派），避免跨租户任务被本租户管理员交接。
+        Long currentTenantId = ForayTenantResolver.resolve();
+        ProcessInstance processInstance = processInstanceService.getProcessInstance(task.getProcessInstanceId());
+        Long taskTenantId = ForayTenantResolver.parseTenantId(task.getTenantId());
+        Long processTenantId = processInstance == null ? null : ForayTenantResolver.parseTenantId(processInstance.getTenantId());
+        if ((taskTenantId != null && !taskTenantId.equals(currentTenantId))
+                || (processTenantId != null && !processTenantId.equals(currentTenantId))
+                || (taskTenantId != null && processTenantId != null && !taskTenantId.equals(processTenantId))) {
+            throw exception(TASK_HANDOVER_FAIL_SCOPE);
+        }
+        // 2. 幂等：已经是目标处理人，不重复改派、不重复留痕
+        if (StrUtil.equals(task.getAssignee(), assigneeUserId.toString())) {
+            return task.getAssignee();
+        }
+        // 3. 仅在处理中的普通任务上交接：审批通过中（等待加签）或无人处理的任务不允许直接改派
+        Integer status = (Integer) task.getTaskLocalVariables().get(BpmnVariableConstants.TASK_VARIABLE_STATUS);
+        if (BpmTaskStatusEnum.APPROVING.getStatus().equals(status) || StrUtil.isBlank(task.getAssignee())) {
+            throw exception(TASK_HANDOVER_FAIL_NOT_RUNNING);
+        }
+        // 4. 接收人必须在当前租户、存在且启用；操作人同样校验
+        AdminUserRespDTO assigneeUser = adminUserApi.getUser(assigneeUserId).getCheckedData();
+        if (assigneeUser == null || !CommonStatusEnum.isEnable(assigneeUser.getStatus())) {
+            throw exception(TASK_HANDOVER_FAIL_ASSIGNEE);
+        }
+        AdminUserRespDTO operator = adminUserApi.getUser(operatorUserId).getCheckedData();
+        if (operator == null || !CommonStatusEnum.isEnable(operator.getStatus())) {
+            throw exception(TASK_HANDOVER_FAIL_SCOPE);
+        }
+        // 5. 留交接意见（不是审批意见），保留原处理人为 owner，改派处理人；不改流程状态
+        commentService.createComment(taskId, task.getProcessInstanceId(), BpmCommentTypeEnum.HANDOVER,
+                operator.getNickname(), assigneeUser.getNickname(), reason);
+        if (StrUtil.isEmpty(task.getOwner())) {
+            taskService.setOwner(taskId, task.getAssignee());
+        }
+        taskService.setAssignee(taskId, assigneeUserId.toString());
+        return task.getAssignee();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
     @DataPermission(enable = false) // 关闭数据权限，避免查询不到用户数据。相关案例：https://gitee.com/zhijiantianya/yudao-cloud/issues/ID1UYA
     public void moveTaskToEnd(String processInstanceId, String reason) {
         List<Task> taskList = getRunningTaskListByProcessInstanceId(processInstanceId, null, null);
@@ -1481,6 +1538,13 @@ public class BpmTaskServiceImpl implements BpmTaskService {
             return;
         }
 
+        // OA-18：foray 流程的待办提醒，与任务创建同事务落事件（投递在事务提交后）；事件 API 未装配时完全不触碰任务
+        if (forayNotifyEventApi != null) {
+            ForayBpmNotifySupport.publishTaskTodo(forayNotifyEventApi, processInstance.getProcessDefinitionKey(),
+                    processInstance.getId(), task.getId(), task.getName(), processInstance.getName(), task.getAssignee(),
+                    task.getTenantId());
+        }
+
         // 2. 任务前置通知
         if (ObjUtil.isNotNull(processDefinitionInfo.getTaskBeforeTriggerSetting())) {
             BpmModelMetaInfoVO.HttpRequestSetting setting = processDefinitionInfo.getTaskBeforeTriggerSetting();
@@ -1567,6 +1631,14 @@ public class BpmTaskServiceImpl implements BpmTaskService {
     @Override
     @DataPermission(enable = false) // 忽略数据权限，避免因为过滤，导致找不到候选人
     public void processTaskAssigned(Task task) {
+        // OA-18：转办/加签等处理人变化后，为新处理人登记待办（与任务创建同一事件键去重；流程名留空）。
+        // 事件 API 未装配（如旧 BPM 单测上下文）时不触碰 task，保持原行为。
+        if (forayNotifyEventApi != null) {
+            ForayBpmNotifySupport.publishTaskTodo(forayNotifyEventApi,
+                    ForayBpmNotifySupport.processKeyOfDefinition(task.getProcessDefinitionId()),
+                    task.getProcessInstanceId(), task.getId(), task.getName(), null, task.getAssignee(),
+                    task.getTenantId());
+        }
         // 发送通知。在事务提交时，批量执行操作，所以直接查询会无法查询到 ProcessInstance，所以这里是通过监听事务的提交来实现。
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 

@@ -27,4 +27,15 @@ public class NoticeRespVO {
     @Schema(description = "创建时间", requiredMode = Schema.RequiredMode.REQUIRED, example = "时间戳格式")
     private LocalDateTime createTime;
 
+    private Boolean important;
+    private Boolean pinned;
+    private java.time.LocalDateTime publishAt;
+    private java.util.List<Long> fileIds;
+    private Boolean archived;
+    private Boolean read;
+    private Boolean confirmed;
+    private Boolean canViewReceipts;
+    private java.util.List<Attachment> attachments;
+
+    public record Attachment(Long id, String name) {}
 }

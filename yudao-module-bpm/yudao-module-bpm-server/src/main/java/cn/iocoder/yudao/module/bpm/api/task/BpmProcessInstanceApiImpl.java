@@ -5,8 +5,11 @@ import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceCreateReqDTO;
 import cn.iocoder.yudao.module.bpm.api.task.dto.BpmProcessInstanceQueryRespDTO;
 import cn.iocoder.yudao.module.bpm.controller.admin.task.vo.instance.BpmProcessInstanceCancelReqVO;
 import cn.iocoder.yudao.module.bpm.framework.flowable.core.util.FlowableUtils;
+import cn.iocoder.yudao.framework.common.util.number.NumberUtils;
 import org.flowable.engine.history.HistoricProcessInstance;
+import org.flowable.task.api.Task;
 import cn.iocoder.yudao.module.bpm.service.task.BpmProcessInstanceService;
+import cn.iocoder.yudao.module.bpm.service.task.BpmTaskService;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -33,6 +36,9 @@ public class BpmProcessInstanceApiImpl implements BpmProcessInstanceApi {
 
     @Resource
     private BpmProcessInstanceService processInstanceService;
+
+    @Resource
+    private BpmTaskService taskService;
 
     @Override
     public CommonResult<String> createProcessInstance(Long userId, @Valid BpmProcessInstanceCreateReqDTO reqDTO) {
@@ -72,6 +78,17 @@ public class BpmProcessInstanceApiImpl implements BpmProcessInstanceApi {
         return success(instances.stream()
                 .filter(instance -> Objects.equals(instance.getTenantId(), tenantId))
                 .map(this::convert)
+                .collect(Collectors.toList()));
+    }
+
+    @Override
+    public CommonResult<List<Long>> getCurrentAssigneeUserIds(String processInstanceId) {
+        HistoricProcessInstance instance = processInstanceService.getHistoricProcessInstance(processInstanceId);
+        if (instance == null || !Objects.equals(instance.getTenantId(), FlowableUtils.getTenantId())) {
+            return success(List.of());
+        }
+        return success(taskService.getRunningTaskListByProcessInstanceId(processInstanceId, true, null).stream()
+                .map(Task::getAssignee).map(NumberUtils::parseLong).filter(Objects::nonNull).distinct()
                 .collect(Collectors.toList()));
     }
 

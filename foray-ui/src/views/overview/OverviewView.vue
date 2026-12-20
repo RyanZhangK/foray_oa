@@ -14,6 +14,7 @@
  *   - 隐藏/显示：卡片右上角「⋯」或页头「布局」；顺序与隐藏都持久化；「重置布局」需点两次确认。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import TodayActions from './TodayActions.vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -364,7 +365,7 @@ function onHandleDrop() {
 const router = useRouter()
 const userStore = useUserStore()
 
-const todoRange = ref<'week' | 'today'>('week')
+const todoRange = ref<'week' | 'today'>('today')
 const todoOptions = [
   { label: '本周', value: 'week' },
   { label: '今天', value: 'today' },
@@ -387,7 +388,7 @@ function goApprovalCenter() {
   void router.push({ path: '/procurement', query: { businessStatus: '1,2' } })
 }
 
-const now = new Date()
+const now = new Date(new Date().toLocaleString('sv-SE', {timeZone:'Asia/Shanghai'}).replace(' ', 'T'))
 const todayIso = toISODate(now)
 const weekStart = startOfWeek(now)
 const weekEnd = addDays(weekStart, 6)
@@ -576,15 +577,18 @@ async function loadProcurementTodo() {
   }
 }
 
+const newsError = ref(false)
 async function loadAnnouncements() {
   const token = begin('announcement')
   loading.value.announcement = true
+  newsError.value = false
   try {
     const data = await getAnnouncementsApi(3)
     if (token !== requestSeq.announcement) return
     announcements.value = data
   } catch (reason) {
     if (token !== requestSeq.announcement) return
+    newsError.value = true
     announcements.value = []
     failed('战队动态', reason)
   } finally {
@@ -1070,7 +1074,8 @@ const gridStyle = computed(() => {
       :notice="`${accountName}的账号，${formatWeekday(weekStart)}到${formatWeekday(weekEnd)}`"
     >
       <template #actions>
-        <RouterLink to="/attendance" class="overview__link">看考勤</RouterLink>
+        <TodayActions :today="todayIso" @punched="loadWeek" />
+        <RouterLink :to="{path:'/attendance',query:{weekStart:toISODate(weekStart)}}" class="overview__link">看本周缺口</RouterLink>
         <RouterLink to="/procurement" class="overview__link">看采购</RouterLink>
         <OverviewMenu scope="page" :hidden="layout.hidden" @toggle="toggleCard" @reset="resetLayout" />
       </template>
@@ -1497,8 +1502,9 @@ const gridStyle = computed(() => {
               />
             </span>
           </template>
+          <el-button v-if="newsError" @click="loadAnnouncements">公告加载失败 · 重试</el-button>
           <DsEmptyState
-            v-if="!newsItems.length"
+            v-else-if="!newsItems.length"
             icon="document"
             :title="loading.announcement ? '读取公告中…' : '暂无公告。'"
             description="系统公告发布后会出现在这里。"
@@ -1506,7 +1512,7 @@ const gridStyle = computed(() => {
           <ul v-else class="news">
             <li v-for="item in newsItems" :key="item.id" class="news__item">
               <span class="news__time">{{ item.time ? formatPublished(item.time) : '时间未知' }}</span>
-              <span class="news__text">{{ item.title }}</span>
+              <RouterLink class="news__text" :to="{path:'/notices',query:{id:item.id}}">{{ item.title }}</RouterLink>
             </li>
           </ul>
         </DsBentoCard>

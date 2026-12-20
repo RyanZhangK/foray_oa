@@ -21,6 +21,22 @@ export default tseslint.config(
     },
   },
   {
+    // tests/ 是 Node 跑的零依赖浏览器交互测试；只给需要的 Node 全局，不引入额外依赖
+    files: ['tests/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        Buffer: 'readonly',
+        process: 'readonly',
+        console: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+        URL: 'readonly',
+        URLSearchParams: 'readonly',
+        AbortController: 'readonly',
+      },
+    },
+  },
+  {
     rules: {
       // vue-tsc 已负责类型检查；这里只拦真问题
       '@typescript-eslint/no-explicit-any': 'error',

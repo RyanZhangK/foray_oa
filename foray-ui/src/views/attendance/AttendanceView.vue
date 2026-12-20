@@ -74,7 +74,11 @@ function onResize() {
   viewportWidth.value = window.innerWidth
 }
 
-const weekOffset = ref(0)
+import { useRouter, useRoute } from 'vue-router'
+const router = useRouter()
+const requested = String(useRoute().query.weekStart ?? '')
+const monday = new Date(`${requested}T00:00:00`)
+const weekOffset = ref(/^\d{4}-\d{2}-\d{2}$/.test(requested) && monday.getDay()===1 ? Math.round((monday.getTime()-startOfWeek(new Date()).getTime())/604800000):0)
 const loading = ref(false)
 const week = ref<AttendanceWeekVO | null>(null)
 /** 周数据加载失败过：区分"还没加载 / 真的没有"两种空态文案 */
@@ -406,6 +410,10 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
     ElMessage({ type: 'info', message: '那天不在本周里。切到对应的一周再补。', duration: 3000 })
     return
   }
+  if (!['manage', 'correct'].every(action => userStore.permissions.includes(`foray:attendance:punch:${action}`))) {
+    void router.push({path:'/requests', query:{date:workDate,weekStart:weekStartIso.value}})
+    return
+  }
   punchTarget.workDate = workDate
   punchTarget.punches = dayPunches
   punchDialogOpen.value = true
@@ -424,6 +432,7 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
       :notice="noticeText"
     >
       <template #actions>
+          <RouterLink :to="{path:'/requests',query:{weekStart:weekStartIso}}">请假与补卡申请</RouterLink>
         <DsSegmentedControl
           :model-value="weekOffset"
           :options="weekOptions"
@@ -441,6 +450,14 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
         </div>
       </template>
     </DsPageHeader>
+    <el-space v-if="!loading" wrap data-testid="settlement">
+      <span>实际 {{ formatRequiredMinutes(week?.actualMinutes) }}</span>
+      <span>有效 {{ formatRequiredMinutes(week?.effectiveMinutes) }}</span>
+      <span>目标 {{ formatRequiredMinutes(week?.targetMinutes) }}</span>
+      <span>缺口 {{ formatRequiredMinutes(week?.gapMinutes) }}</span>
+      <span>{{ week?.qualified == null ? '达标未知' : week.qualified ? '达标' : '未达标' }}</span>
+      <el-button link @click="loadWeek()">刷新结算</el-button>
+    </el-space>
 
     <AttendancePunchDialog
       v-model="punchDialogOpen"

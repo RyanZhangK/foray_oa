@@ -87,6 +87,8 @@ final class ForayAttendanceConvertSupport {
         respVO.setCaliberDesc(ForayAttendanceCaliber.CURRENT.getDesc());
         respVO.setRequiredHours(summary.threshold());
         respVO.setMetRequired(summary.ok());
+        // OA-11b：未结算预览也给出同一套三口径，避免「预览说达标、结算后变不达标」
+        ForayAttendanceWeekServiceImpl.applyMinutesCalibers(respVO, summary.totalMinutes(), requiredMinutes);
         respVO.setOnLeave(summary.onLeave());
         respVO.setLeaveDays(summary.leaveDays());
         respVO.setAnomalyDays(summary.anomalyCount());

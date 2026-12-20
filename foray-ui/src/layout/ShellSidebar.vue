@@ -42,6 +42,10 @@ const groups: NavGroup[] = [
     items: [
       { key: 'overview', label: '概览', to: '/overview', icon: 'overview' },
       { key: 'schedule', label: '日程', to: '/schedule', icon: 'schedule' },
+      { key: 'approvals', label: '审批', to: '/approvals', icon: 'procurement' },
+      { key: 'notices', label: '公告', to: '/notices', icon: 'overview' },
+      { key: 'members', label: '组织', to: '/members', icon: 'overview' },
+      { key: 'messages', label: '消息', to: '/messages', icon: 'overview' },
       { key: 'attendance', label: '考勤', to: '/attendance', icon: 'attendance' },
     ],
   },

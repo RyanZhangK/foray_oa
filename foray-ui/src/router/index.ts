@@ -19,6 +19,11 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/layout/AppShell.vue'),
     redirect: '/overview',
     children: [
+      { path: 'messages', component: () => import('@/views/work/MessagesView.vue'), meta: { title: '消息', nav: 'messages' } },
+      { path: 'members', component: () => import('@/views/work/MembersView.vue'), meta: { title: '组织', nav: 'members' } },
+      { path: 'requests', component: () => import('@/views/work/RequestsView.vue'), meta: { title: '假勤申请', nav: 'attendance' } },
+      { path: 'notices', component: () => import('@/views/work/NoticesView.vue'), meta: { title: '公告', nav: 'notices' } },
+      { path: 'approvals', component: () => import('@/views/work/ApprovalsView.vue'), meta: { title: '审批', nav: 'approvals' } },
       {
         path: 'overview',
         name: 'Overview',

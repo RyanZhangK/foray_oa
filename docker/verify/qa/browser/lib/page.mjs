@@ -259,6 +259,27 @@ export class Page {
     if (result !== 'clicked') throw new Error(`点击失败（${result}）：${selector}`)
   }
 
+  /** 点击第一个可见元素：跳过正在退场/隐藏的旧节点（如 Element Plus 旧弹窗） */
+  async clickVisible(selector) {
+    const result = await this.eval(
+      `(() => {
+        const el = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find((node) => {
+          if (!node.isConnected) return false;
+          const style = getComputedStyle(node);
+          if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') return false;
+          const rect = node.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+        if (!el) return 'missing';
+        if (el.disabled) return 'disabled';
+        el.scrollIntoView({ block: 'center', inline: 'center' });
+        el.click();
+        return 'clicked';
+      })()`,
+    )
+    if (result !== 'clicked') throw new Error(`点击可见元素失败（${result}）：${selector}`)
+  }
+
   /** 按文字点击：selector 找候选，文本规范化后精确相等 */
   async clickText(selector, text) {
     const result = await this.eval(

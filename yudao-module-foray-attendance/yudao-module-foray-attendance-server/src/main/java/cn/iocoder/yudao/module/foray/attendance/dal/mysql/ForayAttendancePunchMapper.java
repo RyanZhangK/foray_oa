@@ -5,6 +5,7 @@ import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.punch.vo.ForayAttendancePunchPageReqVO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendancePunchDO;
+import cn.iocoder.yudao.module.foray.attendance.enums.ForayAttendancePunchStatusEnum;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -40,6 +41,22 @@ public interface ForayAttendancePunchMapper extends BaseMapperX<ForayAttendanceP
         return selectOne(ForayAttendancePunchDO::getUserId, userId,
                 ForayAttendancePunchDO::getPunchTime, punchTime,
                 ForayAttendancePunchDO::getPunchType, punchType);
+    }
+
+    /**
+     * 查某用户某时刻某类型的<b>有效</b>（status=0）打卡：补卡申请提交与审批生效前的判重。
+     *
+     * <p>与 {@link #selectByUserIdAndPunchTimeAndPunchType} 的区别：后者不过滤状态（打卡幂等要覆盖已作废行），
+     * 这里只关心仍生效的打卡——已作废的记录不影响补卡。
+     */
+    default ForayAttendancePunchDO selectNormalByUserIdAndPunchTimeAndPunchType(Long userId, LocalDateTime punchTime,
+                                                                              Integer punchType) {
+        List<ForayAttendancePunchDO> list = selectList(new LambdaQueryWrapperX<ForayAttendancePunchDO>()
+                .eq(ForayAttendancePunchDO::getUserId, userId)
+                .eq(ForayAttendancePunchDO::getPunchTime, punchTime)
+                .eq(ForayAttendancePunchDO::getPunchType, punchType)
+                .eq(ForayAttendancePunchDO::getStatus, ForayAttendancePunchStatusEnum.NORMAL.getStatus()));
+        return list == null || list.isEmpty() ? null : list.get(0);
     }
 
     /**

@@ -16,8 +16,31 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+. "$ROOT_DIR/docker/verify/guard.sh"
 ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env.qa}"
 PROJECT="${COMPOSE_PROJECT_NAME:-${PROJECT:-foray-qa}}"
+# 防误连生产/NAS：QA 入口只接受隔离 Compose 项目与 QA env 文件（不打印文件内容）。
+env_base="$(basename "$ENV_FILE")"
+env_real_base="$(basename "$(readlink -f "$ENV_FILE" 2>/dev/null || printf '%s' "$ENV_FILE")")"
+case "$env_base" in
+  .env|.env.nas)
+    echo "FATAL: 拒绝在 QA 入口使用生产环境文件（ENV_FILE 必须是隔离的 .env.qa/.env.verify）" >&2
+    exit 1
+    ;;
+esac
+case "$env_real_base" in
+  .env|.env.nas)
+    echo "FATAL: 拒绝在 QA 入口使用指向生产环境的 ENV_FILE 符号链接" >&2
+    exit 1
+    ;;
+esac
+case "$PROJECT" in
+  foray-qa*|foray-verify*) ;;
+  *)
+    echo "FATAL: 拒绝运行：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离的 foray-qa*/foray-verify* 项目" >&2
+    exit 1
+    ;;
+esac
 EVIDENCE_DIR="${EVIDENCE_DIR:-$ROOT_DIR/artifacts/qa}"
 mkdir -p "$EVIDENCE_DIR"
 EVIDENCE_DIR="$(cd "$EVIDENCE_DIR" && pwd)"
@@ -39,10 +62,23 @@ fail() { log "FAIL: $*"; exit 1; }
 cd "$ROOT_DIR"
 
 # 只加载隔离 env 文件；不 echo、不 set -x，避免口令进入日志。
+ENV_FILE_BEFORE="$ENV_FILE"
+ENV_REAL_BEFORE="$(readlink -f "$ENV_FILE")"
+PROJECT_BEFORE="$PROJECT"
+COMPOSE_PROJECT_BEFORE="${COMPOSE_PROJECT_NAME:-}"
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 set +a
+# 隔离 env 文件不得改写控制变量，否则 compose -p / 证据路径会被重定向到生产或其它栈。
+if [ "${ENV_FILE:-}" != "$ENV_FILE_BEFORE" ] || [ "$(readlink -f "${ENV_FILE:-}" 2>/dev/null || true)" != "$ENV_REAL_BEFORE" ] \
+    || [ "${PROJECT:-}" != "$PROJECT_BEFORE" ] || [ "${COMPOSE_PROJECT_NAME:-}" != "$COMPOSE_PROJECT_BEFORE" ]; then
+  fail "ENV_FILE 不得改写 ENV_FILE/PROJECT/COMPOSE_PROJECT_NAME 隔离控制变量"
+fi
+PROJECT="$PROJECT_BEFORE"
+COMPOSE_PROJECT_NAME="$PROJECT"
+export PROJECT COMPOSE_PROJECT_NAME
+export QA_DB_HOST=127.0.0.1
 
 SERVER_PORT="${FORAY_SERVER_PORT:-48080}"
 HTTP_PORT="${FORAY_HTTP_PORT:-18080}"
@@ -53,6 +89,8 @@ FORAY_API_URL="${FORAY_API_URL:-http://127.0.0.1:${SERVER_PORT}}"
 FORAY_UI_URL="${FORAY_UI_URL:-http://127.0.0.1:${HTTP_PORT}}"
 FORAY_API_URL="${FORAY_API_URL%/}"
 FORAY_UI_URL="${FORAY_UI_URL%/}"
+foray_guard_loopback_url "$FORAY_API_URL" "FORAY_API_URL" || fail "QA 后端只能是本机回环地址"
+foray_guard_loopback_url "$FORAY_UI_URL" "FORAY_UI_URL" || fail "QA 前端只能是本机回环地址"
 export FORAY_API_URL FORAY_UI_URL
 export QA_API_BASE="${FORAY_API_URL}/admin-api"
 
@@ -185,6 +223,19 @@ else
   log "第一阶段 API/DB 存在失败（exit=$API_RC）；ready 标志已就绪，继续收集浏览器诊断（最终仍将失败）"
 fi
 
+oa_api() {
+  TZ=Asia/Shanghai QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" python3 "$ROOT_DIR/docker/verify/qa/api/$1.py" "${@:2}"
+}
+if [[ ${GITHUB_REF_NAME:-} == verify/issue-6-* ]]; then
+  export OA_QA=true
+  oa_api oa_migrations
+  oa_api oa08 before
+  oa_api oa10 before || API_RC=1
+  oa_api oa11a before || API_RC=1
+  oa_api oa11b before || API_RC=1
+  oa_api oa15 before || API_RC=1
+  oa_api oa18 before || API_RC=1
+fi
 log "第二阶段：浏览器页面验收（$BROWSER_RUNNER）"
 set +e
 QA_EVIDENCE_DIR="$EVIDENCE_DIR/browser" \
@@ -205,4 +256,13 @@ if [ "$API_RC" -ne 0 ] || [ "$BROWSER_RC" -ne 0 ]; then
   fail "QA 未全部通过（api exit=$API_RC, browser exit=$BROWSER_RC）；证据已保留"
 fi
 
+if [[ ${OA_QA:-} == true ]]; then
+  oa_api oa08 after
+  oa_api oa09
+  oa_api oa10 after
+  oa_api oa11b after
+  oa_api oa15 after
+  oa_api oa18 after
+  oa_api oa11a after
+fi
 log "QA 全部通过（api + browser）"
