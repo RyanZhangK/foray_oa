@@ -12,7 +12,7 @@
 import { get } from './request'
 import { getMyWeekApi, type AttendanceWeekVO } from './attendance'
 import { getProcurementPageApi } from './procurement'
-import { getSchedulePageApi, type PageResult, type ScheduleVO } from './schedule'
+import { getSchedulesByUserApi, type PageResult, type ScheduleRangeParams, type ScheduleVO } from './schedule'
 import { getUserSimpleListApi, type UserSimpleVO } from './user'
 import { normalizeDate, normalizeDateTime } from '@/utils/normalize-time'
 
@@ -28,40 +28,29 @@ export interface BpmTodoTaskVO {
   assigneeUser?: { id: number; nickname?: string }
 }
 
-export function getTodoPageApi(params: { pageNo: number; pageSize: number }) {
+export function getTodoPageApi(params: {
+  pageNo: number
+  pageSize: number
+  processDefinitionKey?: string
+}) {
   return get<PageResult<BpmTodoTaskVO>>('/bpm/task/todo-page', { ...params })
 }
 
 /**
- * 当前登录用户自己的 BPM 待办数（/bpm/task/todo-page 的 total）。
+ * 当前登录用户自己的待办数（/bpm/task/todo-page 的 total）。
  *
- * 实测这个数对 admin 恒为 0：采购起流程后待办派给「部门负责人」（本期是 104 测试号），
- * 而 admin 是超管不走审批。所以它**不适合**单独当「待我审批」展示（显示 0 是真实但无用的），
- * 首页用下面的 getApprovalInFlightApi（审批中单据数）作为对外口径，
- * 这里保留函数供「我的待办」这类以登录人身份为准的入口使用。
+ * 传入 `processDefinitionKey` 可只统计某条流程；首页 / 采购页的「待我审批」统一传
+ * `foray_procurement`（本人采购待办，契约 §6.3），不能拿全部 BPM 待办冒充采购待办。
+ * 失败或 total 缺失时**抛错**（由页面显示「—」），不回落 0。
  */
-export async function getMyTodoCountApi(): Promise<number> {
-  const page = await getTodoPageApi({ pageNo: 1, pageSize: 1 })
-  return typeof page?.total === 'number' ? page.total : 0
-}
-
-/**
- * 采购「在途」单据数：businessStatus=1（已提交）+ businessStatus=2（审批中）。
- *
- * 口径与首页「采购在途」卡片一致（两者都显示在途单据，点进去是同一批）。
- * 为什么 businessStatus=2 实测恒为 0：yudao 的 BPM 只在流程**结束**时才投递
- * BpmProcessInstanceStatusEvent（BpmProcessInstanceServiceImpl#processProcessInstanceCompleted），
- * 发起后停在「部门负责人审批」这类用户任务上时不会有 RUNNING 事件，所以采购单会一直停在
- * SUBMITTED(1)，直到 APPROVE/REJECT/CANCEL 一次写到底。这是后端已知行为，不是前端 bug；
- * 连 2 一起数，等后端补上 RUNNING 事件（或改成按 bpm/process-instance 查）时数字会自动正确。
- */
-export async function getApprovalInFlightApi(): Promise<number> {
-  const [submitted, approving] = await Promise.all([
-    getProcurementPageApi({ pageNo: 1, pageSize: 1, businessStatus: 1 }),
-    getProcurementPageApi({ pageNo: 1, pageSize: 1, businessStatus: 2 }),
-  ])
-  const total = (page: { total?: number } | null | undefined) => (typeof page?.total === 'number' ? page.total : 0)
-  return total(submitted) + total(approving)
+export async function getMyTodoCountApi(processDefinitionKey?: string): Promise<number> {
+  const page = await getTodoPageApi({
+    pageNo: 1,
+    pageSize: 1,
+    ...(processDefinitionKey ? { processDefinitionKey } : {}),
+  })
+  if (typeof page?.total !== 'number') throw new Error('待办总数缺失')
+  return page.total
 }
 
 /* ── 系统公告（战队动态卡片） ─────────────────────────────────────────── ─ */
@@ -113,19 +102,31 @@ export interface OverviewSchedule {
   endTime: string
   /** 开始时刻的毫秒值；为 null 表示排在最后 */
   sortAt: number | null
+  /** 开始时刻毫秒值（区间重叠/提醒判断用）；null = 时间不可用，不参与窗口卡片 */
+  startMs: number | null
+  /** 结束时刻毫秒值（含）；null = 时间不可用 */
+  endMs: number | null
   startDateTime: string
   status: number
   displayStatus?: string
   allDay: boolean
 }
 
+function dayMsOf(value: string): number | null {
+  if (!value) return null
+  const ms = new Date(value.replace(' ', 'T')).getTime()
+  return Number.isNaN(ms) ? null : ms
+}
+
 /**
  * 把一条 ScheduleVO 的开始时间收敛成「日期 + 时刻」。
  *
- * 后端实测 list-by-time-range **不回填 startDate / startAt**（都是 null），
- * 只有 startTime（"2026-12-04 09:00:00"）有值；老数据可能只有 startDate，新格式可能给 startAt。
+ * 后端不回填 startDate / startAt（都是 null），真正可信的是 startTime（"2026-12-04 09:00:00"）；
+ * 老数据可能只有 startDate，新格式可能给 startAt。
  * 回退顺序：startDate → startAt 的日期 → startTime 的日期；三者都没有 → null（不猜今天）。
  * 时刻：startAt → startTime；整日日程（allDay / precision=1）不显示时刻。
+ * endMs 取 endTime/endAt 的完整日期时刻（不是只取时刻），缺失时退回 endDate 的 23:59:59，
+ * 再没有就与 begin 相同（点事件）。
  */
 export function toOverviewSchedule(vo: ScheduleVO): OverviewSchedule {
   const fromStartDate = normalizeDate(vo.startDate)
@@ -134,8 +135,15 @@ export function toOverviewSchedule(vo: ScheduleVO): OverviewSchedule {
   const date = fromStartDate || startAt.slice(0, 10) || startTime.slice(0, 10) || ''
   const allDay = Boolean(vo.allDay) || vo.precision === 1
   const clock = (startAt || startTime).slice(11, 16)
-  const endClock = normalizeDateTime(vo.endTime || vo.endAt).slice(11, 16)
+  const endRaw = normalizeDateTime(vo.endTime || vo.endAt)
+  const endClock = endRaw.slice(11, 16)
   const sortAt = date ? new Date(`${date}T${clock || '00:00'}`).getTime() : Number.NaN
+  const endDate = normalizeDate(vo.endDate)
+  const startMs = Number.isNaN(sortAt) ? null : sortAt
+  const endMs =
+    dayMsOf(endRaw) ??
+    (endDate ? dayMsOf(`${endDate} 23:59:59`) : null) ??
+    startMs
   const result: OverviewSchedule = {
     id: vo.id,
     name: vo.name || '未命名日程',
@@ -143,6 +151,8 @@ export function toOverviewSchedule(vo: ScheduleVO): OverviewSchedule {
     time: allDay ? '' : clock,
     endTime: allDay || endClock === clock ? '' : endClock,
     sortAt: Number.isNaN(sortAt) ? null : sortAt,
+    startMs,
+    endMs,
     startDateTime: date && clock ? `${date}T${clock}:00` : '',
     status: vo.status,
     displayStatus: vo.displayStatus,
@@ -156,17 +166,15 @@ export function toOverviewSchedule(vo: ScheduleVO): OverviewSchedule {
 }
 
 /**
- * 首页日程的取数口径：**分页列表（/foray/schedule/page），不是 list-by-time-range**。
+ * 首页日程的取数口径：**区间接口（list-by-user-and-period）**，不再用分页接口的最近 N 条。
  *
- * 为什么换：后端 list-by-time-range 用 startDate/endDate 过滤，而 create 接口没落这两个字段
- * （实测 startDate 恒 null），于是「刚建的日程在区间查询里查不到」。这是后端现状，本期不改。
- * 分页接口实测按 createTime desc 返回全部可见日程（"最近创建的在前"），首页要的是
- * 「本周待办 / 最近提醒」这种一眼能用的列表，用它就不会被上面这个缺陷卡住。
- * 排序（按开始时间）与「本周 / 今天」筛选都在页面侧做，见 OverviewView。
+ * 契约 §6.1：userId 缺省 = 当前登录用户；时间格式 `yyyy-MM-dd HH:mm:ss`；结果含
+ * 负责人/参与人（role 1,2）可见的日程，已取消(status=2)由后端排除。首页的「本周 / 今天 /
+ * 最近提醒」各自传自己的窗口，不靠「最近 50 条」碰运气。
  */
-export async function getRecentSchedulesApi(pageSize: number): Promise<OverviewSchedule[]> {
-  const page = await getSchedulePageApi({ pageNo: 1, pageSize })
-  return (page?.list ?? []).map(toOverviewSchedule)
+export async function getOverviewSchedulesApi(params: ScheduleRangeParams): Promise<OverviewSchedule[]> {
+  const list = await getSchedulesByUserApi(undefined, params)
+  return (Array.isArray(list) ? list : []).map(toOverviewSchedule)
 }
 
 /* ── 采购在途 ─────────────────────────────────────────────────────────── ─ */
@@ -185,20 +193,24 @@ export interface OverviewProcurement {
 export type InFlightProcurement = OverviewProcurement & { businessStatus: 1 | 2 }
 
 export async function getInFlightProcurementsApi(limit: number): Promise<InFlightProcurement[]> {
-  // 首页最多显示 4 条，两个在途状态各取一些再合并，避免一页里全是同一状态被截掉
-  const [submitted, approving] = await Promise.all([
-    getProcurementPageApi({ pageNo: 1, pageSize: limit, businessStatus: 1 }),
-    getProcurementPageApi({ pageNo: 1, pageSize: limit, businessStatus: 2 }),
-  ])
+  // 一次请求：businessStatuses=1&businessStatuses=2（重复 key，服务端 IN + 按 id 倒序分页）。
+  // 不再分状态各拉一页再在前端合并 —— 那会漏掉 id 更小的单子，首页条数也和统计对不上。
+  const page = await getProcurementPageApi({
+    pageNo: 1,
+    pageSize: limit,
+    businessStatuses: [1, 2],
+  })
   // createTime 后端口径：以前是毫秒数字，现在（@JsonFormat）是 "2026-12-03 22:09:33" 字符串。
   // 两种都要能吃：页面只在 normalize 之后取值，模板里不再直接碰原始字段。
-  return [...(submitted?.list ?? []), ...(approving?.list ?? [])].map((item) => ({
-    id: item.id,
-    applicationNo: item.applicationNo,
-    totalAmount: item.totalAmount,
-    businessStatus: (item.businessStatus === 2 ? 2 : 1) as 1 | 2,
-    createTime: normalizeDateTime(item.createTime),
-  }))
+  return (page?.list ?? [])
+    .filter((item) => item.businessStatus === 1 || item.businessStatus === 2)
+    .map((item) => ({
+      id: item.id,
+      applicationNo: item.applicationNo,
+      totalAmount: item.totalAmount,
+      businessStatus: (item.businessStatus === 2 ? 2 : 1) as 1 | 2,
+      createTime: normalizeDateTime(item.createTime),
+    }))
 }
 
 /* ── 用户昵称 ─────────────────────────────────────────────────────────── ─ */

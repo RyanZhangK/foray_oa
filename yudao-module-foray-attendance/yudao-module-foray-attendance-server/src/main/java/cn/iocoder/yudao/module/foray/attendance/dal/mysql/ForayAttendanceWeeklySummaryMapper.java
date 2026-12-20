@@ -169,4 +169,16 @@ public interface ForayAttendanceWeeklySummaryMapper extends BaseMapperX<ForayAtt
                 .eq(ForayAttendanceWeeklySummaryDO::getWeekStartDate, weekStart));
     }
 
+
+    /**
+     * 查询区间内「已有结算版本」的用户周去重集合（供规则变更后做有界变更重算）。
+     *
+     * <p>只取 user_id + week_start_date，按从新到旧、用户升序稳定输出。
+     */
+    @Select("SELECT DISTINCT user_id, week_start_date FROM foray_attendance_weekly_summary "
+            + "WHERE week_start_date >= #{from} AND week_start_date <= #{to} "
+            + "ORDER BY week_start_date DESC, user_id ASC")
+    List<ForayAttendanceWeeklySummaryDO> selectSettledUserWeeks(@Param("from") LocalDate from,
+                                                                 @Param("to") LocalDate to);
+
 }

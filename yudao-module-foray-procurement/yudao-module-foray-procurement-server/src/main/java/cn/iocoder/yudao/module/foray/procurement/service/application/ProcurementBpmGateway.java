@@ -1,6 +1,8 @@
 package cn.iocoder.yudao.module.foray.procurement.service.application;
 
+import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.datapermission.core.util.DataPermissionUtils;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
@@ -13,6 +15,8 @@ import cn.iocoder.yudao.module.foray.procurement.enums.ProcurementBusinessStatus
 import cn.iocoder.yudao.module.foray.procurement.enums.ProcurementProcessConstants;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
+import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
+import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -55,6 +59,8 @@ public class ProcurementBpmGateway {
     @Resource
     private DeptApi deptApi;
     @Resource
+    private AdminUserApi adminUserApi;
+    @Resource
     private ProcurementApplicationDbAccess applicationDbAccess;
 
     /**
@@ -91,11 +97,27 @@ public class ProcurementBpmGateway {
      */
     @Transactional(rollbackFor = Exception.class)
     public String startProcess(ProcurementApplicationDO application, Long leaderUserId) {
-        // 审批人必须明确：不能依赖 BPM 的「空处理策略」，否则无负责人的部门会把申请晾在审批中
-        Long effectiveLeader = leaderUserId != null ? leaderUserId : resolveDeptLeader(application.getDeptId(), application.getStartUserId());
+        // 审批人必须明确：不能依赖 BPM 的「空处理策略」，否则无负责人的部门会把申请晾在审批中。
+        // 审批人由服务端基于已持久化的申请解析/校验，绝不信任客户端传入的任何审批人字段；
+        // 解析结果写入流程变量 deptLeaderUserId，BPMN 的 EXPRESSION(60) 候选策略只消费该变量。
+        Long startUserId = application.getStartUserId();
+        Long effectiveLeader = leaderUserId;
+        if (effectiveLeader != null && effectiveLeader.equals(startUserId)) {
+            // 自审防护：已持久化的负责人可能因部门负责人变更而等于发起人本人，此时走部门→上级回退
+            effectiveLeader = resolveDeptLeader(application.getDeptId(), startUserId);
+        }
         if (effectiveLeader == null) {
-            log.error("[startProcess][申请({}) 找不到部门负责人，拒绝发起]", application.getApplicationNo());
-            throw exception(APPLICATION_NO_DEPT_LEADER);
+            effectiveLeader = resolveDeptLeader(application.getDeptId(), startUserId);
+        }
+        if (effectiveLeader == null || effectiveLeader.equals(startUserId)) {
+            log.error("[startProcess][申请({}) 找不到非本人部门负责人，拒绝发起]", application.getApplicationNo());
+            throw exception(APPLICATION_NO_DEPT_LEADER, application.getApplicationNo());
+        }
+        // 负责人必须是存在且启用的用户；停用/删除用户后旧的负责人候选不能继续把流程指派成无人可审
+        if (!isValidLeader(effectiveLeader)) {
+            log.error("[startProcess][申请({}) 负责人({}) 不存在或已停用，拒绝发起]",
+                    application.getApplicationNo(), effectiveLeader);
+            throw exception(APPLICATION_NO_DEPT_LEADER, application.getApplicationNo());
         }
         // 必须是可变 Map：BpmProcessInstanceServiceImpl#createProcessInstance0 会往里
         // put START_USER_ID / 流程实例状态等系统变量，并调用 filterProcessInstanceFormVariable 做 remove；
@@ -185,10 +207,42 @@ public class ProcurementBpmGateway {
         return amount == null ? "0.00" : amount.toPlainString();
     }
 
+    /**
+     * 审批人解析专用部门查询。
+     *
+     * <p>申请人、部门编号均取自已持久化的采购申请记录（服务端可信字段），解析结果只用于写入流程变量，
+     * 不向调用方返回部门数据；因此不应受当前登录用户的数据范围（data_scope）影响。若携带调用者行级权限，
+     * SELF（仅本人，如无角色用户或 data_scope=5）在部门表上既非部门可见也非本人数据，条件退化为
+     * WHERE null = null 而查不到任何部门，导致审批人解析失败。
+     *
+     * <p>这里只对本次内部部门查询使用 {@link DataPermissionUtils#executeIgnore} 关闭数据权限：
+     * <ul>
+     *   <li>租户上下文仍由 {@link TenantUtils#execute} 固定为当前租户，部门查询按租户过滤；</li>
+     *   <li>登录身份（login-user 请求头）不变，沿用原有授权与 Feign RPC 调用身份；</li>
+     *   <li>单体的本地 Feign 链路上 {@code DataPermissionRequestInterceptor} 会透传
+     *       {@code data-permission-enable=false}，对端 {@code DataPermissionRpcWebFilter} 仅对
+     *       {@code /rpc-api/**} 生效，故 {@code DeptApiImpl} 无需也不得全局放开。</li>
+     * </ul>
+     */
+    private boolean isValidLeader(Long userId) {
+        try {
+            CommonResult<AdminUserRespDTO> result = DataPermissionUtils.executeIgnore(() ->
+                    TenantUtils.execute(TenantContextHolder.getTenantId(), () -> adminUserApi.getUser(userId)));
+            if (result == null || result.isError() || result.getData() == null) {
+                return false;
+            }
+            // 只有明确启用（status=0）的负责人才有效；状态为空/未知同样视为无效（fail closed）
+            return CommonStatusEnum.isEnable(result.getData().getStatus());
+        } catch (Exception ex) {
+            log.warn("[isValidLeader][用户({}) 查询失败，拒绝发起]", userId, ex);
+            return false;
+        }
+    }
+
     private DeptRespDTO getDept(Long deptId) {
         try {
-            CommonResult<DeptRespDTO> result = TenantUtils.execute(TenantContextHolder.getTenantId(),
-                    () -> deptApi.getDept(deptId));
+            CommonResult<DeptRespDTO> result = DataPermissionUtils.executeIgnore(() ->
+                    TenantUtils.execute(TenantContextHolder.getTenantId(), () -> deptApi.getDept(deptId)));
             return result != null && !result.isError() ? result.getData() : null;
         } catch (Exception ex) {
             log.warn("[getDept][部门({}) 查询失败，审批人回退为空]", deptId, ex);

@@ -40,12 +40,12 @@ export function boardKeyOf(status: ProcurementStatus): string {
  * 名字按后端枚举取：2 = APPROVING「审批中」，3 = APPROVED「已审批」，
  * 原来的「已通过」既与后端不符、又和「审批中」字面撞车。
  *
- * filter 的取值形态（决定发几个请求）：
- *   - 'all'         → 不带 businessStatus，一次请求；
- *   - '1'           → 单值，一次 `?businessStatus=1`；
- *   - 'in-flight'   → 多值组合(1 已提交 + 2 审批中)，**分别**请求后合并（见 MULTI_STATUS_FILTERS）。
- * 多值不能用逗号（后端 Integer 转换直接 400）也不能重复 key（Spring 只认第一个，实测
- * `?businessStatus=2&businessStatus=1` 返回的仍是 status=2 的单据），所以只能拆成多次单值请求。
+ * filter 的取值形态（决定 page 请求的 status 参数，始终一次请求）：
+ *   - 'all'         → 不带状态参数；
+ *   - '1'           → 单值 `?businessStatus=1`（或 businessStatuses=[1]）；
+ *   - 'in-flight'   → 多值组合(1 已提交 + 2 审批中) → `?businessStatuses=1&businessStatuses=2`
+ *                     （重复 key，服务端按 IN 过滤并分页，见 MULTI_STATUS_FILTERS 与 api/procurement.ts）。
+ * 逗号拼串后端 Integer 转换会 400；多值必须走 businessStatuses 重复 key，不能拆成多次请求再前端拼页。
  */
 export const STATUS_FILTERS: { label: string; value: string }[] = [
   { label: '全部', value: 'all' },
@@ -61,8 +61,8 @@ export const STATUS_FILTERS: { label: string; value: string }[] = [
 ]
 
 /**
- * 多值筛选（一个筛选项 = 多个 businessStatus）。后端只吃单值，所以调用方要对数组里
- * **每个状态各发一次单值请求**，再把 list 合并、total 相加。
+ * 多值筛选（一个筛选项 = 多个 businessStatus）。调用方把数组放进
+ * `businessStatuses` 一次 page 请求交给服务端 IN 过滤 + 分页，前端不合并、不相加 total。
  * 首页「审批在途」深链 `?businessStatus=1,2` 落到这里（见 normalizeStatusFilter）。
  */
 export const MULTI_STATUS_FILTERS: Record<string, ProcurementStatus[]> = {

@@ -32,8 +32,11 @@ public class ProcurementApplicationPageReqVO extends PageParam {
     @Schema(description = "一级分类", example = "标准件")
     private String category1;
 
-    @Schema(description = "业务状态", example = "0")
+    @Schema(description = "业务状态（旧客户端单值参数）", example = "0")
     private Integer businessStatus;
+
+    @Schema(description = "业务状态列表（多选，0..7；运行时保持兼容）", example = "1,2")
+    private java.util.List<Integer> businessStatuses;
 
     @Schema(description = "发起人用户编号", example = "1024")
     private Long startUserId;

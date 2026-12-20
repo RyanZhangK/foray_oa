@@ -9,12 +9,14 @@
  *   - 新建表单：明细行 + 自动合计 + 预估单号（真号由服务端生成）。
  *
  * 数据口径（全部来自后端，前端不编造任何状态）：
- *   - 列表 GET /foray/procurement/application/page；
+ *   - 列表 GET /foray/procurement/application/page：单次请求 + 服务端分页（pageNo/pageSize），
+ *     多状态用 `businessStatuses=1&businessStatuses=2` 重复 key；前端不拼页；
+ *   - 概览统计 GET /foray/procurement/application/statistics：一次聚合，金额为服务端字符串；
  *   - 动作 submit/cancel/purchase/close/delete 走真实接口，成功一律 `await reload()` 以服务端为准，
  *     不在本地猜状态（patchLocal）；
  *   - 新建并提交 = create → submit（提交返回流程实例 ID），两步都成功才算成功；
  *   - 审批轨迹 = 流程实例 + 任务列表；人名 = /system/user/simple-list；
- *   - 「待我审批」= /bpm/task/todo-page 的 total。
+ *   - 「待我审批」= /bpm/task/todo-page 的 total（限采购流程 processDefinitionKey）。
  * 状态色只来自 status.ts 的 procurementToneOf（蓝=在走流程、绿=通过/已采购、红=驳回、中性=草稿/归档）。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -33,11 +35,14 @@ import {
   deleteProcurementApi,
   getProcurementApi,
   getProcurementPageApi,
+  getProcurementStatisticsApi,
   purchaseProcurementApi,
   submitProcurementApi,
   updateProcurementApi,
   type ProcurementApplicationSaveVO,
   type ProcurementApplicationVO,
+  type ProcurementPageParams,
+  type ProcurementStatisticsVO,
   type ProcurementUpdateStatusReqVO,
 } from '@/api/procurement'
 import { getTodoTaskPageApi } from '@/api/bpm'
@@ -54,14 +59,15 @@ import {
   leaderTextOf,
   normalizeStatusFilter,
   statusesOfFilter,
-  totalOf,
   type ProcurementActionKey,
 } from './helpers'
 import type { ProcurementStatus } from '@/api/procurement'
 import { loadApprovalSteps, type ApprovalStep } from './approval'
 
-/** 列表一次拉取的条数（后端 page 上限 100；当前单据量远小于此） */
-const PAGE_SIZE = 50
+/** 每页条数：服务端分页（后端 page 上限 100），前端不拼页 */
+const PAGE_SIZE = 20
+/** 采购流程的 BPM 流程定义 key（待我审批只统计本人、仅采购流程的待办） */
+const PROCUREMENT_PROCESS_KEY = 'foray_procurement'
 
 const viewportWidth = ref(window.innerWidth)
 function onResize() {
@@ -102,58 +108,78 @@ const layout = computed(() => {
 
 const filteredRows = computed(() => records.value)
 
-/** 多值筛选（如「在途」= 已提交 + 审批中）说明：数字来自各单值请求 total 之和，列表只展示前 N 条 */
+/** 多值筛选（如「在途」= 已提交 + 审批中）说明：一次 page 请求带 businessStatuses 重复 key，服务端分页 */
 const multiStatusNote = computed(() => {
   const statuses = statusesOfFilter(filter.value)
-  return statuses.length > 1 ? `合计 ${statuses.length} 个状态，列表最多显示前 ${PAGE_SIZE} 条` : ''
+  return statuses.length > 1 ? `合计 ${statuses.length} 个状态，按单号倒序分页` : ''
 })
 
 /**
- * 各状态的真实条数：对每个 businessStatus 各发一次 page?pageSize=1 取 total。
- * 概览四个数字全部来自后端 total（不是本地数组过滤），所以「在途」= 已提交 + 审批中
- * 与首页「审批在途」是同一口径（1+2），两边不会对不上。任何一项失败保持 0，不编造。
+ * 顶部统计（一次聚合请求，契约 §6.3）：
+ *   - 「在途」「待我改」「已审批及以后」及金额全部来自 GET /foray/procurement/application/statistics；
+ *     在途 = 1 已提交 + 2 审批中，已审批及以后 = 3/6/7，金额是服务端 BigDecimal 合计的字符串；
+ *   - 不再对 8 个状态各发一次 page?pageSize=1，也不在前端把当前页金额相加；
+ *   - 取不到 = 未知：显示「—」+ 重试，不拿 0 冒充真实值。
  */
-const statusTotals = ref<Record<number, number>>({})
-/** 概览数字取数失败：页面上如实显示「—」，不显示 0 冒充真实值 */
-const statusTotalsFailed = ref(false)
+const procurementStats = ref<ProcurementStatisticsVO | null>(null)
+const statsError = ref('')
+let statsToken = 0
 
-async function loadStatusTotals() {
-  const codes: ProcurementStatus[] = [0, 1, 2, 3, 4, 5, 6, 7]
-  const results = await Promise.allSettled(
-    codes.map((code) => getProcurementPageApi({ pageNo: 1, pageSize: 1, businessStatus: code })),
-  )
-  const next: Record<number, number> = {}
-  results.forEach((result, index) => {
-    next[codes[index]] = result.status === 'fulfilled' ? (result.value.total ?? 0) : 0
-  })
-  statusTotals.value = next
-  statusTotalsFailed.value = results.some((result) => result.status === 'rejected')
+async function loadStats() {
+  const token = ++statsToken
+  statsError.value = ''
+  try {
+    const data = await getProcurementStatisticsApi()
+    if (token !== statsToken) return
+    procurementStats.value = data
+  } catch (error) {
+    if (token !== statsToken) return
+    procurementStats.value = null
+    statsError.value = errorText(error)
+  }
 }
 
-const totalOfStatus = (code: number) => statusTotals.value[code] ?? 0
-/** 在途 = 已提交(1) + 审批中(2)：与后端两个状态各一次的 total 之和 */
-const inFlightCount = computed(() => totalOfStatus(1) + totalOfStatus(2))
-const rejectedCount = computed(() => totalOfStatus(4))
-const draftCount = computed(() => totalOfStatus(0))
-/** 已审批及以后（3 已审批 / 6 已采购 / 7 已关闭）的金额：仍按当前页数据汇总，条数用 total */
-const approvedCount = computed(() => totalOfStatus(3) + totalOfStatus(6) + totalOfStatus(7))
-const approvedAmount = computed(() =>
-  records.value
-    .filter((r) => r.businessStatus === 3 || r.businessStatus === 6 || r.businessStatus === 7)
-    .reduce((sum, r) => sum + totalOf(r), 0),
-)
+/** 某个业务状态的条数；枚举缺失/统计未取到返回 null（未知），不回落 0 */
+function statCount(code: ProcurementStatus): number | null {
+  const item = procurementStats.value?.statusCounts.find((entry) => entry.status === code)
+  return item ? item.count : null
+}
 
-/** 待我审批：真实待办条数（/bpm/task/todo-page 的 total）；取不到显示「—」，不拿 0 冒充 */
-const todoTotal = ref(0)
-const todoLoaded = ref(false)
+const countText = (value: number | null) => (value === null ? '—' : String(value))
+/** 在途 = 已提交(1) + 审批中(2)，直接取服务端聚合字段，与首页「审批在途」同口径 */
+const inFlightCount = computed(() => procurementStats.value?.inFlightCount ?? null)
+const rejectedCount = computed(() => statCount(4))
+const draftCount = computed(() => statCount(0))
+const changeCount = computed(() =>
+  rejectedCount.value === null || draftCount.value === null ? null : rejectedCount.value + draftCount.value,
+)
+/** 已审批及以后（3 已审批 / 6 已采购 / 7 已关闭）的条数与金额（金额为服务端字符串） */
+const approvedCount = computed(() => procurementStats.value?.approvedCount ?? null)
+const approvedAmount = computed(() => procurementStats.value?.approvedAmount ?? null)
+
+/** 统计或待办没取到：显示「—」并在工具栏给一条重试（重试会重触发列表+统计+待办） */
+const summaryFailed = computed(() => Boolean(statsError.value || todoError.value))
+
+/** 待我审批：本人、仅采购流程的 BPM 待办（/bpm/task/todo-page，processDefinitionKey 限定）；取不到显示「—」 */
+const todoTotal = ref<number | null>(null)
+const todoError = ref('')
+let todoToken = 0
 async function loadTodo() {
+  const token = ++todoToken
+  todoError.value = ''
   try {
-    const page = await getTodoTaskPageApi({ pageNo: 1, pageSize: 1 })
-    todoTotal.value = page.total ?? 0
-    todoLoaded.value = true
-  } catch {
-    todoTotal.value = 0
-    todoLoaded.value = false
+    const page = await getTodoTaskPageApi({
+      pageNo: 1,
+      pageSize: 1,
+      processDefinitionKey: PROCUREMENT_PROCESS_KEY,
+    })
+    if (token !== todoToken) return
+    if (typeof page?.total !== 'number') throw new Error('待办总数缺失')
+    todoTotal.value = page.total
+  } catch (error) {
+    if (token !== todoToken) return
+    todoTotal.value = null
+    todoError.value = errorText(error)
   }
 }
 
@@ -254,44 +280,40 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : '网络不通'
 }
 
+/** 当前页（从 1 开始）；筛选变化一律回第 1 页 */
+const pageNo = ref(1)
+const pageCount = computed(() => (filterTotal.value > 0 ? Math.ceil(filterTotal.value / PAGE_SIZE) : 0))
+/** 列表请求序号：只有最新一次请求能写 records/total/错误/loading（契约 §6.4 最新响应保护） */
+let listToken = 0
+
 /**
- * 拉列表。筛选可能对应多个业务状态（例如「在途」= 1 已提交 + 2 审批中），
- * 后端 businessStatus 只接受单值（逗号会 400，重复 key 只认第一个），
- * 所以这里对**每个状态各发一次单值请求**，再把 list 合并、total 相加：
- *   - 「共 N 张」= 各单值请求 total 之和（与首页 page?businessStatus=1 的 total 同源可比）；
- *   - 列表按 id 倒序合并去重（各状态互斥，理论上不会重复，去重只是防御）；
- *   - 多值筛选下分页会失真，因此不提供分页，只取「前 PAGE_SIZE 条」并在界面注明。
+ * 拉当前筛选 + 当前页的列表（契约 §6.2/§6.4）：
+ *   - 一次 page 请求：多状态走 `businessStatuses=1&businessStatuses=2`（重复 key，axios indexes:null），
+ *     单值与「全部」同样只发一次；服务端按 id 倒序分页，前端不拼页、不合并去重、不相加 total；
+ *   - 只有最新一次请求能写 records / filterTotal / 错误 / loading：旧请求晚到不污染新状态；
+ *   - 失败显示后端原文 + 重试；请求开始即清错，重试成功后（含空列表）清错并展示结果。
  */
 async function load() {
+  const token = ++listToken
   loading.value = true
+  loadError.value = ''
   const statuses = statusesOfFilter(filter.value)
+  const params: ProcurementPageParams = { pageNo: pageNo.value, pageSize: PAGE_SIZE }
+  if (statuses.length) params.businessStatuses = statuses
   try {
-    if (!statuses.length) {
-      const page = await getProcurementPageApi({ pageNo: 1, pageSize: PAGE_SIZE })
-      records.value = page.list ?? []
-      filterTotal.value = page.total ?? 0
+    const page = await getProcurementPageApi(params)
+    if (token !== listToken) return
+    if (typeof page?.total !== 'number') throw new Error('单据总数缺失')
+    records.value = page.list ?? []
+    filterTotal.value = page.total
+    // 删除/筛选后当前页可能已越过末页：退回最后一页重新取（仍受 token 保护）
+    if (records.value.length === 0 && filterTotal.value > 0 && pageNo.value > 1) {
+      pageNo.value = Math.max(1, Math.ceil(filterTotal.value / PAGE_SIZE))
+      void load()
       return
     }
-    // 每个状态一次单值请求（statuses 只有 1 项时就是普通单值查询）
-    const pages = await Promise.all(
-      statuses.map((code) => getProcurementPageApi({ pageNo: 1, pageSize: PAGE_SIZE, businessStatus: code })),
-    )
-    const merged: ProcurementApplicationVO[] = []
-    const seen = new Set<number>()
-    let total = 0
-    for (const page of pages) {
-      total += page.total ?? 0
-      for (const record of page.list ?? []) {
-        if (seen.has(record.id)) continue
-        seen.add(record.id)
-        merged.push(record)
-      }
-    }
-    merged.sort((a, b) => b.id - a.id)
-    records.value = merged
-    filterTotal.value = total
-    loadError.value = ''
   } catch (error) {
+    if (token !== listToken) return
     // 不回落 mock：错误可见、页面空态
     records.value = []
     filterTotal.value = 0
@@ -302,13 +324,26 @@ async function load() {
       duration: 4000,
     })
   } finally {
-    loading.value = false
+    if (token === listToken) loading.value = false
   }
 }
 
-/** 重新拉列表 + 待办；详情抽屉打开时同步刷新当前单据（状态以服务端为准） */
+/** 翻页：只对当前筛选重新取服务端一页（不起并发叠加，旧请求由 token 丢弃） */
+function goPage(next: number) {
+  const target = Math.min(Math.max(1, Math.trunc(next)), Math.max(1, pageCount.value))
+  if (target === pageNo.value) return
+  pageNo.value = target
+  void load()
+}
+
+/** 重试：重触发当前筛选的全部加载（列表 + 统计 + 待办），不叠加并发请求（旧响应被 token 丢弃） */
+function retryAll() {
+  void reload()
+}
+
+/** 重新拉列表 + 统计 + 待办；详情抽屉打开时同步刷新当前单据（状态以服务端为准） */
 async function reload() {
-  await Promise.all([load(), loadTodo(), loadStatusTotals()])
+  await Promise.all([load(), loadStats(), loadTodo()])
   const id = active.value?.id
   if (id === undefined) return
   await refreshActive(id)
@@ -331,9 +366,9 @@ onMounted(async () => {
   resolveCurrentUser()
   void loadUsers()
   void loadTodo()
-  void loadStatusTotals()
+  void loadStats()
   // 先套 query（可能改 filter 并自己 load 一次），再兜底拉一次"当前筛选"的列表：
-  // 两处并发 load 会互相覆盖（先发后到的 all 结果盖掉 ?businessStatus=1 的结果）
+  // 请求序号只认最新一次，先发后到的旧响应不会盖掉 ?businessStatus=1 的结果
   await applyRouteQuery()
   if (!routeTouchedFilter) await load()
 })
@@ -351,11 +386,12 @@ async function applyRouteQuery() {
   const rawStatus = query.businessStatus
   const statusValue = Array.isArray(rawStatus) ? rawStatus[0] : rawStatus
   if (statusValue !== undefined && statusValue !== '') {
-    // 支持 'all' / '1' / '1,2'（首页「审批在途」深链）：多值组合必须映射到一个已知筛选项，
-    // 否则会被拆成多次单值请求（见 load）
+    // 支持 'all' / '1' / '1,2'（首页「审批在途」深链）：多值组合映射到已知筛选项，
+    // 由 load 一次 page 请求带 businessStatuses 重复 key 交给服务端分页
     const normalized = normalizeStatusFilter(String(statusValue))
     if (normalized) {
       filter.value = normalized
+      pageNo.value = 1
       routeTouchedFilter = true
       await load()
     }
@@ -568,6 +604,7 @@ function onFilter(value: string | number) {
   const next = String(value)
   if (next === filter.value) return
   filter.value = next
+  pageNo.value = 1
   void load()
 }
 </script>
@@ -588,25 +625,25 @@ function onFilter(value: string | number) {
       <ul class="summary" aria-label="采购概览">
         <li class="summary__item">
           <span class="summary__label">待我审批</span>
-          <span class="summary__value">{{ statusTotalsFailed && !todoLoaded ? '—' : todoTotal }}</span>
-          <span class="summary__hint">工作流待办（todo-page）</span>
+          <span class="summary__value">{{ countText(todoTotal) }}</span>
+          <span class="summary__hint">{{ todoError ? '待办没取到' : '本人采购待办（todo-page，限采购流程）' }}</span>
         </li>
         <li class="summary__item">
           <span class="summary__label">在途</span>
-          <span class="summary__value">{{ statusTotalsFailed ? '—' : inFlightCount }}</span>
-          <span class="summary__hint">已提交 {{ totalOfStatus(1) }} · 审批中 {{ totalOfStatus(2) }}</span>
+          <span class="summary__value">{{ countText(inFlightCount) }}</span>
+          <span class="summary__hint">已提交 {{ countText(statCount(1)) }} · 审批中 {{ countText(statCount(2)) }}</span>
         </li>
         <li class="summary__item">
           <span class="summary__label">待我改</span>
-          <span class="summary__value">{{ statusTotalsFailed ? '—' : rejectedCount + draftCount }}</span>
+          <span class="summary__value">{{ countText(changeCount) }}</span>
           <span class="summary__hint">
-            {{ statusTotalsFailed ? '统计没取到' : `${rejectedCount} 张被驳回，${draftCount} 张草稿` }}
+            {{ rejectedCount === null || draftCount === null ? '统计没取到' : `${rejectedCount} 张被驳回，${draftCount} 张草稿` }}
           </span>
         </li>
         <li class="summary__item">
           <span class="summary__label">已审批及以后</span>
-          <span class="summary__value">{{ statusTotalsFailed ? '—' : approvedCount }}</span>
-          <span class="summary__hint">本页金额 {{ formatAmount(approvedAmount) }}</span>
+          <span class="summary__value">{{ countText(approvedCount) }}</span>
+          <span class="summary__hint">合计 {{ formatAmount(approvedAmount) }}</span>
         </li>
       </ul>
 
@@ -617,7 +654,7 @@ function onFilter(value: string | number) {
           aria-label="状态筛选"
           @update:model-value="onFilter"
         />
-        <span class="toolbar__count">{{ loadError ? '—' : `${filterTotal} 张` }}</span>
+        <span class="toolbar__count">{{ loadError || loading ? '—' : `${filterTotal} 张` }}</span>
         <span v-if="multiStatusNote" class="toolbar__note">{{ multiStatusNote }}</span>
         <DsStatusTag
           v-if="rejectedCount && filter !== '4'"
@@ -625,13 +662,22 @@ function onFilter(value: string | number) {
           :label="`${rejectedCount} 张被驳回`"
           @click="onFilter('4')"
         />
+        <el-button
+          v-if="summaryFailed"
+          size="small"
+          link
+          :title="statsError || todoError"
+          @click="retryAll"
+        >
+          统计没取到，重试
+        </el-button>
       </div>
 
       <section v-if="view === 'list'" class="panel" aria-label="单据列表">
         <!-- 列表取数失败：错误条 + 「没取到」空态，绝不拿本地假数据顶（见 §4.4 验收） -->
         <div v-if="loadError" class="load-error" role="alert">
           <span class="load-error__text">单据没取到：{{ loadError }}</span>
-          <el-button size="small" @click="reload">重试</el-button>
+          <el-button size="small" @click="retryAll">重试</el-button>
         </div>
         <ProcurementList
           v-else
@@ -647,6 +693,18 @@ function onFilter(value: string | number) {
       <section v-else class="panel panel--board" aria-label="单据看板">
         <ProcurementBoard :records="records" :nickname="nickname" @open="openDetail" />
       </section>
+
+      <!-- 服务端分页：当前筛选 + 当前页；列表与看板共用（看板只展示当前页记录） -->
+      <el-pagination
+        v-if="!loadError && filterTotal > 0"
+        class="pager"
+        background
+        layout="total, prev, pager, next"
+        :total="filterTotal"
+        :page-size="PAGE_SIZE"
+        :current-page="pageNo"
+        @current-change="goPage"
+      />
 
       <p class="procurement__foot">
         合计由服务端按明细汇总；被驳回的单改完可以直接重新提交，不用另开一张。

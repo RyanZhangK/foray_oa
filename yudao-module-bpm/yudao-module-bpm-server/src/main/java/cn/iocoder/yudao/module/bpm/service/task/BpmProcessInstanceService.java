@@ -66,6 +66,14 @@ public interface BpmProcessInstanceService {
     List<HistoricProcessInstance> getHistoricProcessInstances(Set<String> ids);
 
     /**
+     * 按流程定义标识 + 业务键获得历史流程实例列表（按开始时间倒序）
+     *
+     * <p>仅用于业务侧对账查询当前租户下的实例，不暴露流程审批动作。
+     */
+    List<HistoricProcessInstance> getHistoricProcessInstanceListByBusinessKey(String processDefinitionKey,
+                                                                              String businessKey);
+
+    /**
      * 获得历史的流程实例 Map
      *
      * @param ids 流程实例的编号集合

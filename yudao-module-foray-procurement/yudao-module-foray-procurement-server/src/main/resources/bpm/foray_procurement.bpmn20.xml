@@ -3,19 +3,24 @@
   采购申请审批流程（Foray）
   - 流程定义 Key：foray_procurement（必须与 ProcurementProcessConstants.PROCESS_KEY 完全一致）
   - 发起人：采购申请人（DRAFT → SUBMITTED 时调用 BpmProcessInstanceApi#createProcessInstance）
-  - 审批人：申请人所属部门的负责人。
+  - 审批人：采购申请所属部门的负责人。由 ProcurementBpmGateway#startProcess 在发起前解析
+    （本部门负责人 → 上级部门负责人回退，排除发起人本人），并校验负责人用户存在且启用，
+    校验通过后把 Long 写入流程变量 deptLeaderUserId。BPMN 只消费这个服务端可信变量。
 
   关于候选人策略（务必读完再改）：
   yudao 的 BpmUserTaskActivityBehavior#handleAssignments 会**忽略** XML 里的 flowable:assignee，
   只按 <flowable:candidateStrategy> 算出候选用户后随机指派一人。所以审批人由策略决定，不靠 assignee。
 
-  策略 37 = START_USER_DEPT_LEADER「发起人部门负责人」，candidateParam 是**部门层级**（正整数）。
-  candidateParam=1 表示取发起人所在部门本身的负责人，这正是「组长审批」的语义。
-  （策略 38 START_USER_DEPT_LEADER_MULTI 要求 candidateParam 形如 "部门ID|层级"，只写 1 会在部署时
-   抛「参数格式不匹配」，不要误用。）
+  策略 60 = EXPRESSION，candidateParam = ${deptLeaderUserId}：框架用表达式从流程变量取审批人，
+  返回 Long 时 BpmTaskCandidateExpressionStrategy 会转成单元素候选集合，任务 assignee 即该负责人。
+  不要改回 37 = START_USER_DEPT_LEADER：它会在任务创建时按发起人部门重新解析负责人，
+  既不经过采购的上级部门回退与负责人校验，也可能把发起人本人指派为审批人（自审）。
 
-  审批人为空时：BpmProcessInstanceServiceImpl 在发起前已用 ProcurementBpmGateway#resolveDeptLeader
-  兜底校验过部门负责人存在，为空会直接报 APPLICATION_NO_DEPT_LEADER，不会建出无人可审的流程。
+  审批人为空/无效时：ProcurementBpmGateway#startProcess 已兜底校验，直接报 APPLICATION_NO_DEPT_LEADER，
+  不会建出无人可审的流程，也不会把 null 写进 deptLeaderUserId。
+
+  旧版（策略 37）运行中的实例不会被自动迁移：已生成的 deptLeaderApprove 任务保持原 assignee（可能为空），
+  新部署只影响之后发起的新实例；旧实例需按发布说明的处理边界人工/对账处理，不假定自动恢复。
 -->
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
              xmlns:flowable="http://flowable.org/bpmn"
@@ -34,8 +39,8 @@
         <!-- 组长（发起人部门负责人）审批 -->
         <userTask id="deptLeaderApprove" name="部门负责人审批">
             <extensionElements>
-                <flowable:candidateStrategy>37</flowable:candidateStrategy>
-                <flowable:candidateParam>1</flowable:candidateParam>
+                <flowable:candidateStrategy>60</flowable:candidateStrategy>
+                <flowable:candidateParam>${deptLeaderUserId}</flowable:candidateParam>
             </extensionElements>
         </userTask>
         <sequenceFlow id="flow-approve-to-end" sourceRef="deptLeaderApprove" targetRef="end"/>

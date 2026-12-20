@@ -146,7 +146,7 @@ public class ForayScheduleController {
     @GetMapping("/list-by-time-range")
     @Operation(summary = "获得时间范围内（有重叠）的日程列表", description = "日程视图与提醒外挂共用同一套重叠语义")
     @Parameter(name = "rangeStart", description = "范围起点（含）", required = true)
-    @Parameter(name = "rangeEnd", description = "范围终点（含）", required = true)
+    @Parameter(name = "rangeEnd", description = "范围终点（不含）", required = true)
     @PreAuthorize("@ss.hasPermission('foray:schedule:query')")
     public CommonResult<List<ForayScheduleRespVO>> getScheduleListByTimeRange(
             @RequestParam("rangeStart") @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"}) LocalDateTime rangeStart,
@@ -165,7 +165,7 @@ public class ForayScheduleController {
             description = "userId 缺省为当前登录用户；结果按可读范围过滤，非管理员只能看到自己可读的日程")
     @Parameter(name = "userId", description = "用户编号，缺省当前登录用户")
     @Parameter(name = "rangeStart", description = "范围起点（含）", required = true)
-    @Parameter(name = "rangeEnd", description = "范围终点（含）", required = true)
+    @Parameter(name = "rangeEnd", description = "范围终点（不含）", required = true)
     @PreAuthorize("@ss.hasPermission('foray:schedule:query')")
     public CommonResult<List<ForayScheduleRespVO>> getScheduleListByUserAndPeriod(
             @RequestParam(value = "userId", required = false) Long userId,
@@ -179,7 +179,7 @@ public class ForayScheduleController {
     @GetMapping("/summary")
     @Operation(summary = "获得时间窗口内的日程汇总", description = "按类型与状态聚合，供日历头部数字用")
     @Parameter(name = "rangeStart", description = "范围起点（含）", required = true)
-    @Parameter(name = "rangeEnd", description = "范围终点（含）", required = true)
+    @Parameter(name = "rangeEnd", description = "范围终点（不含）", required = true)
     @PreAuthorize("@ss.hasPermission('foray:schedule:query')")
     public CommonResult<ForayScheduleSummaryRespVO> getScheduleSummary(
             @RequestParam("rangeStart") @DateTimeFormat(pattern = FORMAT_YEAR_MONTH_DAY_HOUR_MINUTE_SECOND, fallbackPatterns = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"}) LocalDateTime rangeStart,

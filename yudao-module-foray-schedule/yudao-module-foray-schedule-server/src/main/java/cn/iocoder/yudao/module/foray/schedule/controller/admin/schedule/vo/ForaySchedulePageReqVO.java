@@ -20,7 +20,7 @@ import static cn.iocoder.yudao.framework.common.util.date.DateUtils.TIME_ZONE_DE
  *
  * <p>{@code rangeStart / rangeEnd} 是<b>重叠</b>区间，不是「开始时间在区间内」：
  * 日历视图要看「这个月发生的事」，跨月的任务段必须出现，所以条件是
- * {@code start_time <= rangeEnd AND end_time >= rangeStart}。
+ * {@code start_time < rangeEnd AND end_time >= rangeStart}。
  *
  * @author foray
  */

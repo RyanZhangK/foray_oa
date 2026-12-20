@@ -41,16 +41,15 @@ public interface ProcurementInvoiceService {
     /**
      * 读取发票文件内容（下载）。必须校验业务归属，禁止公开直链。
      *
-     * @param loginUserId 当前登录用户
+     * @param loginUserId 当前登录用户（读范围由统一数据范围函数决定：ALL / DEPT / SELF）
      * @param id          发票编号
-     * @param admin       是否拥有审批/管理权限（foray:procurement:invoice:query）
      */
-    byte[] getInvoiceContent(Long loginUserId, Long id, boolean admin);
+    byte[] getInvoiceContent(Long loginUserId, Long id);
 
     /**
      * 读取发票文件内容（按申请编号 + 发票编号双键定位，额外一层归属校验）
      */
-    byte[] getInvoiceContentByApplication(Long loginUserId, Long applicationId, Long id, boolean admin);
+    byte[] getInvoiceContentByApplication(Long loginUserId, Long applicationId, Long id);
 
     ProcurementInvoiceDO getInvoice(Long id);
 
@@ -60,11 +59,8 @@ public interface ProcurementInvoiceService {
      * 分页查询发票
      *
      * @param reqVO       查询条件
-     * @param loginUserId 当前登录用户
-     * @param admin       是否拥有查看全部权限（foray:procurement:query）；
-     *                    否则必须带 applicationId，且只能查询本人发起的采购申请下的发票
+     * @param loginUserId 当前登录用户（读范围由统一数据范围函数决定：ALL / DEPT / SELF）
      */
-    PageResult<ProcurementInvoiceDO> getInvoicePage(ProcurementInvoicePageReqVO reqVO, Long loginUserId,
-                                                    boolean admin);
+    PageResult<ProcurementInvoiceDO> getInvoicePage(ProcurementInvoicePageReqVO reqVO, Long loginUserId);
 
 }

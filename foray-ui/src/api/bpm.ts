@@ -95,6 +95,8 @@ export interface BpmTodoTaskVO extends BpmTaskVO {
 export interface BpmTodoPageParams {
   pageNo: number
   pageSize: number
+  /** 只统计某一流程的待办（如 `foray_procurement`）；不传 = 当前登录用户全部待办 */
+  processDefinitionKey?: string
 }
 
 export function getProcessInstanceApi(id: string) {

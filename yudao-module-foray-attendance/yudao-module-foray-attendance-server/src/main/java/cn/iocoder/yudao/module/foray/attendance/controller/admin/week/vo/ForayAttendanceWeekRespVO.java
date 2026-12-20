@@ -101,6 +101,9 @@ public class ForayAttendanceWeekRespVO {
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime settledAt;
 
+    @Schema(description = "读时自动结算场景：1 正常周结算 / 3 变更重算；未产生新版本时为空", example = "1")
+    private Integer settleScene;
+
     @Schema(description = "逐日明细")
     private List<DayRow> days;
 

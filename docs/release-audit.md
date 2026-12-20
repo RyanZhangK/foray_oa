@@ -8,6 +8,8 @@
 
 发布执行于 2026-12-04 完成：合并、打 tag、推送与 CI 全绿的记录见 §9。未改写任何既有提交。
 
+> **2026-12-19 更新**：Issue #5 发布保障后的现况见 §10；§1–§9 保留为 2026-12-04 `v0.1.0` 的历史审计快照。
+
 ---
 
 ## 1. 清理清单
@@ -64,9 +66,9 @@
 
 | 文件 | 改前 | 改后 |
 | --- | --- | --- |
-| `foray-ui/vite.config.ts:18` | `const PROXY_TARGET = process.env.VITE_PROXY_TARGET \|\| 'http://192.168.<内网段>:18080'` | `const PROXY_TARGET = process.env.VITE_PROXY_TARGET \|\| 'http://localhost:48080'` |
-| `foray-ui/vite.config.ts:6-7` | 注释「…默认指向 NAS 192.168.<内网段>:18080」 | 注释改为「默认 `http://localhost:48080`，即本机 foray-server；要连其它环境就写 `.env.development.local`：`VITE_PROXY_TARGET=http://<host>:<port>`」 |
-| `foray-ui/src/utils/schedule-time.ts:5` | `实测（NAS 192.168.<内网段>:18080）：` | `实测（本地联调环境，2026-12）：` |
+| `foray-ui/vite.config.ts:18` | `const PROXY_TARGET = process.env.VITE_PROXY_TARGET \|\| 'http://<内网段>:18080'` | `const PROXY_TARGET = process.env.VITE_PROXY_TARGET \|\| 'http://localhost:48080'` |
+| `foray-ui/vite.config.ts:6-7` | 注释「…默认指向 NAS <内网段>:18080」 | 注释改为「默认 `http://localhost:48080`，即本机 foray-server；要连其它环境就写 `.env.development.local`：`VITE_PROXY_TARGET=http://<host>:<port>`」 |
+| `foray-ui/src/utils/schedule-time.ts:5` | `实测（NAS <内网段>:18080）：` | `实测（本地联调环境，2026-12）：` |
 
 这是本次唯一触碰业务代码的改动，且只动了默认值与注释，不改变任何逻辑。
 `foray-ui/.env.development`（入库）只含 `VITE_API_BASE_URL=/admin-api`，无敏感信息。
@@ -74,7 +76,7 @@
 
 ### 2.2 已删除文件中的敏感内容
 
-内网 IP（`192.168.<内网段>`）、NAS 主机名（`RyanNAS`）、另一段内网地址（`10.<…>`）、
+内网 IP（`<内网段>`）、NAS 主机名（`<NAS 主机名>`）、另一段内网地址（`<另一段内网地址>`）、
 本机绝对路径（`/<用户主目录>/Projects/<仓库名>`）、生产数据库口令、管理后台默认账号，
 全部集中在**已删除**的开发过程文档里，随文件删除一并移出工作区。
 
@@ -82,11 +84,11 @@
 
 | 位置 | 内容 | 判定 |
 | --- | --- | --- |
-| `yudao-module-system/.../UserRespVO.java:64` 等 3 处 | `example = "192.168.1.1"`、测试里的 `192.168.199.16` | 上游 yudao 的示例/测试值，与本站内网段无关，保留 |
-| 上游 HTTP 请求样例（`*.http`）与加解密测试 | `admin123` | yudao 开源演示数据的默认管理员口令，不是本项目凭据；与本项目实际使用的管理账号无关 |
+| `yudao-module-system/.../UserRespVO.java:64` 等 3 处 | 上游示例/测试地址（此处不再复述具体值） | 上游 yudao 的示例/测试值，与本站内网段无关，保留 |
+| 上游 HTTP 请求样例（`*.http`）与加解密测试 | 上游演示默认管理员口令 | yudao 开源演示数据的默认管理员口令，不是本项目凭据；与本项目实际使用的管理账号无关 |
 | `foray-server/.../application-local.yaml:48` | `password: 123456` | 上游本地开发默认值，注释已标明「本地开发」；README 已提醒本机口令不同要覆盖 |
 | `yudao-module-*/.../application-{dev,local}.yaml` | `password: 123456` / `admin` / `guest` | 同上，均为上游模板默认值 |
-| `foray-server/.../application.yaml:87` | `password: XDV71a+xqStEA3WH`（AES 加解密密钥） | 与上游 `yudao-module-*/application.yaml` **逐字相同**，是上游模板默认值，本项目未用于生产；随基座保留 |
+| `foray-server/.../application.yaml:87` | 上游模板的 AES 加解密密钥（此处不复述具体值） | 与上游 `yudao-module-*/application.yaml` **逐字相同**，是上游模板默认值，本项目未用于生产；随基座保留 |
 | `foray-server/.../application-nas.yaml` | 全部为 `${FORAY_*}` 环境变量占位 | 本身无凭据，作为 Docker/生产的配置模板 |
 
 README 里为演示「连其它环境」写的地址是 RFC 5737 文档保留网段 `192.0.2.10`，不是真实地址。
@@ -98,7 +100,7 @@ README 里为演示「连其它环境」写的地址是 RFC 5737 文档保留网
 | 内容 | 首次进入历史的提交 | 涉及路径（历史版本） |
 | --- | --- | --- |
 | 生产数据库口令 | `1ee512c`（2026-12-04） | `docs/dev/demand/github-release-prompt.md`、`docs/dev/demand/threshold-grades-p01-handoff-prompt.md`，并在 `f317257`、`b1d50c1`、`fbc7673` 延续 |
-| 内网 IP `192.168.<内网段>` | `effba59`（2026-12-03） | `docs/dev/**`、`docs/archive/**`、`plan.md`、`foray-ui/vite.config.ts`；经 `git log -S` 共命中 10 个提交（`effba59`、`1a95106`、`7236825`、`d1e09ad`、`e27fedb`、`640a725`、`23a5826`、`08e9ba5`、`1ee512c`、`f317257`） |
+| 内网 IP `<内网段>` | `effba59`（2026-12-03） | `docs/dev/**`、`docs/archive/**`、`plan.md`、`foray-ui/vite.config.ts`；经 `git log -S` 共命中 10 个提交（`effba59`、`1a95106`、`7236825`、`d1e09ad`、`e27fedb`、`640a725`、`23a5826`、`08e9ba5`、`1ee512c`、`f317257`） |
 | NAS 主机名、管理后台默认账号 | `cea0e61`（2026-12-02）附近 | 同上文档 |
 
 **本次未改写历史**（按约定 rebase / filter-repo / `--amend` 均为用户决策范围）。
@@ -167,7 +169,7 @@ README 里为演示「连其它环境」写的地址是 RFC 5737 文档保留网
 
 | # | 审计项 | 结论 | 依据 |
 | --- | --- | --- | --- |
-| 1 | 敏感信息（当前树） | **过** | `git grep` 扫内网 IP / 本机路径 / 主机名 / 口令串：仅剩上游 yudao 的 `192.168.1.1` 类示例值与模板默认口令，见 2.3 |
+| 1 | 敏感信息（当前树） | **过** | `git grep` 扫内网 IP / 本机路径 / 主机名 / 口令串：仅剩上游 yudao 的示例地址与模板默认口令，见 2.3 |
 | 1b | 敏感信息（git 历史） | **不过（需用户决策）** | 生产数据库口令、内网 IP、主机名进过历史，见 2.4、R1 |
 | 2 | 大文件 | **过** | `git ls-files` 最大 4 MB 的 `ip2region.xdb`（上游数据文件），其余 ≤ 220 KB；`foray-server.jar`（约 200 MB）在 `.gitignore` 的 `target/` 内 |
 | 3 | `.gitignore` 完整性 | **过** | `target/`、`node_modules/`、`dist/`、`.dsh-tmp*/`、`*.log`、`logs/`、`.env*`、`dump.rdb` 均已覆盖；`git status` 干净 |
@@ -297,7 +299,7 @@ submodule），与上游 `master-jdk17` 同步需手工比对。`CONTRIBUTING.md
 
 ### R8（低）本报告里仍有可辨识的指代
 
-本报告用 `<内网段>`、`192.168.` 前缀、`RyanNAS`、`admin123` 这类**指代**而非具体地址与口令，
+本报告用 `<内网段>`、`<NAS 主机名>`、上游演示默认口令这类**指代**而非具体地址与口令，
 但内网段前缀与 NAS 主机名仍可被圈内人对应上。仓库若长期保持 public，可再模糊一层。
 
 ---
@@ -354,3 +356,36 @@ GitHub 已识别 MIT 许可证。
 2. 仓库 Settings 里补 About 简介与 topics；按需开启 Secret Scanning / Discussions；
 3. 有 docker 组权限的机器上实测一次 `cp .env.example .env && docker compose up -d --build`（R3）；
 4. 基于 `v0.1.0` 打一个 GitHub Release，说明直接用 `CHANGELOG.md` 的 `[0.1.0]` 段。
+
+---
+
+## 10. 2026-12-19 Issue #5 发布保障更新（不删除上文历史记录）
+
+本节记录 2026-12-19 的现况；§1–§9 是 2026-12-04 `v0.1.0` 的审计快照，保留不删（仅将可直接识别的地址/口令指代进一步脱敏为占位）。
+状态口径：`待证` 表示尚无当次运行证据，不得以静态配置或历史成功记录替代。
+
+### 10.1 原风险项的现况
+
+| 风险 | 2026-12-04 记录 | 2026-12-19 现况（带证据/条件） |
+| --- | --- | --- |
+| R1 生产数据库口令进过 git 历史 | 部署时手动轮换 | **未关闭**。未改写历史；轮换与旧凭据失效验证属目标环境操作，需另行授权。检查表见 [`security-baseline-checklist.md`](security-baseline-checklist.md) B1/B2；完成前不得将仓库设为 public |
+| R2 后端 CI 不跑全量测试 | 上游 codegen 3 个红用例；只跑 foray 测试 | **维持**。`release-verify.yml` 仍只跑 `cn.iocoder.yudao.module.foray.**.*Test`，不掩盖上游既有失败；这是覆盖范围限制，不是回归通过 |
+| R3 Docker 文件未经实际构建验证 | `docker build` / `compose up` 未执行，用户无 docker 组权限 | **未关闭（待证）**。2026-12-19 本机仍无 Docker daemon 权限；新增 `.github/workflows/release-verify.yml`（隔离 Actions：干净构建、双镜像、临时 Compose 项目、健康检查、备份恢复/迁移/回滚），并补齐 server/ui healthcheck、平台表与最小 BPM 表初始化。本地仅 `docker compose config -q`（基础 + NAS）通过；**当次 Actions run 尚待 Captain 控制推送验证分支触发**，证据见 [`release-verification.md`](release-verification.md) §4 |
+| R4 阈值分级增量迁移需手动执行 | 未进 initdb，需手工切 UP 段 | **说明补齐，执行待隔离演练**。`docker/mysql/init/README.md` 与 README 已写明 initdb 只放基础副本、增量只执行 UP；`docker/verify/release-drill.sh` 覆盖 UP×2 → DOWN → UP、备份恢复、失败注入与旧镜像回退，但脚本尚未在 Docker/MySQL 环境执行，**待证** |
+| R5 `.env` 缺失时 compose 报错 | 必需变量强制 | **模板补全并复验**。`.env.example` 列出部署拓扑/端口/口令/调度全部变量，`.env.nas.example` 使用占位；`docker compose config -q` 基础与 NAS 均 exit 0。NAS 覆盖层的 `FORAY_DEPLOY_ROOT` 改为必填（无真实路径默认值） |
+| R8 报告中仍有可辨识指代 | 文中使用内网段前缀/主机名 | **进一步脱敏**。`README.md` 改用 `<NAS_HOST>` / `/path/to/foray-oa`；`.env.nas.example` 与 `docker-compose.nas.yml` 去掉真实主机名、内网地址、真实部署路径；本审计中可直接识别的地址/默认口令/密钥值改为占位（历史提交本身不在本次范围，仍见 R1） |
+
+### 10.2 2026-12-19 新增/更新的交付（均在 Issue #5 t4 范围内）
+
+- 容器与编排：`docker-compose.yml`（健康检查、`ui` 依赖 `server` healthy、端口/前缀参数化、mock 固定关闭、调度开关）、`docker-compose.nas.yml`（部署根目录占位/必填、日志轮转、端口覆盖）、`Dockerfile`（运行阶段 curl/tzdata 与版本 labels）。
+- 初始化：`docker/fetch-platform-schema.sh`（固定 commit + SHA256 校验上游平台表 SQL）；`docker/mysql/init/01-yudao-bpm-schema.sql`（8 张 BPM 最小兼容表，补上游 SQL 不含 `bpm_*` 的缺口）；`docker/mysql/init/README.md`（00/01/foray 顺序、六个副本 `cmp` 同步、增量不进 initdb）。
+- 环境模板：`.env.example`、`.env.nas.example` 全变量与脱敏占位；真实值仅存未跟踪的 `.env` / `.env.nas`。
+- 验证：`.github/workflows/release-verify.yml`（Actions 隔离环境，只读权限、无生产 secrets、仅合成数据、不部署）；`docker/verify/release-drill.sh` + `docker/verify/sql/drill-data.sql`；版本清单生成。
+- 文档：`README.md`（启动依赖、SQL 初始化顺序、Docker 一键流程、健康检查语义、环境变量全集、NAS 拓扑与升级/回滚、CI 覆盖与已知限制）；`docs/release-verification.md`；`docs/security-baseline-checklist.md`。
+
+### 10.3 当前发布门禁
+
+- **未通过**。OA-19 的容器构建、栈启动、健康检查、备份恢复/迁移/失败回滚仍是`待证`，需当次 Actions 隔离 run 的 artifact；
+  OA-01/02 的账号初始化、凭据轮换、HTTPS 核验仍是`待核`，需另行授权在目标环境执行并记录脱敏证据。
+- 补证条件：Captain 控制推送验证分支（或手动触发 `release-verify`），保留当次 `toolchain.txt`、`version-manifest.txt`、
+  `compose-up.log`、`container-health.txt`、`recovery-drill.log` 与 `compose-logs.txt`；OA-01/02 按检查表逐项补证。

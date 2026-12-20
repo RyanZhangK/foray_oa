@@ -17,7 +17,7 @@ import java.util.List;
  *
  * <p>两个「时间」口径只允许在这里实现，避免各处手写 SQL 写歪：
  * <ul>
- *   <li><b>重叠查询</b>：{@code start_time <= rangeEnd AND end_time >= rangeStart}——
+ *   <li><b>重叠查询</b>：{@code start_time < rangeEnd AND end_time >= rangeStart}（左闭右开窗口，日程结束时刻含端点）——
  *       跨天日程、时间点日程都能命中；不能只按开始时间过滤，否则日历会漏掉跨天的项目段；</li>
  *   <li><b>可见范围</b>：可见性下推 SQL（而不是查出全量再内存过滤），否则分页的 total 会把别人看不见的条数泄出去。</li>
  * </ul>
@@ -44,7 +44,7 @@ public interface ForayScheduleMapper extends BaseMapperX<ForayScheduleDO> {
             "<if test='req.ownerUserId != null'> AND s.owner_user_id = #{req.ownerUserId} </if>" +
             "<if test='req.precision != null'> AND s.`precision` = #{req.precision} </if>" +
             "<if test='req.rangeStart != null'> AND s.end_time &gt;= #{req.rangeStart} </if>" +
-            "<if test='req.rangeEnd != null'> AND s.start_time &lt;= #{req.rangeEnd} </if>" +
+            "<if test='req.rangeEnd != null'> AND s.start_time &lt; #{req.rangeEnd} </if>" +
             "<if test='visibleUserId != null'> AND (s.owner_user_id = #{visibleUserId} " +
             "  OR EXISTS (SELECT 1 FROM foray_schedule_participant p WHERE p.schedule_id = s.id " +
             "  AND p.deleted = 0 AND p.user_id = #{visibleUserId} AND p.role IN (1, 2))) </if>" +
@@ -69,7 +69,7 @@ public interface ForayScheduleMapper extends BaseMapperX<ForayScheduleDO> {
             "<if test='req.ownerUserId != null'> AND s.owner_user_id = #{req.ownerUserId} </if>" +
             "<if test='req.precision != null'> AND s.`precision` = #{req.precision} </if>" +
             "<if test='req.rangeStart != null'> AND s.end_time &gt;= #{req.rangeStart} </if>" +
-            "<if test='req.rangeEnd != null'> AND s.start_time &lt;= #{req.rangeEnd} </if>" +
+            "<if test='req.rangeEnd != null'> AND s.start_time &lt; #{req.rangeEnd} </if>" +
             "<if test='visibleUserId != null'> AND (s.owner_user_id = #{visibleUserId} " +
             "  OR EXISTS (SELECT 1 FROM foray_schedule_participant p WHERE p.schedule_id = s.id " +
             "  AND p.deleted = 0 AND p.user_id = #{visibleUserId} AND p.role IN (1, 2))) </if>" +
@@ -82,7 +82,7 @@ public interface ForayScheduleMapper extends BaseMapperX<ForayScheduleDO> {
      */
     @Select("SELECT s.* FROM foray_schedule s " +
             "WHERE s.deleted = 0 AND s.status = 1 " +
-            "AND s.start_time <= #{rangeEnd} AND s.end_time >= #{rangeStart} " +
+            "AND s.start_time < #{rangeEnd} AND s.end_time >= #{rangeStart} " +
             "AND (s.owner_user_id = #{userId} " +
             "     OR EXISTS (SELECT 1 FROM foray_schedule_participant p WHERE p.schedule_id = s.id " +
             "     AND p.deleted = 0 AND p.user_id = #{userId} AND p.role IN (1, 2))) " +
@@ -95,7 +95,7 @@ public interface ForayScheduleMapper extends BaseMapperX<ForayScheduleDO> {
      * 取用户参与的全部日程编号（含已取消之外的正常日程），用于「我的日程」等场景。
      */
     @Select("SELECT s.* FROM foray_schedule s " +
-            "WHERE s.deleted = 0 AND s.start_time <= #{rangeEnd} AND s.end_time >= #{rangeStart} " +
+            "WHERE s.deleted = 0 AND s.start_time < #{rangeEnd} AND s.end_time >= #{rangeStart} " +
             "ORDER BY s.start_time ASC, s.id ASC")
     List<ForayScheduleDO> selectListByTimeRange(@Param("rangeStart") LocalDateTime rangeStart,
                                                 @Param("rangeEnd") LocalDateTime rangeEnd);

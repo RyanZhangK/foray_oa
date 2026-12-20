@@ -153,6 +153,18 @@ public class BpmProcessInstanceServiceImpl implements BpmProcessInstanceService 
                 .list();
     }
 
+    @Override
+    public List<HistoricProcessInstance> getHistoricProcessInstanceListByBusinessKey(String processDefinitionKey,
+                                                                                    String businessKey) {
+        return historyService.createHistoricProcessInstanceQuery()
+                .includeProcessVariables()
+                .processInstanceTenantId(FlowableUtils.getTenantId())
+                .processDefinitionKey(processDefinitionKey)
+                .processInstanceBusinessKey(businessKey)
+                .orderByProcessInstanceStartTime().desc()
+                .list();
+    }
+
     /**
      * 获得当前登录用户的表单字段权限
      *

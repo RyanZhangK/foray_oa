@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.server.job;
 
+import cn.iocoder.yudao.module.foray.attendance.job.ForayAttendanceCompensationJob;
 import cn.iocoder.yudao.module.foray.attendance.job.ForayAttendanceSettleJob;
 import cn.iocoder.yudao.module.foray.schedule.job.ForayScheduleReminderJob;
 import lombok.Data;
@@ -17,17 +18,18 @@ import jakarta.annotation.Resource;
  *
  * <p>为什么需要它：{@code @XxlJob} 注解只是「注册」Handler，真正的触发来自 xxl-job-admin。
  * 本工程测试环境没有部署调度中心，{@code xxl.job.enabled=false}，
- * 结果是 {@code forayScheduleReminderJob} 与 {@code forayAttendanceSettleJob} 的代码完整却永不触发——
+ * 结果是 {@code forayScheduleReminderJob} 与考勤结算 Job 的代码完整却永不触发——
  * 日程提醒发不出去、周结算不生成，而且<b>不报错</b>，属于最容易漏看的「静默失效」。
  *
  * <p>为什么能直接调：两个 Job 的 Handler 方法都只依赖 Spring Bean 与 {@code TenantContextHolder}，
  * 不读 {@code XxlJobContext}（{@code @TenantJob} 切面在无上下文时会走「遍历租户」分支，
  * 单组织下等价于一次普通执行）。所以进程内直接调用与调度中心触发走的是同一条业务路径。
  *
- * <p>与调度中心并存：{@code foray.scheduler.in-process.enabled} 为 true 时本调度器生效；
- * 接入 xxl-job-admin 后应把它关掉，否则同一个 Job 会被触发两次。
- * 两个 Job 自身都是幂等的（提醒按 {@code claim} 抢占、周结算按指纹判重），
- * 所以即使短暂重叠也不会造成重复投放或重复版本，但这不能当成常态。
+ * <p>调度源互斥（OA-14）：{@code foray.scheduler.in-process.enabled} 与 {@code xxl.job.enabled}
+ * 不得同时为 true，否则启动直接失败（见 {@code ForayJobSchedulerModeValidator}）。
+ * 进程内模式包含提醒（每分钟）、NORMAL 周结算（每周一次）、COMPENSATION 漏算补偿（每日一次）；
+ * CHANGE_RECALC 变更重算由数据变更事务提交后触发，不依赖固定 cron。
+ * 三个考勤入口均为独立 Bean/日志标识，绝不合并成每分钟全租户重算。
  */
 @Slf4j
 @Component
@@ -44,11 +46,17 @@ public class ForayInProcessJobScheduler {
     private ForayScheduleReminderJob reminderJob;
 
     /**
-     * 考勤周结算 Job。默认每分钟一次，自身按周幂等（指纹未变不涨版本），
-     * 这样跨周之后即使漏了一次也能在下一次自愈，不必等满一周。
+     * NORMAL 正常周结算 Job：默认每周一 00:05 一次，仅结算上一自然周整租户。
+     * 不再每分钟全量重算——历史周漏算由补偿 Job 负责，变更由变更重算入口负责。
      */
     @Resource
     private ForayAttendanceSettleJob settleJob;
+
+    /**
+     * COMPENSATION 漏算补偿 Job：默认每日 01:30 一次，只回看最近 N 周补算无结算版本的用户周。
+     */
+    @Resource
+    private ForayAttendanceCompensationJob compensationJob;
 
     @PostConstruct
     public void logStartup() {
@@ -56,8 +64,8 @@ public class ForayInProcessJobScheduler {
             log.info("[ForayInProcessJobScheduler][未启用：foray.scheduler.in-process.enabled=false]");
             return;
         }
-        log.info("[ForayInProcessJobScheduler][已启用，提醒 cron={}，周结算 cron={}]",
-                properties.getReminderCron(), properties.getSettleCron());
+        log.info("[ForayInProcessJobScheduler][已启用，提醒 cron={}，NORMAL 周结算 cron={}，COMPENSATION 漏算补偿 cron={}，变更重算由数据变更事务提交后触发]",
+                properties.getReminderCron(), properties.getNormalSettleCron(), properties.getCompensationCron());
     }
 
     @Scheduled(cron = "${foray.scheduler.in-process.reminder-cron:0 * * * * ?}")
@@ -80,15 +88,33 @@ public class ForayInProcessJobScheduler {
         }
     }
 
-    @Scheduled(cron = "${foray.scheduler.in-process.settle-cron:0 * * * * ?}")
-    public void runSettle() {
+    /**
+     * NORMAL 正常周结算：每周一次，仅上一自然周整租户。
+     */
+    @Scheduled(cron = "${foray.scheduler.in-process.normal-settle-cron:0 5 0 ? * MON}")
+    public void runNormalSettle() {
         if (!properties.isEnabled()) {
             return;
         }
         try {
-            settleJob.settle(null);
+            settleJob.execute();
         } catch (Throwable ex) {
-            log.error("[runSettle][执行异常]", ex);
+            log.error("[runNormalSettle][执行异常]", ex);
+        }
+    }
+
+    /**
+     * COMPENSATION 漏算补偿：每日一次，有界回看窗口，只补无结算版本的用户周。
+     */
+    @Scheduled(cron = "${foray.scheduler.in-process.compensation-cron:0 30 1 * * ?}")
+    public void runCompensation() {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        try {
+            compensationJob.execute();
+        } catch (Throwable ex) {
+            log.error("[runCompensation][执行异常]", ex);
         }
     }
 
@@ -110,9 +136,14 @@ public class ForayInProcessJobScheduler {
         private String reminderCron = "0 * * * * ?";
 
         /**
-         * 周结算 Job 的 cron。
+         * NORMAL 正常周结算 Job 的 cron：默认每周一 00:05（上一自然周整租户）。
          */
-        private String settleCron = "0 * * * * ?";
+        private String normalSettleCron = "0 5 0 ? * MON";
+
+        /**
+         * COMPENSATION 漏算补偿 Job 的 cron：默认每日 01:30（最近 N 周、有界批次）。
+         */
+        private String compensationCron = "0 30 1 * * ?";
 
     }
 

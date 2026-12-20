@@ -141,8 +141,16 @@ export interface ProcurementApplicationSaveVO {
 export interface ProcurementPageParams {
   pageNo: number
   pageSize: number
-  /** 单值走 `=`，数组走 `IN (...)`（后端 businessStatus 是数组参数） */
+  /**
+   * 旧客户端兼容的单值参数：`businessStatus=1`。
+   * 与 businessStatuses 同时出现且集合不一致时后端返回 400（见契约 §6.2）。
+   */
   businessStatus?: ProcurementStatus | ProcurementStatus[]
+  /**
+   * 多状态参数：`businessStatuses=1&businessStatuses=2`（重复 key，**不带 `[]`**）。
+   * 后端 `List<Integer>` 绑定并按 IN 过滤，单次请求即拿到 `{ list, total }`，前端不再分状态拼页。
+   */
+  businessStatuses?: ProcurementStatus[]
   /** 单据号模糊（yudao 约定） */
   applicationNo?: string
   season?: string
@@ -152,8 +160,55 @@ export interface ProcurementPageParams {
   createTime?: [string, string]
 }
 
+export interface ProcurementStatisticsVO {
+  /** 全量单据数（与 /page 同样的权限 + 数据范围） */
+  totalCount: number
+  /** 固定返回 0..7 全部状态，缺省状态也要给 0 */
+  statusCounts: { status: ProcurementStatus; count: number }[]
+  /** 在途 = 已提交(1) + 审批中(2) */
+  inFlightCount: number
+  /** 已审批及以后 = 已审批(3) + 已采购(6) + 已关闭(7) */
+  approvedCount: number
+  /** 3/6/7 的 total_amount 服务端 BigDecimal 合计，字符串两位小数（如 "0.00"） */
+  approvedAmount: number | string
+}
+
+/**
+ * 分页参数序列化：axios 默认把数组写成 `businessStatuses[]=1`，Spring 的
+ * `@RequestParam("businessStatuses") List<Integer>` 收不到；`indexes: null`
+ * 输出重复 key（`businessStatuses=1&businessStatuses=2`），与契约一致。
+ * 对单值参数无影响，createTime 数组也按重复 key 发送（后端同样按数组绑定）。
+ */
+const REPEATED_KEY_SERIALIZER = { indexes: null }
+
 export function getProcurementPageApi(params: ProcurementPageParams) {
-  return get<PageResult<ProcurementApplicationVO>>('/foray/procurement/application/page', { ...params })
+  return get<PageResult<ProcurementApplicationVO>>(
+    '/foray/procurement/application/page',
+    { ...params },
+    { paramsSerializer: REPEATED_KEY_SERIALIZER },
+  )
+}
+
+/**
+ * 顶部统计（一次聚合请求）：全状态条数、在途数、已审批及以后条数与服务端金额合计。
+ * 首页概览与采购页共用这一个函数，口径一致。任何字段缺失都抛错（由页面显示「—」），不回落 0。
+ */
+export async function getProcurementStatisticsApi(params?: { startUserId?: number }): Promise<ProcurementStatisticsVO> {
+  const stats = await get<ProcurementStatisticsVO>('/foray/procurement/application/statistics', {
+    ...(params ?? {}),
+  })
+  if (
+    !stats ||
+    typeof stats.totalCount !== 'number' ||
+    typeof stats.inFlightCount !== 'number' ||
+    typeof stats.approvedCount !== 'number' ||
+    stats.approvedAmount === undefined ||
+    stats.approvedAmount === null ||
+    !Array.isArray(stats.statusCounts)
+  ) {
+    throw new Error('采购统计结果不完整')
+  }
+  return stats
 }
 
 export function getProcurementApi(id: number) {

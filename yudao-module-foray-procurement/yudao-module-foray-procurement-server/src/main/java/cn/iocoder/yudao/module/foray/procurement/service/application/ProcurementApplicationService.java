@@ -3,6 +3,9 @@ package cn.iocoder.yudao.module.foray.procurement.service.application;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementApplicationPageReqVO;
 import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementApplicationSaveVO;
+import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementApplicationStatisticsRespVO;
+import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementReconcileReqVO;
+import cn.iocoder.yudao.module.foray.procurement.controller.admin.application.vo.ProcurementReconcileRespVO;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.application.ProcurementApplicationDO;
 
 import java.util.Collection;
@@ -47,18 +50,41 @@ public interface ProcurementApplicationService {
     ProcurementApplicationDO getApplication(Long id);
 
     /**
-     * 获得采购申请（校验数据归属）
+     * 获得采购申请（按统一数据范围校验可读：ALL / DEPT / SELF，见 OA-07）。
+     * 不可见时沿用原有「无归属」异常语义。
      *
      * @param id          申请编号
      * @param loginUserId 当前登录用户
-     * @param admin       是否拥有查看全部数据的权限（foray:procurement:query）
      */
-    ProcurementApplicationDO getApplicationForUser(Long id, Long loginUserId, boolean admin);
+    ProcurementApplicationDO getApplicationForUser(Long id, Long loginUserId);
 
-    PageResult<ProcurementApplicationDO> getApplicationPage(ProcurementApplicationPageReqVO reqVO,
-                                                            Long loginUserId, boolean admin);
+    /**
+     * 获得采购申请并校验「本人所有」（写操作 / 提交 / 发票维护使用，不因读范围放宽而放宽写权限）。
+     */
+    ProcurementApplicationDO getOwnedApplication(Long id, Long loginUserId);
+
+    /**
+     * 申请是否落在当前登录用户的统一读范围内（列表/详情/统计/发票共用同一函数）。
+     */
+    boolean canReadApplication(ProcurementApplicationDO application, Long loginUserId);
+
+    /**
+     * 采购申请分页（按统一数据范围收窄）。
+     */
+    PageResult<ProcurementApplicationDO> getApplicationPage(ProcurementApplicationPageReqVO reqVO, Long loginUserId);
+
+    /**
+     * 采购申请统计（与列表同过滤条件、同数据范围、同 where 的全量聚合，OA-05/12）。
+     */
+    ProcurementApplicationStatisticsRespVO getApplicationStatistics(ProcurementApplicationPageReqVO reqVO,
+                                                                    Long loginUserId);
 
     List<ProcurementApplicationDO> getApplicationList(Collection<Long> ids);
+
+    /**
+     * 当前登录用户数据范围内可见的申请编号列表（发票分页按范围过滤用，OA-07）。
+     */
+    List<Long> getReadableApplicationIds(Long loginUserId);
 
     // ========== 审批流程 ==========
 
@@ -107,6 +133,16 @@ public interface ProcurementApplicationService {
      */
     boolean updateApplicationStatusByProcessInstance(String processInstanceId, String businessKey,
                                                      Integer businessStatus, String reason);
+
+    // ========== 对账 ==========
+
+    /**
+     * 采购审批对账（OA-06）：只读 BPM 真值并修正本地可确定的偏差，不创建流程实例、不改金额。
+     *
+     * @param reqVO       对账参数（id 可选、dryRun 可选）
+     * @param loginUserId 当前登录用户（审计）
+     */
+    ProcurementReconcileRespVO reconcile(ProcurementReconcileReqVO reqVO, Long loginUserId);
 
     /**
      * 更新合计金额（明细变更后回写）
