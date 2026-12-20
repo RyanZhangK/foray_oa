@@ -18,6 +18,28 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env.qa}"
 PROJECT="${COMPOSE_PROJECT_NAME:-${PROJECT:-foray-qa}}"
+# 防误连生产/NAS：QA 入口只接受隔离 Compose 项目与 QA env 文件（不打印文件内容）。
+env_base="$(basename "$ENV_FILE")"
+env_real_base="$(basename "$(readlink -f "$ENV_FILE" 2>/dev/null || printf '%s' "$ENV_FILE")")"
+case "$env_base" in
+  .env|.env.nas)
+    echo "FATAL: 拒绝在 QA 入口使用生产环境文件（ENV_FILE 必须是隔离的 .env.qa/.env.verify）" >&2
+    exit 1
+    ;;
+esac
+case "$env_real_base" in
+  .env|.env.nas)
+    echo "FATAL: 拒绝在 QA 入口使用指向生产环境的 ENV_FILE 符号链接" >&2
+    exit 1
+    ;;
+esac
+case "$PROJECT" in
+  foray-qa*|foray-verify*) ;;
+  *)
+    echo "FATAL: 拒绝运行：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离的 foray-qa*/foray-verify* 项目" >&2
+    exit 1
+    ;;
+esac
 EVIDENCE_DIR="${EVIDENCE_DIR:-$ROOT_DIR/artifacts/qa}"
 mkdir -p "$EVIDENCE_DIR"
 EVIDENCE_DIR="$(cd "$EVIDENCE_DIR" && pwd)"

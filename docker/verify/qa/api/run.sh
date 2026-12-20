@@ -18,12 +18,27 @@ fi
 rm -f "$QA_READY_FLAG"
 
 # 允许直接调用：若父入口未加载 ENV_FILE，这里加载一次（内容不打印、不 set -x）。
-if [ -n "${ENV_FILE:-}" ] && [ -f "$ENV_FILE" ]; then
-  set -a
-  # shellcheck disable=SC1090
-  . "$ENV_FILE"
-  set +a
+if [ -z "${ENV_FILE:-}" ] || [ ! -f "$ENV_FILE" ]; then
+  echo "FATAL: ENV_FILE 未设置或文件不存在；只能通过隔离 QA 入口运行" >&2
+  exit 1
 fi
+env_base="$(basename "$ENV_FILE")"
+env_real_base="$(basename "$(readlink -f "$ENV_FILE" 2>/dev/null || printf '%s' "$ENV_FILE")")"
+case "$env_base" in
+  .env|.env.nas) echo "FATAL: 拒绝 QA API 使用生产环境文件" >&2; exit 1 ;;
+esac
+case "$env_real_base" in
+  .env|.env.nas) echo "FATAL: 拒绝 QA API 使用指向生产环境的 ENV_FILE" >&2; exit 1 ;;
+esac
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+PROJECT="${PROJECT:-${COMPOSE_PROJECT_NAME:-}}"
+case "$PROJECT" in
+  foray-qa*|foray-verify*) ;;
+  *) echo "FATAL: 拒绝 QA API：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离项目" >&2; exit 1 ;;
+esac
 
 ROOT_EVIDENCE="${EVIDENCE_DIR:-$ROOT_DIR/artifacts/qa}"
 QA_EVIDENCE_DIR="${QA_EVIDENCE_DIR:-$ROOT_EVIDENCE/api}"

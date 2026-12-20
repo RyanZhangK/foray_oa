@@ -29,6 +29,19 @@ rlog() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$ROLLB
 fail() { log "FAIL: $*"; exit 1; }
 
 [ -f "$ENV_FILE" ] || fail "缺少 ENV_FILE=$ENV_FILE"
+# 防误连生产/NAS：演练只接受隔离 Compose 项目与隔离 env 文件。
+env_base="$(basename "$ENV_FILE")"
+env_real_base="$(basename "$(readlink -f "$ENV_FILE" 2>/dev/null || printf '%s' "$ENV_FILE")")"
+case "$env_base" in
+  .env|.env.nas) fail "拒绝在发布演练中使用生产环境文件 ENV_FILE=$ENV_FILE" ;;
+esac
+case "$env_real_base" in
+  .env|.env.nas) fail "拒绝在发布演练中使用指向生产环境的 ENV_FILE 符号链接" ;;
+esac
+case "$PROJECT" in
+  foray-qa*|foray-verify*) ;;
+  *) fail "拒绝演练：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离的 foray-qa*/foray-verify* 项目" ;;
+esac
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
