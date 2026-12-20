@@ -144,6 +144,9 @@ run_py test_attendance run_dated.py test_attendance.py
 # 3) 调度：短 cron 启动隔离实例验证 NORMAL/COMPENSATION/提醒/互斥；会暂停主 server 避免抢任务。
 run_py test_scheduler test_scheduler.py
 
+# 3.1) OA-18 真实调度证据：真实 DB trigger 注入失败 + 短 cron 重试/退避/DEAD/僵死回收/事务回滚。
+run_py test_notify_retry test_notify_retry.py
+
 # 4) 当前运行栈的备份恢复校验（不修改业务库；完整失败回滚演练见 release-drill/t23 证据）。
 run_py test_recovery test_recovery.py
 
