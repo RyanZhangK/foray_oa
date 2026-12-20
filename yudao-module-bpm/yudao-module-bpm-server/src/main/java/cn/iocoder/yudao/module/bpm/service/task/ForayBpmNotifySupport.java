@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.module.bpm.enums.task.BpmProcessInstanceStatusEnum;
 import cn.iocoder.yudao.module.system.api.notify.ForayNotifyEventApi;
 import cn.iocoder.yudao.module.system.api.notify.dto.ForayNotifyEventCreateReqDTO;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.module.system.enums.notify.NotifyMessageBusinessTypeEnum;
 import cn.iocoder.yudao.module.system.enums.notify.NotifyMessageCategoryEnum;
 import org.flowable.engine.runtime.ProcessInstance;
@@ -34,9 +35,13 @@ public final class ForayBpmNotifySupport {
 
     /**
      * 待办提醒：任务生成或处理人变化（转办/加签/交接）时，给当前处理人登记 TODO
+     *
+     * @param tenantId 任务/流程实例所属租户（Flowable 的 {@code tenantId}），会显式传给事件箱；
+     *                 只有为空时才回退登录用户/上下文/单组织默认租户
      */
     public static void publishTaskTodo(ForayNotifyEventApi api, String processDefinitionKey, String processInstanceId,
-                                       String taskId, String taskName, String processName, String assignee) {
+                                       String taskId, String taskName, String processName, String assignee,
+                                       String tenantId) {
         if (api == null || !isForayProcess(processDefinitionKey) || StrUtil.isEmpty(processInstanceId)
                 || StrUtil.isEmpty(taskId)) {
             return;
@@ -56,7 +61,7 @@ public final class ForayBpmNotifySupport {
         reqDTO.setBusinessType(NotifyMessageBusinessTypeEnum.PROCESS_INSTANCE.getType());
         reqDTO.setBusinessId(processInstanceId);
         reqDTO.setContent(content);
-        api.publishNotifyEvent(reqDTO);
+        api.publishNotifyEvent(reqDTO, ForayTenantResolver.resolve(tenantId));
     }
 
     /**
@@ -87,7 +92,7 @@ public final class ForayBpmNotifySupport {
         reqDTO.setBusinessType(NotifyMessageBusinessTypeEnum.PROCESS_INSTANCE.getType());
         reqDTO.setBusinessId(instance.getId());
         reqDTO.setContent(content);
-        api.publishNotifyEvent(reqDTO);
+        api.publishNotifyEvent(reqDTO, ForayTenantResolver.resolve(instance.getTenantId()));
     }
 
     /**

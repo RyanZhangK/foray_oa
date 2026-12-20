@@ -1,7 +1,7 @@
 package cn.iocoder.yudao.module.system.service.notice;
 
 import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
-import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.module.system.api.notify.dto.ForayNotifyEventCreateReqDTO;
 import cn.iocoder.yudao.module.system.enums.notify.NotifyMessageBusinessTypeEnum;
 import cn.iocoder.yudao.module.system.enums.notify.NotifyMessageCategoryEnum;
@@ -36,7 +36,7 @@ public class NoticePublishEventPublisher {
         if (noticeId == null || !Integer.valueOf(CommonStatusEnum.ENABLE.getStatus()).equals(status)) {
             return;
         }
-        Long tenantId = TenantContextHolder.getRequiredTenantId();
+        Long tenantId = ForayTenantResolver.resolve();
         List<Map<String, Object>> policies = db.queryForList(
                 "SELECT archived, publish_at FROM oa_notice_policy WHERE tenant_id = ? AND notice_id = ?", tenantId, noticeId);
         LocalDateTime publishAt = null;

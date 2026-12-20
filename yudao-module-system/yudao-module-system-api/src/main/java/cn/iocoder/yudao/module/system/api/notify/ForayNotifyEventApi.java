@@ -19,4 +19,16 @@ public interface ForayNotifyEventApi {
      */
     Long publishNotifyEvent(@Valid ForayNotifyEventCreateReqDTO reqDTO);
 
+    /**
+     * 在调用方事务内登记一条待投递站内信事件，并显式指定归属租户。
+     *
+     * <p>流程事件等没有 HTTP 会话的后台路径必须使用本方法：租户由调用方按
+     * 流程实例/任务等实体租户传入，不能依赖线程上下文。</p>
+     *
+     * @param reqDTO 事件内容
+     * @param tenantId 事件所属租户编号
+     * @return 新登记的事件编号；重复事件返回 null（不覆盖已存在事件的状态与重试痕迹）
+     */
+    Long publishNotifyEvent(@Valid ForayNotifyEventCreateReqDTO reqDTO, Long tenantId);
+
 }

@@ -1,7 +1,7 @@
 package cn.iocoder.yudao.module.system.controller.admin.notify;
 
 import cn.iocoder.yudao.framework.apilog.core.annotation.ApiAccessLog;
-import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.framework.common.enums.UserTypeEnum;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
@@ -44,7 +44,7 @@ public class NotifyMessageController {
     @Parameter(name = "ids", description = "事件编号列表；为空时重放当前租户全部失败事件", example = "1024,2048")
     @PreAuthorize("@ss.hasPermission('system:notify-message:update')")
     public CommonResult<Integer> replayEvents(@RequestParam(value = "ids", required = false) List<Long> ids) {
-        return success(forayNotifyEventService.replayEvents(TenantContextHolder.getRequiredTenantId(), ids));
+        return success(forayNotifyEventService.replayEvents(ForayTenantResolver.resolve(), ids));
     }
 
     // ========== 管理所有的站内信 ==========

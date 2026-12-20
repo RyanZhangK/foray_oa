@@ -1529,7 +1529,8 @@ public class BpmTaskServiceImpl implements BpmTaskService {
         // OA-18：foray 流程的待办提醒，与任务创建同事务落事件（投递在事务提交后）；事件 API 未装配时完全不触碰任务
         if (forayNotifyEventApi != null) {
             ForayBpmNotifySupport.publishTaskTodo(forayNotifyEventApi, processInstance.getProcessDefinitionKey(),
-                    processInstance.getId(), task.getId(), task.getName(), processInstance.getName(), task.getAssignee());
+                    processInstance.getId(), task.getId(), task.getName(), processInstance.getName(), task.getAssignee(),
+                    task.getTenantId());
         }
 
         // 2. 任务前置通知
@@ -1623,7 +1624,8 @@ public class BpmTaskServiceImpl implements BpmTaskService {
         if (forayNotifyEventApi != null) {
             ForayBpmNotifySupport.publishTaskTodo(forayNotifyEventApi,
                     ForayBpmNotifySupport.processKeyOfDefinition(task.getProcessDefinitionId()),
-                    task.getProcessInstanceId(), task.getId(), task.getName(), null, task.getAssignee());
+                    task.getProcessInstanceId(), task.getId(), task.getName(), null, task.getAssignee(),
+                    task.getTenantId());
         }
         // 发送通知。在事务提交时，批量执行操作，所以直接查询会无法查询到 ProcessInstance，所以这里是通过监听事务的提交来实现。
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

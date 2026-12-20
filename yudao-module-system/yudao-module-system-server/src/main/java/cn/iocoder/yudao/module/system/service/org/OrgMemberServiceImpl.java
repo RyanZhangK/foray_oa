@@ -4,7 +4,7 @@ import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
-import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.module.system.api.org.OrgMemberHandoverApi;
 import cn.iocoder.yudao.module.system.api.org.dto.OrgMemberHandoverReqDTO;
 import cn.iocoder.yudao.module.system.api.org.dto.OrgMemberHandoverRespDTO;
@@ -56,7 +56,7 @@ public class OrgMemberServiceImpl implements OrgMemberService {
     private final ObjectProvider<OrgMemberHandoverApi> handoverApiProvider;
 
     private long tenant() {
-        return TenantContextHolder.getRequiredTenantId();
+        return ForayTenantResolver.resolve();
     }
 
     private Long operator() {

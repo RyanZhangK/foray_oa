@@ -27,18 +27,18 @@ class ForayBpmNotifySupportTest {
 
         ProcessInstance leave = instance("leave", "请假", "100");
         ForayBpmNotifySupport.publishProcessResult(api, leave, BpmProcessInstanceStatusEnum.APPROVE.getStatus(), null);
-        ForayBpmNotifySupport.publishTaskTodo(api, "leave", "proc-1", "task-1", "审批", "请假", "200");
-        verify(api, never()).publishNotifyEvent(any());
+        ForayBpmNotifySupport.publishTaskTodo(api, "leave", "proc-1", "task-1", "审批", "请假", "200", "9");
+        verify(api, never()).publishNotifyEvent(any(), any());
     }
 
     @Test
     void taskCreatedPublishesTodoForAssignee() {
         ForayNotifyEventApi api = mock(ForayNotifyEventApi.class);
         ForayBpmNotifySupport.publishTaskTodo(api, "foray_attendance_request", "proc-1", "task-1",
-                "直属负责人审批", "请假补卡申请", "200");
+                "直属负责人审批", "请假补卡申请", "200", "9");
 
         ArgumentCaptor<ForayNotifyEventCreateReqDTO> captor = ArgumentCaptor.forClass(ForayNotifyEventCreateReqDTO.class);
-        verify(api).publishNotifyEvent(captor.capture());
+        verify(api).publishNotifyEvent(captor.capture(), eq(9L));
         ForayNotifyEventCreateReqDTO req = captor.getValue();
         assertEquals("bpm-task:task-1:assigned", req.getEventKey());
         assertEquals(200L, req.getUserId());
@@ -55,10 +55,10 @@ class ForayBpmNotifySupportTest {
         // TASK_ASSIGNED 同步阶段只依赖 Task 自带字段：流程定义 id = key:version:deploymentId
         ForayBpmNotifySupport.publishTaskTodo(api,
                 ForayBpmNotifySupport.processKeyOfDefinition("foray_procurement:3:dep-1"),
-                "proc-2", "task-2", "财务审批", null, "300");
+                "proc-2", "task-2", "财务审批", null, "300", "9");
 
         ArgumentCaptor<ForayNotifyEventCreateReqDTO> captor = ArgumentCaptor.forClass(ForayNotifyEventCreateReqDTO.class);
-        verify(api).publishNotifyEvent(captor.capture());
+        verify(api).publishNotifyEvent(captor.capture(), eq(9L));
         ForayNotifyEventCreateReqDTO req = captor.getValue();
         assertEquals("bpm-task:task-2:assigned", req.getEventKey());
         assertEquals(300L, req.getUserId());
@@ -72,10 +72,10 @@ class ForayBpmNotifySupportTest {
     @Test
     void blankOrNonNumericAssigneeIsSkipped() {
         ForayNotifyEventApi api = mock(ForayNotifyEventApi.class);
-        ForayBpmNotifySupport.publishTaskTodo(api, "foray_procurement", "proc-1", "task-1", "审批", null, null);
-        ForayBpmNotifySupport.publishTaskTodo(api, "foray_procurement", "proc-1", "task-1", "审批", null, "not-user");
-        ForayBpmNotifySupport.publishTaskTodo(null, "foray_procurement", "proc-1", "task-1", "审批", null, "1");
-        verify(api, never()).publishNotifyEvent(any());
+        ForayBpmNotifySupport.publishTaskTodo(api, "foray_procurement", "proc-1", "task-1", "审批", null, null, "9");
+        ForayBpmNotifySupport.publishTaskTodo(api, "foray_procurement", "proc-1", "task-1", "审批", null, "not-user", "9");
+        ForayBpmNotifySupport.publishTaskTodo(null, "foray_procurement", "proc-1", "task-1", "审批", null, "1", "9");
+        verify(api, never()).publishNotifyEvent(any(), any());
     }
 
     @Test
@@ -84,7 +84,7 @@ class ForayBpmNotifySupportTest {
         ProcessInstance running = instance("foray_procurement", "采购申请审批", "100");
         ForayBpmNotifySupport.publishProcessResult(api, running, BpmProcessInstanceStatusEnum.RUNNING.getStatus(), null);
         ForayBpmNotifySupport.publishProcessResult(api, running, BpmProcessInstanceStatusEnum.CANCEL.getStatus(), null);
-        verify(api, never()).publishNotifyEvent(any());
+        verify(api, never()).publishNotifyEvent(any(), any());
     }
 
     @Test
@@ -94,7 +94,7 @@ class ForayBpmNotifySupportTest {
 
         ForayBpmNotifySupport.publishProcessResult(api, instance, BpmProcessInstanceStatusEnum.APPROVE.getStatus(), null);
         ArgumentCaptor<ForayNotifyEventCreateReqDTO> captor = ArgumentCaptor.forClass(ForayNotifyEventCreateReqDTO.class);
-        verify(api).publishNotifyEvent(captor.capture());
+        verify(api).publishNotifyEvent(captor.capture(), eq(9L));
         ForayNotifyEventCreateReqDTO approved = captor.getValue();
         assertEquals("bpm-process:proc-1:approved", approved.getEventKey());
         assertEquals(100L, approved.getUserId());
@@ -106,7 +106,7 @@ class ForayBpmNotifySupportTest {
         reset(api);
         ForayBpmNotifySupport.publishProcessResult(api, instance, BpmProcessInstanceStatusEnum.REJECT.getStatus(),
                 "金额超出预算");
-        verify(api).publishNotifyEvent(captor.capture());
+        verify(api).publishNotifyEvent(captor.capture(), eq(9L));
         ForayNotifyEventCreateReqDTO rejected = captor.getValue();
         assertEquals("bpm-process:proc-1:rejected", rejected.getEventKey());
         assertEquals(100L, rejected.getUserId());
@@ -119,12 +119,46 @@ class ForayBpmNotifySupportTest {
         assertEquals(2, keys.stream().distinct().count());
     }
 
+
+    @Test
+    void noContextStillUsesExplicitProcessTenant() {
+        // 真实生产路径：TenantContextHolder 未设置（单组织关闭多租户）时，显式流程租户必须原样生效
+        cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder.clear();
+        ForayNotifyEventApi api = mock(ForayNotifyEventApi.class);
+        ProcessInstance running = instance("foray_procurement", "采购申请审批", "100");
+
+        ForayBpmNotifySupport.publishTaskTodo(api, "foray_procurement", "proc-1", "task-1", "审批", null, "200", "9");
+        ForayBpmNotifySupport.publishProcessResult(api, running, BpmProcessInstanceStatusEnum.APPROVE.getStatus(), null);
+
+        ArgumentCaptor<ForayNotifyEventCreateReqDTO> captor = ArgumentCaptor.forClass(ForayNotifyEventCreateReqDTO.class);
+        verify(api, times(2)).publishNotifyEvent(captor.capture(), eq(9L));
+        assertEquals("bpm-task:task-1:assigned", captor.getAllValues().get(0).getEventKey());
+        assertEquals("bpm-process:proc-1:approved", captor.getAllValues().get(1).getEventKey());
+    }
+
+    @Test
+    void noContextAndNoProcessTenantFallsBackToSingleOrgTenant() {
+        // 只有流程租户确实为空（null / -1 / 非数字）时才回退单组织默认租户 1，不能空指针
+        cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder.clear();
+        ForayNotifyEventApi api = mock(ForayNotifyEventApi.class);
+        ProcessInstance instance = instance("foray_procurement", "采购申请审批", "100");
+        when(instance.getTenantId()).thenReturn(null);
+
+        ForayBpmNotifySupport.publishTaskTodo(api, "foray_procurement", "proc-1", "task-1", "审批", null, "200", null);
+        ForayBpmNotifySupport.publishTaskTodo(api, "foray_procurement", "proc-1", "task-1", "审批", null, "200", "-1");
+        ForayBpmNotifySupport.publishProcessResult(api, instance, BpmProcessInstanceStatusEnum.APPROVE.getStatus(), null);
+
+        ArgumentCaptor<ForayNotifyEventCreateReqDTO> captor = ArgumentCaptor.forClass(ForayNotifyEventCreateReqDTO.class);
+        verify(api, times(3)).publishNotifyEvent(captor.capture(), eq(1L));
+    }
+
     private static ProcessInstance instance(String key, String name, String startUserId) {
         ProcessInstance instance = mock(ProcessInstance.class);
         when(instance.getProcessDefinitionKey()).thenReturn(key);
         when(instance.getName()).thenReturn(name);
         when(instance.getStartUserId()).thenReturn(startUserId);
         when(instance.getId()).thenReturn("proc-1");
+        when(instance.getTenantId()).thenReturn("9");
         return instance;
     }
 

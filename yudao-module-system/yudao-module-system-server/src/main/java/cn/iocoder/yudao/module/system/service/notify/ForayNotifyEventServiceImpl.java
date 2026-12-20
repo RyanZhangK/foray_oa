@@ -1,8 +1,8 @@
 package cn.iocoder.yudao.module.system.service.notify;
 
 import cn.iocoder.yudao.framework.common.enums.UserTypeEnum;
-import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.system.api.notify.ForayNotifyEventApi;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.module.system.api.notify.dto.ForayNotifyEventCreateReqDTO;
 import cn.iocoder.yudao.module.system.enums.notify.NotifyMessageCategoryEnum;
 import jakarta.annotation.Resource;
@@ -66,7 +66,7 @@ public class ForayNotifyEventServiceImpl implements ForayNotifyEventService, For
 
     @Override
     public Long publishNotifyEvent(ForayNotifyEventCreateReqDTO reqDTO) {
-        return publishNotifyEvent(reqDTO, TenantContextHolder.getRequiredTenantId());
+        return publishNotifyEvent(reqDTO, ForayTenantResolver.resolve());
     }
 
     @Override

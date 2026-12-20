@@ -1,6 +1,6 @@
 package cn.iocoder.yudao.module.system.job.notify;
 
-import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.framework.tenant.core.job.TenantJob;
 import cn.iocoder.yudao.module.system.service.notify.ForayNotifyEventService;
 import com.xxl.job.core.handler.annotation.XxlJob;
@@ -27,7 +27,7 @@ public class ForayNotifyEventRetryJob {
     @XxlJob("forayNotifyEventRetryJob")
     @TenantJob
     public String execute() {
-        Long tenantId = TenantContextHolder.getRequiredTenantId();
+        Long tenantId = ForayTenantResolver.resolve();
         int delivered = forayNotifyEventService.dispatchDueEvents(tenantId, BATCH_SIZE);
         if (delivered > 0) {
             log.info("[execute][租户({}) 重试投递站内信事件 {} 条]", tenantId, delivered);

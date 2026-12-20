@@ -1,9 +1,9 @@
 package cn.iocoder.yudao.module.system.controller.admin.notice;
 
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
+import cn.iocoder.yudao.framework.security.core.LoginUser;
 import cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
-import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticeSaveReqVO;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -17,9 +17,13 @@ class NoticeAudienceTest {
     void disabledUserAndUnownedFilesAreRejected() {
         var jdbc = mock(JdbcTemplate.class);
         var audience = new NoticeAudience(jdbc, mock(SecurityFrameworkService.class));
-        try (var auth = mockStatic(SecurityFrameworkUtils.class); var tenant = mockStatic(TenantContextHolder.class)) {
+        try (var auth = mockStatic(SecurityFrameworkUtils.class)) {
+            // HTTP 入口：租户从登录用户会话（LoginUser.tenantId）解析，不依赖 TenantContextHolder
+            LoginUser loginUser = new LoginUser();
+            loginUser.setId(6L);
+            loginUser.setTenantId(9L);
             auth.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(6L);
-            tenant.when(TenantContextHolder::getRequiredTenantId).thenReturn(9L);
+            auth.when(SecurityFrameworkUtils::getLoginUser).thenReturn(loginUser);
             when(jdbc.queryForObject(contains("system_users"),eq(Long.class),eq(9L),eq(6L))).thenReturn(0L);
             assertThrows(ServiceException.class, () -> audience.get(42L));
             var req = new NoticeSaveReqVO().setFileIds(new ArrayList<>(List.of(4L)));

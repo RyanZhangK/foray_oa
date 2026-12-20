@@ -3,7 +3,7 @@ package cn.iocoder.yudao.module.system.controller.admin.notice;
 import cn.iocoder.yudao.framework.common.pojo.PageParam;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.security.core.service.SecurityFrameworkService;
-import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticeRespVO;
 import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticeSaveReqVO;
 import jakarta.validation.Valid;
@@ -51,7 +51,7 @@ public class NoticeAudience {
             """;
     private static final BeanPropertyRowMapper<NoticeRespVO> ROW = new BeanPropertyRowMapper<>(NoticeRespVO.class);
 
-    private long tenant() { return TenantContextHolder.getRequiredTenantId(); }
+    private long tenant() { return ForayTenantResolver.resolve(); }
     private LocalDateTime now() { return LocalDateTime.now(ZoneId.of("Asia/Shanghai")); }
     private int offset(PageParam page) { return Math.multiplyExact(page.getPageNo()-1, page.getPageSize()); }
 

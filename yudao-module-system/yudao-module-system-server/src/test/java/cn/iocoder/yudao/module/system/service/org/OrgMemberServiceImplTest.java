@@ -3,8 +3,8 @@ package cn.iocoder.yudao.module.system.service.org;
 import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
+import cn.iocoder.yudao.framework.security.core.LoginUser;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
-import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.system.api.org.OrgMemberHandoverApi;
 import cn.iocoder.yudao.module.system.api.org.dto.OrgMemberHandoverReqDTO;
 import cn.iocoder.yudao.module.system.api.org.dto.OrgMemberHandoverRespDTO;
@@ -46,7 +46,6 @@ class OrgMemberServiceImplTest {
     private OrgMemberHandoverApi handoverApi;
     private OrgMemberServiceImpl service;
     private MockedStatic<SecurityFrameworkUtils> auth;
-    private MockedStatic<TenantContextHolder> tenant;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -264,16 +263,15 @@ class OrgMemberServiceImplTest {
         if (auth != null) {
             auth.close();
         }
-        if (tenant != null) {
-            tenant.close();
-        }
     }
 
     private void withLogin(Long loginUserId, Long tenantId) {
         auth = mockStatic(SecurityFrameworkUtils.class);
-        tenant = mockStatic(TenantContextHolder.class);
+        LoginUser loginUser = new LoginUser();
+        loginUser.setId(loginUserId);
+        loginUser.setTenantId(tenantId);
         auth.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(loginUserId);
-        tenant.when(TenantContextHolder::getRequiredTenantId).thenReturn(tenantId);
+        auth.when(SecurityFrameworkUtils::getLoginUser).thenReturn(loginUser);
     }
 
     private static class FakeDb extends JdbcTemplate {
