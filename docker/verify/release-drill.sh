@@ -15,7 +15,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT_DIR/docker/verify/guard.sh"
 ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env.verify}"
-PROJECT="${COMPOSE_PROJECT_NAME:-foray-verify}"
+PROJECT="${COMPOSE_PROJECT_NAME:-${PROJECT:-foray-verify}}"
 EVIDENCE_DIR="${EVIDENCE_DIR:-$ROOT_DIR/artifacts}"
 mkdir -p "$EVIDENCE_DIR"
 WORK_DIR="$(mktemp -d)"

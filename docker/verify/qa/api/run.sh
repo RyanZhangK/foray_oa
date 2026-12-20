@@ -31,10 +31,14 @@ esac
 case "$env_real_base" in
   .env|.env.nas) echo "FATAL: 拒绝 QA API 使用指向生产环境的 ENV_FILE" >&2; exit 1 ;;
 esac
+PROJECT="${PROJECT:-${COMPOSE_PROJECT_NAME:-}}"
+case "$PROJECT" in
+  foray-qa*|foray-verify*) ;;
+  *) echo "FATAL: 拒绝 QA API：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离项目" >&2; exit 1 ;;
+esac
 export PROJECT COMPOSE_PROJECT_NAME="$PROJECT"
 ENV_FILE_BEFORE="$ENV_FILE"
 ENV_REAL_BEFORE="$(readlink -f "$ENV_FILE")"
-PROJECT="${PROJECT:-${COMPOSE_PROJECT_NAME:-}}"
 PROJECT_BEFORE="$PROJECT"
 COMPOSE_PROJECT_BEFORE="${COMPOSE_PROJECT_NAME:-}"
 set -a
@@ -50,10 +54,6 @@ PROJECT="$PROJECT_BEFORE"
 COMPOSE_PROJECT_NAME="$PROJECT"
 export PROJECT COMPOSE_PROJECT_NAME
 export QA_DB_HOST=127.0.0.1
-case "$PROJECT" in
-  foray-qa*|foray-verify*) ;;
-  *) echo "FATAL: 拒绝 QA API：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离项目" >&2; exit 1 ;;
-esac
 
 ROOT_EVIDENCE="${EVIDENCE_DIR:-$ROOT_DIR/artifacts/qa}"
 QA_EVIDENCE_DIR="${QA_EVIDENCE_DIR:-$ROOT_EVIDENCE/api}"
