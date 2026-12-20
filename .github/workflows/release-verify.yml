@@ -101,13 +101,15 @@ jobs:
             echo "PASS 六个 foray_*.sql 副本逐字一致；权限种子含 25710/foray:procurement:reconcile；维护员未持有 submit/cancel/purchase/close"
           } | tee artifacts/sql-cmp.log
 
-      - name: 后端测试 + 打包（仅 foray 测试）
+      - name: 后端测试 + 打包（全 reactor，含 #6 新增 system/bpm/infra 用例）
         run: |
           set -o pipefail
-          mvn -B -ntp -pl foray-server -am \
-            -Dtest="cn.iocoder.yudao.module.foray.**.*Test" \
-            -Dsurefire.failIfNoSpecifiedTests=false \
-            clean test 2>&1 | tee artifacts/backend-test.log
+          # t5-f3：不再只过滤 foray 包，完整运行 foray-server 反应堆测试并保留 surefire 逐类统计
+          mvn -B -ntp -pl foray-server -am clean test 2>&1 | tee artifacts/backend-test.log
+          mkdir -p artifacts/surefire
+          while IFS= read -r f; do
+            cp "$f" "artifacts/surefire/$(echo "$f" | tr '/' '_')"
+          done < <(find . -path '*/target/surefire-reports/*.txt' -type f)
           mvn -B -ntp -pl foray-server -am -DskipTests package 2>&1 | tee artifacts/backend-package.log
 
       - name: 前端 ci / typecheck / lint / build
