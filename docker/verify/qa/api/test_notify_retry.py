@@ -493,7 +493,9 @@ def main():
               ok(r1), (r1.get("code"), r1.get("msg")))
         e1 = wait_event(k1, 9001, lambda e: e[1] == "FAILED" and e[2] == "1", timeout=30)
         check("notify-retry: first real DB INSERT failure -> FAILED attempts=1",
-              bool(e1) and "QA_INJECT" in e1[3], e1)
+              bool(e1) and e1[1] == "FAILED" and e1[2] == "1"
+              and "SQL state [45000]" in e1[3] and "error code [1644]" in e1[3]
+              and fault_hits("msg_insert", k1, 9001) == 1, e1)
         delta1 = backoff_seconds(k1, 9001)
         check("notify-retry: initial failure schedules ~1 minute backoff",
               50 <= delta1 <= 75, "delta=%ss row=%s" % (delta1, event_of(k1, 9001)))
@@ -510,7 +512,9 @@ def main():
         check("notify-retry: dead-letter notice publish is accepted", ok(r2), (r2.get("code"), r2.get("msg")))
         e2 = wait_event(k2, 9001, lambda e: e[1] == "FAILED" and e[2] == "1", timeout=30)
         check("notify-retry: dead-letter notice initial real failure -> FAILED attempts=1",
-              bool(e2) and "QA_INJECT" in e2[3], e2)
+              bool(e2) and e2[1] == "FAILED" and e2[2] == "1"
+              and "SQL state [45000]" in e2[3] and "error code [1644]" in e2[3]
+              and fault_hits("msg_insert", k2, 9001) == 1, e2)
         check("notify-retry: dead-letter initial backoff ~1 minute and no message",
               50 <= backoff_seconds(k2, 9001) <= 75 and message_count(k2, 9001) == 0,
               "delta=%ss msgs=%d" % (backoff_seconds(k2, 9001), message_count(k2, 9001)))
@@ -617,13 +621,17 @@ def main():
             delta = backoff_seconds(k2, 9001)
             check("notify-retry: real scheduled failure #%d -> attempts=%d, backoff ~%ds" %
                   (attempt, attempt, expected_backoff[attempt]),
-                  bool(row) and abs(delta - expected_backoff[attempt]) <= 10 and "QA_INJECT" in row[3],
-                  "row=%s delta=%ss" % (row, delta))
+                  bool(row) and abs(delta - expected_backoff[attempt]) <= 10
+                  and "SQL state [45000]" in row[3] and "error code [1644]" in row[3]
+                  and fault_hits("msg_insert", k2, 9001) == attempt,
+                  "row=%s delta=%ss hits=%d" % (row, delta, fault_hits("msg_insert", k2, 9001)))
         sql("UPDATE foray_notify_event SET next_retry_at=NOW() - INTERVAL 1 SECOND "
             "WHERE id=%d AND tenant_id=1 AND status='FAILED' AND attempts=4" % int(e2_row[0]))
         dead_row = wait_event(k2, 9001, lambda e: e[1] == "DEAD" and e[2] == "5", timeout=25)
         check("notify-retry: real scheduled failure #5 -> DEAD attempts=5 with no next retry",
-              bool(dead_row) and dead_row[4] == "" and "QA_INJECT" in dead_row[3], dead_row)
+              bool(dead_row) and dead_row[4] == ""
+              and "SQL state [45000]" in dead_row[3] and "error code [1644]" in dead_row[3]
+              and fault_hits("msg_insert", k2, 9001) == 5, dead_row)
         check("notify-retry: five real INSERT attempts recorded and zero messages delivered",
               fault_hits("msg_insert", k2, 9001) == 5 and message_count(k2, 9001) == 0,
               (fault_hits("msg_insert", k2, 9001), message_count(k2, 9001)))
