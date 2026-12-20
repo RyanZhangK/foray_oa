@@ -247,7 +247,7 @@ def after():
     sql(f'DELETE FROM system_users WHERE id={new_id}')
     sql("UPDATE system_users SET dept_id=9002 WHERE tenant_id=1 AND id=9012")
     sql("UPDATE system_users SET dept_id=9001, status=1 WHERE tenant_id=1 AND id=9013")
-    sql("DELETE FROM foray_member_audit WHERE reason LIKE 'QA-OA15%' OR user_id=%d" % new_id)
+    sql(f"DELETE FROM foray_member_audit WHERE reason LIKE 'QA-OA15%' OR user_id={new_id}")
     check('OA15 清理后合成新账号已移除', one(f'SELECT COUNT(*) FROM system_users WHERE id={new_id}') == '0')
     check('OA15 清理后夹具成员归属恢复', user_row(9012)[:2] == ['9002', '0'] and user_row(9013)[:2] == ['9001', '1'], (user_row(9012), user_row(9013)))
     check('OA15 清理后场景审计已清空', one("SELECT COUNT(*) FROM foray_member_audit WHERE reason LIKE 'QA-OA15%'") == '0')
