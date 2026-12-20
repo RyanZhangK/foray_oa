@@ -745,6 +745,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                 summary.getRequiredMinutesPerWeek() == null
                         ? ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES
                         : summary.getRequiredMinutesPerWeek()));
+        applyMinutesCalibers(respVO, effectiveMinutesOf(summary), targetMinutesOf(summary));
         // 阈值分级新增字段（契约 §3）：档位原值与折后天数并列给出，
         // 前端才能解释「为什么本周要求是 24 小时而不是 30 小时」
         respVO.setBaseRequiredMinutes(baseMinutesOf(summary));
@@ -766,6 +767,41 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         }
         respVO.setDutyUserIds(dutyUserIds);
         return respVO;
+    }
+
+    /**
+     * OA-11b：实际分钟数。优先取快照的 {@code workedMinutes}；加列前只落了 {@code workedHours} 的历史行按分钟换算
+     * （四舍五入），不能因为缺列就显示成 0。
+     */
+    static int effectiveMinutesOf(ForayAttendanceWeeklySummaryDO summary) {
+        if (summary.getWorkedMinutes() != null) {
+            return summary.getWorkedMinutes();
+        }
+        if (summary.getWorkedHours() != null) {
+            return summary.getWorkedHours().multiply(BigDecimal.valueOf(60))
+                    .setScale(0, java.math.RoundingMode.HALF_UP).intValue();
+        }
+        return 0;
+    }
+
+    /**
+     * OA-11b：目标分钟数 = 折算后的周要求（请假只折减目标，不增加有效工时）。旧快照缺列时回落到默认阈值。
+     */
+    static int targetMinutesOf(ForayAttendanceWeeklySummaryDO summary) {
+        return summary.getRequiredMinutesPerWeek() != null
+                ? summary.getRequiredMinutesPerWeek() : ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES;
+    }
+
+    /**
+     * OA-11b 三口径统一回填：缺口 = max(目标 − 有效, 0)，达标 = 有效 ≥ 目标。
+     * 预览、快照、版本快照三条路径都走这里，避免同名字段在不同接口口径漂移。
+     */
+    static void applyMinutesCalibers(ForayAttendanceWeekRespVO respVO, int effectiveMinutes, int targetMinutes) {
+        respVO.setActualMinutes(effectiveMinutes);
+        respVO.setEffectiveMinutes(effectiveMinutes);
+        respVO.setTargetMinutes(targetMinutes);
+        respVO.setGapMinutes(Math.max(targetMinutes - effectiveMinutes, 0));
+        respVO.setQualified(effectiveMinutes >= targetMinutes);
     }
 
     private static String userWeekKey(Long userId, LocalDate weekStart) {
@@ -794,6 +830,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
                     summary.getRequiredMinutesPerWeek() == null
                             ? ForayAttendanceCalculator.DEFAULT_REQUIRED_MINUTES
                             : summary.getRequiredMinutesPerWeek()));
+            applyMinutesCalibers(respVO, effectiveMinutesOf(summary), targetMinutesOf(summary));
             // 旧版本没有 base 列 → 回落 requiredMinutesPerWeek（见 baseMinutesOf）
             respVO.setBaseRequiredMinutes(baseMinutesOf(summary));
             // 档位三件套（契约 §3）：快照里存的是「当时按哪条规则/哪一环结算的」，必须原样回填。

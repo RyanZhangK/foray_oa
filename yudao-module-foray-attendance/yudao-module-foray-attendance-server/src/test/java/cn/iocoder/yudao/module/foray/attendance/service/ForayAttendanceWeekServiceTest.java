@@ -906,6 +906,75 @@ class ForayAttendanceWeekServiceTest {
         assertNull(versions.get(2).getCaliberDesc());
     }
 
+    // ==================== OA-11b：三口径（实际 / 有效 / 目标 / 缺口 / 达标）与版本历史 ====================
+
+    @Test
+    @DisplayName("OA-11b 三口径：week/versions 每个版本各自带 actualMinutes/effectiveMinutes/targetMinutes/gapMinutes/qualified")
+    void weekVersionsExposeThreeCalibers() {
+        when(dutyService.getDutyUserIdsOfDay(any())).thenReturn(List.of());
+        // 20h 目标 − 4h 请假 = 16h 目标；15h 有效 → 缺口 1h 不达标
+        ForayAttendanceWeeklySummaryDO shortfall = summaryRow(959L, USER_ID, MONDAY, 2, 900, 960, "v2-shortfall");
+        shortfall.setBaseRequiredMinutesPerWeek(1200);
+        // 16h 有效 = 16h 目标 → 缺口 0 达标
+        ForayAttendanceWeeklySummaryDO satisfied = summaryRow(960L, USER_ID, MONDAY, 3, 960, 960, "v3-satisfied");
+        satisfied.setBaseRequiredMinutesPerWeek(1200);
+        // 加列前的历史快照只有 workedHours（15.0000）：不能因为缺 workedMinutes 就显示 0
+        ForayAttendanceWeeklySummaryDO legacy = summaryRow(958L, USER_ID, MONDAY, 1, null, 960, "v1-legacy");
+        legacy.setBaseRequiredMinutesPerWeek(1200);
+        legacy.setWorkedHours(new BigDecimal("15.0000"));
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY))
+                .thenReturn(List.of(satisfied, shortfall, legacy));
+        when(dayRowMapper.selectListBySummaryIds(any())).thenReturn(List.of());
+
+        List<ForayAttendanceWeekRespVO> versions = weekService.getWeekVersions(USER_ID, MONDAY);
+
+        ForayAttendanceWeekRespVO v3 = versions.get(0);
+        assertEquals(960, v3.getActualMinutes(), "实际 = 有效（本系统异常会话按 0 计）");
+        assertEquals(960, v3.getEffectiveMinutes());
+        assertEquals(960, v3.getTargetMinutes(), "请假只折减目标：1200 − 4h = 960");
+        assertEquals(0, v3.getGapMinutes());
+        assertTrue(v3.getQualified());
+
+        ForayAttendanceWeekRespVO v2 = versions.get(1);
+        assertEquals(900, v2.getActualMinutes());
+        assertEquals(900, v2.getEffectiveMinutes());
+        assertEquals(960, v2.getTargetMinutes());
+        assertEquals(60, v2.getGapMinutes(), "缺口 = max(目标 − 有效, 0)");
+        assertFalse(v2.getQualified(), "15h < 16h 不达标");
+
+        ForayAttendanceWeekRespVO v1 = versions.get(2);
+        assertEquals(900, v1.getEffectiveMinutes(), "历史快照缺 workedMinutes 时用 workedHours 换算，不冒充 0");
+        assertEquals(960, v1.getTargetMinutes());
+        assertEquals(60, v1.getGapMinutes());
+        assertFalse(v1.getQualified(), "历史版本保留自己当时的结论，不随新版本变化");
+    }
+
+    @Test
+    @DisplayName("OA-11b 三口径：week/page 每一行同样带 actual/effective/target/gap/qualified（批量路径同一口径）")
+    void weekPageExposesThreeCalibers() {
+        when(dutyService.getDutyUserIdsOfDay(any())).thenReturn(List.of());
+        ForayAttendanceWeeklySummaryDO row = summaryRow(950L, USER_ID, MONDAY, 1, 900, 960, "page-caliber");
+        row.setBaseRequiredMinutesPerWeek(1200);
+        when(summaryMapper.selectLatestVersionPage(any(), any())).thenAnswer(invocation -> {
+            IPage<ForayAttendanceWeeklySummaryDO> page = invocation.getArgument(0);
+            page.setRecords(List.of(row));
+            page.setTotal(1);
+            return page;
+        });
+        // 有逐日明细才是「已结算快照」：缺明细的行在 week/page 会降级为现算预览
+        when(dayRowMapper.selectListBySummaryIds(any())).thenReturn(sevenDayRows(950L, MONDAY, 60));
+        when(leaveMapper.selectListByUserIdsAndDateRange(any(), any(), any())).thenReturn(List.of());
+
+        PageResult<ForayAttendanceWeekRespVO> page = weekService.getWeekPage(new ForayAttendanceWeekPageReqVO());
+
+        ForayAttendanceWeekRespVO view = page.getList().get(0);
+        assertEquals(900, view.getActualMinutes());
+        assertEquals(900, view.getEffectiveMinutes());
+        assertEquals(960, view.getTargetMinutes());
+        assertEquals(60, view.getGapMinutes());
+        assertFalse(view.getQualified());
+    }
+
     @Test
     @DisplayName("M5 weekStartDate 只传一天：分页 SQL 生成 >= 上界不带 <= ，不再出现 BETWEEN 空上界")
     void weekStartDateSingleElementSqlHasNoNullUpperBound() throws Exception {
