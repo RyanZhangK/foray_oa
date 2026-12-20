@@ -224,10 +224,11 @@ def install_qa_db_objects():
     #   both the attempt rows and the marker rows survive the transaction rollback.
     sql("CREATE TABLE %s (kind varchar(24) NOT NULL, event_key varchar(128) NOT NULL, "
         "user_id bigint NOT NULL, PRIMARY KEY (kind,event_key,user_id)) "
-        "ENGINE=MyISAM DEFAULT CHARSET=utf8mb4" % FAULT_TABLE)
+        "ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci" % FAULT_TABLE)
     sql("CREATE TABLE %s (id bigint NOT NULL AUTO_INCREMENT, kind varchar(24) NOT NULL, "
         "event_key varchar(128) NOT NULL, user_id bigint NOT NULL, PRIMARY KEY (id), "
-        "KEY idx_attempt (kind,event_key,user_id)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4" % ATTEMPT_TABLE)
+        "KEY idx_attempt (kind,event_key,user_id)) "
+        "ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci" % ATTEMPT_TABLE)
     sql("""
 DELIMITER $$
 CREATE TRIGGER qa_notify_msg_bi BEFORE INSERT ON system_notify_message FOR EACH ROW
@@ -237,7 +238,7 @@ BEGIN
     INSERT INTO qa_notify_attempt(kind,event_key,user_id)
       VALUES ('msg_insert', NEW.event_key, NEW.user_id);
     SELECT COUNT(*) INTO fail_hits FROM qa_notify_fault
-      WHERE kind = 'msg_fail' AND event_key = NEW.event_key AND user_id = NEW.user_id;
+      WHERE kind = 'msg_fail' AND BINARY event_key = BINARY NEW.event_key AND user_id = NEW.user_id;
     IF fail_hits > 0 THEN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'QA_INJECT_NOTIFY_FAILURE';
     END IF;
@@ -255,7 +256,7 @@ BEGIN
     INSERT INTO qa_notify_attempt(kind,event_key,user_id)
       VALUES ('event_insert', NEW.event_key, 0);
     SELECT COUNT(*) INTO fail_hits FROM qa_notify_fault
-      WHERE kind = 'event_fail' AND event_key = NEW.event_key AND user_id = NEW.user_id;
+      WHERE kind = 'event_fail' AND BINARY event_key = BINARY NEW.event_key AND user_id = NEW.user_id;
     IF fail_hits > 0 THEN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'QA_INJECT_EVENT_FAILURE';
     END IF;
@@ -417,6 +418,16 @@ def main():
         install_qa_db_objects()
         check("notify-retry: QA MyISAM counter + real DB triggers installed", True,
               "triggers=qa_notify_msg_bi/qa_notify_event_bi")
+        prod_coll = one(
+            "SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
+            "AND TABLE_NAME='foray_notify_event' AND COLUMN_NAME='event_key'")
+        qa_colls = [row[0] for row in dbvals(
+            "SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
+            "AND TABLE_NAME IN ('%s','%s') AND COLUMN_NAME='event_key' ORDER BY TABLE_NAME"
+            % (FAULT_TABLE, ATTEMPT_TABLE))]
+        check("notify-retry: QA event_key columns use the product event collation",
+              len(qa_colls) == 2 and all(c == prod_coll for c in qa_colls),
+              "product=%s qa=%s" % (prod_coll, qa_colls))
         probe_key = probe_event_trigger()
         check("notify-retry: QA trigger preflight logs two real event inserts",
               fault_hits("event_insert", probe_key, 0) == 2,
@@ -686,7 +697,11 @@ if __name__ == "__main__":
     try:
         nfail = main()
     except Exception as e:
-        print("ERROR:", err_brief(e))
+        # Keep the tail: sql() puts the real MySQL stderr after the SQL text, and
+        # the SQL itself can be long.  err_brief's head-only truncation would
+        # hide the actual error.
+        msg = str(e).replace("\r", " ").replace("\n", " ")
+        print("ERROR:", type(e).__name__, "tail:", msg[-3500:])
         try:
             save_results("results_notify_retry.json")
         except Exception:
