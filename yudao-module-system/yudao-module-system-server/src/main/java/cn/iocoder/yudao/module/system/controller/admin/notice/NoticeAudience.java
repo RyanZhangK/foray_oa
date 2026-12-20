@@ -64,11 +64,13 @@ public class NoticeAudience {
         // 单组织模式关闭租户拦截器时，平台 system_notice 的 insert 不带 tenant_id（落库为默认 0）；
         // 统一归一到当前解析租户，保证策略、回执与发布事件按同一租户读写。
         db.update("UPDATE system_notice SET tenant_id=? WHERE id=? AND tenant_id=0", tenant(), id);
+        // publishAt 三态：未提供（保留原定时）/ 显式 null（清空）/ 非空（设置）。
+        // 仅当请求显式携带 publishAt 时才改写该列，避免只改 important/pinned 时清空未来公告的定时。
         db.update("""
                 INSERT INTO oa_notice_policy (tenant_id,notice_id,important,pinned,publish_at) VALUES(?,?,COALESCE(?,0),COALESCE(?,0),?)
                 ON DUPLICATE KEY UPDATE important=COALESCE(?,important),pinned=COALESCE(?,pinned),publish_at=IF(?,VALUES(publish_at),publish_at)
                 """, tenant(), id, request.getImportant(), request.getPinned(), request.getPublishAt(), request.getImportant(),
-                request.getPinned(), request.getPublishAt()!=null || request.getImportant()!=null || request.getPinned()!=null);
+                request.getPinned(), request.isPublishAtProvided());
         List<Long> files = request.getFileIds();
         if (files == null) return;
         if (files.size()>10 || files.contains(null) || new HashSet<>(files).size()!=files.size()) throw exception(BAD_REQUEST);
@@ -157,6 +159,11 @@ public class NoticeAudience {
                 INSERT INTO oa_notice_policy(tenant_id,notice_id,archived,archived_by,archived_at) VALUES(?,?,1,?,?)
                 ON DUPLICATE KEY UPDATE archived=1,archived_by=COALESCE(archived_by,VALUES(archived_by)),archived_at=COALESCE(archived_at,VALUES(archived_at))
                 """,tenant(),action.id(),getLoginUserId(),now());
+        // 归档即取消尚未投递的事件；已发送（SENT）记录保留。投递事务在抢占前会按公告策略加共享锁复核，见 ForayNotifyEventServiceImpl。
+        db.update("UPDATE foray_notify_event SET status='DEAD', next_retry_at=NULL, last_error=?, update_time=?"
+                        + " WHERE tenant_id=? AND deleted=false AND business_type='NOTICE' AND business_id=?"
+                        + " AND status IN ('PENDING','FAILED','PROCESSING')",
+                "公告已归档，取消投递", now(), tenant(), String.valueOf(action.id()));
         return success(true);
     }
 

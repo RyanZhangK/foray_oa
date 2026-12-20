@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.system.controller.admin.notice.vo;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonSetter;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
@@ -32,5 +34,23 @@ public class NoticeSaveReqVO {
     private Boolean important;
     private Boolean pinned;
     private java.time.LocalDateTime publishAt;
+    /** 反序列化时记录 publishAt 是否出现：省略=保留原定时，显式 null=清空，非空=设置。序列化忽略。 */
+    private boolean publishAtProvided;
     private java.util.List<Long> fileIds;
+
+    @JsonSetter("publishAt")
+    public void setPublishAt(java.time.LocalDateTime publishAt) {
+        this.publishAt = publishAt;
+        this.publishAtProvided = true;
+    }
+
+    @JsonIgnore
+    public boolean isPublishAtProvided() {
+        return publishAtProvided;
+    }
+
+    @JsonIgnore
+    public void setPublishAtProvided(boolean publishAtProvided) {
+        this.publishAtProvided = publishAtProvided;
+    }
 }

@@ -11,6 +11,7 @@ import cn.iocoder.yudao.module.system.api.org.dto.OrgMemberHandoverRespDTO;
 import cn.iocoder.yudao.module.system.controller.admin.member.vo.*;
 import cn.iocoder.yudao.module.system.dal.dataobject.dept.DeptDO;
 import cn.iocoder.yudao.module.system.service.dept.DeptService;
+import cn.iocoder.yudao.module.system.service.oauth2.OAuth2TokenService;
 import cn.iocoder.yudao.module.system.service.permission.PermissionService;
 import cn.iocoder.yudao.module.system.service.user.AdminUserService;
 import org.junit.jupiter.api.AfterEach;
@@ -43,6 +44,7 @@ class OrgMemberServiceImplTest {
     private AdminUserService adminUserService;
     private DeptService deptService;
     private PermissionService permissionService;
+    private OAuth2TokenService oauth2TokenService;
     private OrgMemberHandoverApi handoverApi;
     private OrgMemberServiceImpl service;
     private MockedStatic<SecurityFrameworkUtils> auth;
@@ -54,13 +56,14 @@ class OrgMemberServiceImplTest {
         adminUserService = mock(AdminUserService.class);
         deptService = mock(DeptService.class);
         permissionService = mock(PermissionService.class);
+        oauth2TokenService = mock(OAuth2TokenService.class);
         handoverApi = mock(OrgMemberHandoverApi.class);
         ObjectProvider<OrgMemberHandoverApi> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(handoverApi);
         DeptDO dept = mock(DeptDO.class);
         when(dept.getStatus()).thenReturn(0);
         when(deptService.getDept(anyLong())).thenReturn(dept);
-        service = new OrgMemberServiceImpl(db, adminUserService, deptService, permissionService, provider);
+        service = new OrgMemberServiceImpl(db, adminUserService, deptService, permissionService, oauth2TokenService, provider);
     }
 
     @Test
@@ -88,6 +91,7 @@ class OrgMemberServiceImplTest {
         assertEquals("组织调整", auditArgs[4]);
         assertEquals("{\"deptId\":1,\"status\":0}", auditArgs[5]);
         assertEquals("{\"deptId\":2,\"status\":0}", auditArgs[6]);
+        verify(oauth2TokenService).removeAccessToken(7L, 2);
         verifyNoInteractions(adminUserService);
     }
 
@@ -102,6 +106,8 @@ class OrgMemberServiceImplTest {
         req.setDeptId(2L);
         req.setReason("重复提交");
         assertFalse(service.transfer(req));
+
+        verifyNoInteractions(oauth2TokenService);
         assertEquals(0, db.countUpdates("UPDATE system_users SET dept_id=?"));
         assertEquals(0, db.countUpdates("INSERT INTO foray_member_audit"));
     }

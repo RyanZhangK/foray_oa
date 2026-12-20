@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.system.service.org;
 
 import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
+import cn.iocoder.yudao.framework.common.enums.UserTypeEnum;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
@@ -13,6 +14,7 @@ import cn.iocoder.yudao.module.system.controller.admin.user.vo.user.UserSaveReqV
 import cn.iocoder.yudao.module.system.dal.dataobject.dept.DeptDO;
 import cn.iocoder.yudao.module.system.dal.dataobject.user.AdminUserDO;
 import cn.iocoder.yudao.module.system.service.dept.DeptService;
+import cn.iocoder.yudao.module.system.service.oauth2.OAuth2TokenService;
 import cn.iocoder.yudao.module.system.service.permission.PermissionService;
 import cn.iocoder.yudao.module.system.service.user.AdminUserService;
 import lombok.RequiredArgsConstructor;
@@ -53,6 +55,7 @@ public class OrgMemberServiceImpl implements OrgMemberService {
     private final AdminUserService adminUserService;
     private final DeptService deptService;
     private final PermissionService permissionService;
+    private final OAuth2TokenService oauth2TokenService;
     private final ObjectProvider<OrgMemberHandoverApi> handoverApiProvider;
 
     private long tenant() {
@@ -225,6 +228,8 @@ public class OrgMemberServiceImpl implements OrgMemberService {
                 reqVO.getDeptId(), operatorId, tenantId, reqVO.getUserId());
         audit(tenantId, reqVO.getUserId(), "TRANSFER", operatorId, reqVO.getReason(),
                 deptJson(oldDeptId, oldStatus), deptJson(reqVO.getDeptId(), oldStatus), null, null);
+        // 转组即时生效：撤销该成员现有访问令牌，强制重新登录并加载新部门/数据范围
+        oauth2TokenService.removeAccessToken(reqVO.getUserId(), UserTypeEnum.ADMIN.getValue());
         return true;
     }
 

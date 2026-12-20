@@ -146,6 +146,18 @@ public class ForayNotifyEventServiceImpl implements ForayNotifyEventService, For
      */
     private Boolean deliverInTransaction(Long eventId, Long tenantId) {
         LocalDateTime now = LocalDateTime.now();
+        // 先读事件（不加锁），公告事件在抢占前对公告行/策略行加共享锁复核可见性与定时：
+        // 归档事务先改策略再加锁事件行，这里保持“公告 → 策略 → 事件”的加锁顺序，避免归档/调度互锁。
+        List<java.util.Map<String, Object>> pending = db.queryForList(
+                "SELECT event_key, user_id, user_type, category, business_type, business_id, content"
+                        + " FROM foray_notify_event WHERE id = ? AND tenant_id = ? AND deleted = false",
+                eventId, tenantId);
+        if (pending.isEmpty()) {
+            return Boolean.FALSE;
+        }
+        if (!noticeDeliverable(pending.get(0), eventId, tenantId, now)) {
+            return Boolean.FALSE;
+        }
         int claimed = db.update("UPDATE foray_notify_event SET status = ?, update_time = ?"
                         + " WHERE id = ? AND tenant_id = ? AND deleted = false"
                         + " AND status IN (?, ?) AND (next_retry_at IS NULL OR next_retry_at <= ?)",
@@ -186,6 +198,62 @@ public class ForayNotifyEventServiceImpl implements ForayNotifyEventService, For
         return Boolean.TRUE;
     }
 
+    /**
+     * 投递前复核公告事件：公告已删除/停用/归档则取消事件；未到 publish_at 则顺延到定时。
+     * 共享锁保证归档事务在本次投递提交前不能完成，避免归档后仍产生新通知。
+     */
+    private boolean noticeDeliverable(java.util.Map<String, Object> event, Long eventId, Long tenantId, LocalDateTime now) {
+        if (!"NOTICE".equals(event.get("business_type")) || event.get("business_id") == null) {
+            return true;
+        }
+        String text = String.valueOf(event.get("business_id"));
+        if (!text.matches("\\d+")) {
+            return true;
+        }
+        Long noticeId = Long.valueOf(text);
+        List<java.util.Map<String, Object>> notices = db.queryForList(
+                "SELECT status FROM system_notice WHERE id = ? AND tenant_id = ? AND deleted = 0 FOR SHARE",
+                noticeId, tenantId);
+        if (notices.isEmpty() || ((Number) notices.get(0).get("status")).intValue() != 0) {
+            cancelEvent(eventId, tenantId, "公告不可见或已删除，取消投递", now);
+            return false;
+        }
+        List<java.util.Map<String, Object>> policies = db.queryForList(
+                "SELECT archived, publish_at FROM oa_notice_policy WHERE tenant_id = ? AND notice_id = ? FOR SHARE",
+                tenantId, noticeId);
+        if (!policies.isEmpty()) {
+            Object archived = policies.get(0).get("archived");
+            if (archived instanceof Number && ((Number) archived).intValue() != 0) {
+                cancelEvent(eventId, tenantId, "公告已归档，取消投递", now);
+                return false;
+            }
+            LocalDateTime publishAt = toDateTime(policies.get(0).get("publish_at"));
+            if (publishAt != null && publishAt.isAfter(now)) {
+                db.update("UPDATE foray_notify_event SET next_retry_at = ?, update_time = ?"
+                                + " WHERE id = ? AND tenant_id = ? AND deleted = false AND status IN (?, ?)",
+                        publishAt, now, eventId, tenantId, STATUS_PENDING, STATUS_FAILED);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void cancelEvent(Long eventId, Long tenantId, String reason, LocalDateTime now) {
+        db.update("UPDATE foray_notify_event SET status = ?, next_retry_at = NULL, last_error = ?, update_time = ?"
+                        + " WHERE id = ? AND tenant_id = ? AND deleted = false AND status IN (?, ?, ?)",
+                STATUS_DEAD, reason, now, eventId, tenantId, STATUS_PENDING, STATUS_FAILED, STATUS_PROCESSING);
+    }
+
+    private static LocalDateTime toDateTime(Object value) {
+        if (value instanceof LocalDateTime) {
+            return (LocalDateTime) value;
+        }
+        if (value instanceof java.sql.Timestamp) {
+            return ((java.sql.Timestamp) value).toLocalDateTime();
+        }
+        return null;
+    }
+
     private void markFailedInTransaction(Long eventId, Long tenantId, Throwable ex) {
         List<java.util.Map<String, Object>> rows = db.queryForList(
                 "SELECT attempts, status FROM foray_notify_event WHERE id = ? AND tenant_id = ? AND deleted = false",
@@ -212,10 +280,19 @@ public class ForayNotifyEventServiceImpl implements ForayNotifyEventService, For
             return 0;
         }
         LocalDateTime now = LocalDateTime.now();
-        // 1. 回收僵死的 PROCESSING（投递过程中进程中断）：视为一次失败，等待下次重试
-        db.update("UPDATE foray_notify_event SET status = ?, next_retry_at = ?, last_error = ?, update_time = ?"
+        // 1. 回收僵死的 PROCESSING（投递过程中进程中断）：计为一次失败，进入与普通失败相同的次数预算与退避；
+        //    达到 MAX_ATTEMPTS 时进入 DEAD，避免无限重试。attempts 的赋值放在最后，确保 CASE 读取旧值。
+        db.update("UPDATE foray_notify_event SET status = CASE WHEN attempts + 1 >= ? THEN ? ELSE ? END,"
+                        + " next_retry_at = CASE WHEN attempts + 1 >= ? THEN NULL WHEN attempts <= 0 THEN ?"
+                        + " WHEN attempts = 1 THEN ? WHEN attempts = 2 THEN ? WHEN attempts = 3 THEN ? ELSE ? END,"
+                        + " last_error = ?, update_time = ?, attempts = attempts + 1"
                         + " WHERE tenant_id = ? AND deleted = false AND status = ? AND update_time < ?",
-                STATUS_FAILED, now, "投递中断，已回收重试", now, tenantId, STATUS_PROCESSING,
+                MAX_ATTEMPTS, STATUS_DEAD, STATUS_FAILED,
+                MAX_ATTEMPTS,
+                now.plusMinutes(BACKOFF_MINUTES[0]), now.plusMinutes(BACKOFF_MINUTES[1]),
+                now.plusMinutes(BACKOFF_MINUTES[2]), now.plusMinutes(BACKOFF_MINUTES[3]),
+                now.plusMinutes(BACKOFF_MINUTES[4]),
+                "投递中断，已回收重试", now, tenantId, STATUS_PROCESSING,
                 now.minusMinutes(STALE_PROCESSING_MINUTES));
         // 2. 到期事件（PENDING 立即/到点；FAILED 到点）
         List<Long> ids = db.query("SELECT id FROM foray_notify_event WHERE tenant_id = ? AND deleted = false"

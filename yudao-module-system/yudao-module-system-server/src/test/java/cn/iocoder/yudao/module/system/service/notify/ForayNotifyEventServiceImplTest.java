@@ -12,6 +12,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -150,6 +151,7 @@ class ForayNotifyEventServiceImplTest {
 
     @Test
     void claimLoseDoesNotDeliverTwice() {
+        db.onQueryForList = sql -> List.of(eventRow("TODO", "PROCESS_INSTANCE", "proc-1", "待办：审批"));
         db.onUpdate = sql -> sql.contains("next_retry_at <= ?") ? 0 : 1;
         assertFalse(service.dispatchEvent(42L, 9L), "抢占失败（已被其它线程投递或未到期）不投递");
         assertEquals(0, db.countUpdates("INSERT INTO system_notify_message"));
@@ -163,11 +165,66 @@ class ForayNotifyEventServiceImplTest {
         assertEquals(2, service.dispatchDueEvents(9L, 10));
         assertEquals(2, db.countUpdates("INSERT INTO system_notify_message"));
         assertTrue(db.updates.get(0).contains("AND status = ? AND update_time < ?"), "先回收超时 PROCESSING");
-        assertEquals("FAILED", db.updateArgs.get(0)[0]);
-        assertEquals("投递中断，已回收重试", db.updateArgs.get(0)[2]);
-        assertEquals("PROCESSING", db.updateArgs.get(0)[5]);
+        Object[] staleArgs = db.updateArgs.get(0);
+        assertTrue(db.updates.get(0).contains("attempts = attempts + 1"), "回收也计入有限尝试预算");
+        assertEquals(5, staleArgs[0], "回收后达 5 次上限");
+        assertEquals("DEAD", staleArgs[1], "达到上限进入死信");
+        assertEquals("FAILED", staleArgs[2], "未达上限仍可重试");
+        assertEquals(5, staleArgs[3]);
+        assertEquals("投递中断，已回收重试", staleArgs[9]);
+        assertEquals(9L, staleArgs[11]);
+        assertEquals("PROCESSING", staleArgs[12]);
+        assertNotNull(staleArgs[13], "只回收超时未更新的进程");
         assertTrue(db.updates.get(1).contains("next_retry_at <= ?"), "再取到期事件投递");
         assertEquals(0, service.dispatchDueEvents(9L, 0), "limit 非法不发");
+    }
+
+    @Test
+    void archivedNoticeEventIsCancelledBeforeClaimAndNeverDelivered() {
+        db.onQueryForList = sql -> List.of(eventRow("NOTICE", "NOTICE", "5", "公告：测试"));
+        db.policyRows = List.of(Map.of("archived", 1));
+        assertFalse(service.dispatchEvent(43L, 9L));
+        assertEquals(0, db.countUpdates("INSERT INTO system_notify_message"), "归档后不再产生新通知");
+        assertTrue(db.updates.stream().noneMatch(sql -> sql.contains("SET status = ?, update_time = ?")),
+                "取消事件前不抢占投递");
+        Object[] cancelArgs = db.argsOf("SET status = ?, next_retry_at = NULL, last_error = ?");
+        assertEquals("DEAD", cancelArgs[0]);
+        assertEquals("公告已归档，取消投递", cancelArgs[1]);
+        assertEquals(43L, cancelArgs[3]);
+        assertEquals(9L, cancelArgs[4]);
+    }
+
+    @Test
+    void disabledOrDeletedNoticeEventIsCancelledBeforeClaim() {
+        db.onQueryForList = sql -> List.of(eventRow("NOTICE", "NOTICE", "5", "公告：测试"));
+        db.noticeRows = List.of(Map.of("status", 1));
+        assertFalse(service.dispatchEvent(44L, 9L));
+        assertEquals(0, db.countUpdates("INSERT INTO system_notify_message"));
+        Object[] cancelArgs = db.argsOf("SET status = ?, next_retry_at = NULL, last_error = ?");
+        assertEquals("DEAD", cancelArgs[0]);
+        assertEquals("公告不可见或已删除，取消投递", cancelArgs[1]);
+
+        db.resetUpdates();
+        db.noticeRows = List.of();
+        assertFalse(service.dispatchEvent(44L, 9L));
+        assertEquals(0, db.countUpdates("INSERT INTO system_notify_message"));
+        assertEquals("公告不可见或已删除，取消投递",
+                db.argsOf("SET status = ?, next_retry_at = NULL, last_error = ?")[1]);
+    }
+
+    @Test
+    void futurePublishAtReschedulesEventInsteadOfDeliveringEarly() {
+        LocalDateTime publishAt = LocalDateTime.now().plusMinutes(10);
+        db.onQueryForList = sql -> List.of(eventRow("NOTICE", "NOTICE", "5", "公告：测试"));
+        db.policyRows = List.of(Map.of("archived", 0, "publish_at", publishAt));
+        assertFalse(service.dispatchEvent(45L, 9L));
+        assertEquals(0, db.countUpdates("INSERT INTO system_notify_message"), "未到定时不投递");
+        Object[] deferArgs = db.argsOf("SET next_retry_at = ?, update_time = ?");
+        assertEquals(publishAt, deferArgs[0]);
+        assertEquals(45L, deferArgs[2]);
+        assertEquals(9L, deferArgs[3]);
+        assertTrue(db.updates.stream().noneMatch(sql -> sql.contains("SET status = ?, update_time = ?")),
+                "顺延不抢占事件");
     }
 
     @Test
@@ -235,6 +292,8 @@ class ForayNotifyEventServiceImplTest {
         final List<Object[]> updateArgs = new ArrayList<>();
         Function<String, Integer> onUpdate = sql -> 1;
         Function<String, List<Map<String, Object>>> onQueryForList = sql -> List.of();
+        List<Map<String, Object>> noticeRows = List.of(Map.of("status", 0));
+        List<Map<String, Object>> policyRows = List.of(Map.of("archived", 0));
         Long eventId = 42L;
         List<Long> ids = List.of();
         int queryForObjectCalls;
@@ -254,6 +313,12 @@ class ForayNotifyEventServiceImplTest {
 
         @Override
         public List<Map<String, Object>> queryForList(String sql, Object... args) {
+            if (sql.contains("FROM system_notice")) {
+                return noticeRows;
+            }
+            if (sql.contains("FROM oa_notice_policy")) {
+                return policyRows;
+            }
             return onQueryForList.apply(sql);
         }
 
