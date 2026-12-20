@@ -37,6 +37,15 @@ public class NotifyMessageRespVO {
     @Schema(description = "模版参数", requiredMode = Schema.RequiredMode.REQUIRED)
     private Map<String, Object> templateParams;
 
+    @Schema(description = "消息分类：NOTICE / TODO / REMINDER；历史消息为空", example = "TODO")
+    private String category;
+
+    @Schema(description = "业务深链类型：NOTICE / REQUEST / PROCESS_INSTANCE；不符合白名单时为空", example = "PROCESS_INSTANCE")
+    private String businessType;
+
+    @Schema(description = "业务深链编号；不符合白名单时为空", example = "1024")
+    private String businessId;
+
     @Schema(description = "是否已读", requiredMode = Schema.RequiredMode.REQUIRED, example = "true")
     private Boolean readStatus;
 

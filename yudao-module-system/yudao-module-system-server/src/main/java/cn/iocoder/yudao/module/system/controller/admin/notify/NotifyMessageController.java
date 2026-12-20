@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.system.controller.admin.notify;
 
 import cn.iocoder.yudao.framework.apilog.core.annotation.ApiAccessLog;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.framework.common.enums.UserTypeEnum;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
@@ -9,6 +10,7 @@ import cn.iocoder.yudao.module.system.controller.admin.notify.vo.message.NotifyM
 import cn.iocoder.yudao.module.system.controller.admin.notify.vo.message.NotifyMessagePageReqVO;
 import cn.iocoder.yudao.module.system.controller.admin.notify.vo.message.NotifyMessageRespVO;
 import cn.iocoder.yudao.module.system.dal.dataobject.notify.NotifyMessageDO;
+import cn.iocoder.yudao.module.system.service.notify.ForayNotifyEventService;
 import cn.iocoder.yudao.module.system.service.notify.NotifyMessageService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -32,6 +34,18 @@ public class NotifyMessageController {
 
     @Resource
     private NotifyMessageService notifyMessageService;
+    @Resource
+    private ForayNotifyEventService forayNotifyEventService;
+
+    // ========== OA-18 事件箱人工重放 ==========
+
+    @PostMapping("/replay-events")
+    @Operation(summary = "重放失败的通知事件", description = "未指定 ids 时重放当前租户全部 FAILED/DEAD 事件；重放后立即投递，仍受唯一键去重")
+    @Parameter(name = "ids", description = "事件编号列表；为空时重放当前租户全部失败事件", example = "1024,2048")
+    @PreAuthorize("@ss.hasPermission('system:notify-message:update')")
+    public CommonResult<Integer> replayEvents(@RequestParam(value = "ids", required = false) List<Long> ids) {
+        return success(forayNotifyEventService.replayEvents(ForayTenantResolver.resolve(), ids));
+    }
 
     // ========== 管理所有的站内信 ==========
 

@@ -56,41 +56,50 @@ const definition = computed(
   () => instance.value?.processDefinitionKey ?? instance.value?.processDefinition?.key,
 )
 const router = useRouter()
-function openProcurement(applicationNo:string) {
-  void run(async()=>{
-    const page=await getProcurementPageApi({pageNo:1,pageSize:10,applicationNo})
-    const match=page.list.find(row=>row.applicationNo===applicationNo)
-    if(!match)throw Error('采购单不存在或无权限')
-    await router.push({path:'/procurement',query:{id:match.id}})
+function openProcurement(applicationNo: string) {
+  void run(async () => {
+    const page = await getProcurementPageApi({ pageNo: 1, pageSize: 10, applicationNo })
+    const match = page.list.find((row) => row.applicationNo === applicationNo)
+    if (!match) throw Error('采购单不存在或无权限')
+    await router.push({ path: '/procurement', query: { id: match.id } })
   })
 }
 </script>
 <template>
   <div class="page">
     <h1>审批中心</h1>
-    <el-space wrap
-      >
-<RouterLink v-for="[key, label] in boxes" :key="key" :to="{ query: { box: key } }"
-        >
-<el-button :type="box[0] === key ? 'primary' : 'default'">{{ label }}</el-button>
-</RouterLink
-      >
-</el-space
-    >
+    <section v-if="typeof route.query.processInstanceId === 'string'">
+      <h2>关联流程</h2>
+      <TaskHistory :id="route.query.processInstanceId" />
+    </section>
+    <el-space wrap>
+      <RouterLink v-for="[key, label] in boxes" :key="key" :to="{ query: { box: key } }">
+        <el-button :type="box[0] === key ? 'primary' : 'default'">{{ label }}</el-button>
+      </RouterLink>
+    </el-space>
     <!-- @vue-generic {Row} -->
     <WorkPage v-slot="{ row }" :path="'/bpm/' + box[2]" :version="version" :by-task="box[0] !== 'mine'">
-      <el-button :data-task-id="row.id" link type="primary" @click="select(row)"
-        >
-{{ row.processInstance?.name ?? row.processInstanceName ?? row.name }} #{{ row.id }}
-</el-button
-      >{{ row.name }} {{ row.assigneeUser?.nickname }}
+      <el-button :data-task-id="row.id" link type="primary" @click="select(row)">
+        {{ row.processInstance?.name ?? row.processInstanceName ?? row.name }} #{{ row.id }}
+      </el-button>
+      {{ row.name }} {{ row.assigneeUser?.nickname }}
     </WorkPage>
     <el-drawer :model-value="!!active" size="min(96%,560px)" title="流程记录" @close="active = undefined">
-      <template v-if="active"
+      <template v-if="active">
+        <TaskHistory :id="active.processInstanceId ?? active.id" />
+        <el-button
+          v-if="definition === 'foray_procurement' && instance?.businessKey"
+          :disabled="busy"
+          @click="openProcurement(instance.businessKey)"
         >
-<TaskHistory :id="active.processInstanceId ?? active.id" />
-        <el-button v-if="definition==='foray_procurement' && instance?.businessKey" :disabled="busy" @click="openProcurement(instance.businessKey)">采购详情</el-button>
-        <RouterLink v-if="definition === 'foray_attendance_request' && instance?.businessKey" :to="{ path: '/requests', query: { id: instance.businessKey } }">假勤详情</RouterLink>
+          采购详情
+        </el-button>
+        <RouterLink
+          v-if="definition === 'foray_attendance_request' && instance?.businessKey"
+          :to="{ path: '/requests', query: { id: instance.businessKey } }"
+        >
+          假勤详情
+        </RouterLink>
         <p role="alert">{{ failure }}</p>
         <template
           v-if="
@@ -101,13 +110,10 @@ function openProcurement(applicationNo:string) {
           "
         >
           <el-input v-model="reason" placeholder="审批意见" type="textarea" />
-          <el-button :disabled="busy || !reason.trim()" @click="decide('approve')">通过</el-button
-          ><el-button :disabled="busy || !reason.trim()" @click="decide('reject')">驳回</el-button>
-          </template
-        >
-</template
-      >
-</el-drawer
-    >
+          <el-button :disabled="busy || !reason.trim()" @click="decide('approve')">通过</el-button>
+          <el-button :disabled="busy || !reason.trim()" @click="decide('reject')">驳回</el-button>
+        </template>
+      </template>
+    </el-drawer>
   </div>
 </template>

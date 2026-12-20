@@ -43,6 +43,7 @@ import cn.iocoder.yudao.module.bpm.service.definition.BpmProcessDefinitionServic
 import cn.iocoder.yudao.module.bpm.service.message.BpmMessageService;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
+import cn.iocoder.yudao.module.system.api.notify.ForayNotifyEventApi;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import jakarta.annotation.Resource;
@@ -65,6 +66,7 @@ import org.flowable.task.api.history.HistoricTaskInstance;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.validation.annotation.Validated;
@@ -116,6 +118,9 @@ public class BpmProcessInstanceServiceImpl implements BpmProcessInstanceService 
     private AdminUserApi adminUserApi;
     @Resource
     private DeptApi deptApi;
+
+    @Autowired(required = false) // OA-18：可选依赖，未注册事件 API 的旧 BPM 单测不影响
+    private ForayNotifyEventApi forayNotifyEventApi;
 
     @Resource
     private BpmProcessInstanceEventPublisher processInstanceEventPublisher;
@@ -1130,6 +1135,11 @@ public class BpmProcessInstanceServiceImpl implements BpmProcessInstanceService 
                     taskService.moveTaskToEnd(parentProcessInstance.getId(), BpmReasonEnum.REJECT_CHILD_PROCESS.getReason());
                 }
             });
+        }
+
+        // OA-18：foray 流程结束时给发起人登记结果提醒（审批通过 / 驳回；与流程完成同事务落事件）
+        if (forayNotifyEventApi != null) {
+            ForayBpmNotifySupport.publishProcessResult(forayNotifyEventApi, instance, status, reason);
         }
 
         // 2. 发送对应的消息通知

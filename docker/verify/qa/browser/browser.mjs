@@ -235,7 +235,7 @@ async function loginAs(username, { password = DEFAULT_PASSWORD, screenshot = nul
   return page.eval(`localStorage.getItem('foray:accessToken')`)
 }
 
-/* ── OA-15 页面操作（Element Plus 弹窗与表格行） ───────────────────── */
+/* ── OA-15/18 页面操作（Element Plus 弹窗与表格行） ───────────────────── */
 function visibleDialogExpr(title) {
   return `(() => {
     const visible = (el) => {
@@ -1539,6 +1539,37 @@ async function scenarioAttendanceSettlement() {
   await shot('oa11b-settlement.png')
 }
 
+async function scenarioMessages() {
+  net.clear()
+  clearRequests()
+  const nid = await readApiState('.oa18-notice')
+  await loginAs(USERS.self)
+  await page.goto('/messages')
+  await page.waitFor(`Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('QA-OA18') && (a.textContent || '').includes('公告') && Array.from(a.querySelectorAll('button')).some((b) => (b.textContent || '').trim() === '标为已读'))`, { label: 'OA18 未读公告消息' })
+  await shot('oa18-messages-unread.png')
+  const clicked = await page.eval(`(() => {
+    const a = Array.from(document.querySelectorAll('article')).find((x) => (x.textContent || '').includes('QA-OA18'));
+    const b = a && Array.from(a.querySelectorAll('button')).find((x) => (x.textContent || '').trim() === '标为已读');
+    if (!b) return 'missing';
+    b.click();
+    return 'clicked';
+  })()`)
+  check('点击公告消息「标为已读」', clicked, 'clicked')
+  await page.waitFor(`Array.from(document.querySelectorAll('article')).some((a) => (a.textContent || '').includes('QA-OA18') && (a.textContent || '').includes('已读') && !Array.from(a.querySelectorAll('button')).some((b) => (b.textContent || '').trim() === '标为已读'))`, { label: '消息变为已读' })
+  await page.waitSettled({ quietMs: 500 })
+  const linked = await page.eval(`(() => {
+    const a = Array.from(document.querySelectorAll('article')).find((x) => (x.textContent || '').includes('QA-OA18'));
+    const link = a && Array.from(a.querySelectorAll('a')).find((x) => (x.textContent || '').trim() === '业务详情');
+    if (!link) return 'missing';
+    link.click();
+    return 'clicked';
+  })()`)
+  check('点击公告消息业务详情深链', linked, 'clicked')
+  await page.waitFor(`location.pathname === '/notices' && new URLSearchParams(location.search).get('id') === '${nid}' && (document.querySelector('.el-drawer')?.textContent || '').includes('QA-OA18')`, { label: '公告深链打开正确公告' })
+  await page.waitSettled({ quietMs: 500 })
+  await shot('oa18-deeplink.png')
+}
+
 async function main() {
   mkdirSync(SHOTS_DIR, { recursive: true })
   log(`[browser] 开始：UI=${UI_URL} API=${API_URL} 证据目录=${EVIDENCE_DIR} Node=${process.version}`)
@@ -1582,6 +1613,7 @@ async function main() {
     if (process.env.OA_QA === 'true') await scenario('oa10', '公告显式确认', scenarioNotice)
     if (process.env.OA_QA === 'true') await scenario('oa11b', '周结算目标缺口与达标', scenarioAttendanceSettlement)
     if (process.env.OA_QA === 'true') await scenario('oa15', '通讯录入队转组离队与显式交接', scenarioMembers)
+    if (process.env.OA_QA === 'true') await scenario('oa18', '站内消息已读与公告深链', scenarioMessages)
     if (process.env.OA_QA === 'true') await scenario('oa11a', '本人假勤申请与撤回', scenarioRequest)
     if (failedCount() === 0) log('\n====================================\nALL CHECKS PASSED')
     else log(`\n====================================\nFAILED CHECKS: ${failedCount()}`)

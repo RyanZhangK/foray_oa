@@ -11,6 +11,7 @@ import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticePageReqVO
 import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticeRespVO;
 import cn.iocoder.yudao.module.system.controller.admin.notice.vo.NoticeSaveReqVO;
 import cn.iocoder.yudao.module.system.dal.dataobject.notice.NoticeDO;
+import cn.iocoder.yudao.module.system.service.notice.NoticePublishEventPublisher;
 import cn.iocoder.yudao.module.system.service.notice.NoticeService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -41,6 +42,8 @@ public class NoticeController {
     private NoticeService noticeService;
     @Resource
     private NoticeAudience audience;
+    @Resource
+    private NoticePublishEventPublisher noticePublishEventPublisher;
 
     @Resource
     private WebSocketSenderApi webSocketSenderApi;
@@ -56,6 +59,7 @@ public class NoticeController {
         createReqVO.setId(null);
         Long noticeId = noticeService.createNotice(createReqVO);
         audience.save(noticeId, createReqVO);
+        noticePublishEventPublisher.publishIfNeeded(noticeId, createReqVO.getTitle(), createReqVO.getStatus());
         return success(noticeId);
     }
 
@@ -67,6 +71,7 @@ public class NoticeController {
         audience.requireActive();
         noticeService.updateNotice(updateReqVO);
         audience.save(updateReqVO.getId(), updateReqVO);
+        noticePublishEventPublisher.publishIfNeeded(updateReqVO.getId(), updateReqVO.getTitle(), updateReqVO.getStatus());
         return success(true);
     }
 

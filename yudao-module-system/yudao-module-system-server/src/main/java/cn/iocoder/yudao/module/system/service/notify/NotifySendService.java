@@ -47,6 +47,18 @@ public interface NotifySendService {
     Long sendSingleNotify( Long userId, Integer userType,
                            String templateCode, Map<String, Object> templateParams);
 
+    /**
+     * 发送单条带分类与业务深链的站内信（OA-18）
+     *
+     * @param category 消息分类：NOTICE / TODO / REMINDER；为空时按 REMINDER
+     * @param businessType 深链业务类型白名单；非法则深链整体置空
+     * @param businessId 深链业务编号
+     */
+    default Long sendSingleNotify(Long userId, Integer userType, String templateCode, Map<String, Object> templateParams,
+                                  String category, String businessType, String businessId) {
+        return sendSingleNotify(userId, userType, templateCode, templateParams);
+    }
+
     default void sendBatchNotify(List<String> mobiles, List<Long> userIds, Integer userType,
                                  String templateCode, Map<String, Object> templateParams) {
         throw new UnsupportedOperationException("暂时不支持该操作，感兴趣可以实现该功能哟！");

@@ -85,6 +85,30 @@ public class NotifyMessageDO extends BaseDO {
     @TableField(typeHandler = JacksonTypeHandler.class)
     private Map<String, Object> templateParams;
 
+    // ========= OA-18 分类 / 深链 / 事件字段 =========
+
+    /**
+     * 消息分类
+     *
+     * 枚举 {@link cn.iocoder.yudao.module.system.enums.notify.NotifyMessageCategoryEnum}；
+     * 历史数据（OA-18 上线前）为 null，按「未分类」查询与展示，不伪造分类。
+     */
+    private String category;
+    /**
+     * 业务深链类型
+     *
+     * 枚举 {@link cn.iocoder.yudao.module.system.enums.notify.NotifyMessageBusinessTypeEnum}；只允许白名单类型
+     */
+    private String businessType;
+    /**
+     * 业务深链编号（仅作为线索，进入业务页面后仍由业务接口做权限校验）
+     */
+    private String businessId;
+    /**
+     * 事件键：与租户、收件人一起唯一，用于投递幂等；绑定非事件模板的消息为 null
+     */
+    private String eventKey;
+
     // ========= 读取相关字段 =========
 
     /**

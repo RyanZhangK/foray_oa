@@ -3,6 +3,7 @@ package cn.iocoder.yudao.server.job;
 import cn.iocoder.yudao.module.foray.attendance.job.ForayAttendanceCompensationJob;
 import cn.iocoder.yudao.module.foray.attendance.job.ForayAttendanceSettleJob;
 import cn.iocoder.yudao.module.foray.schedule.job.ForayScheduleReminderJob;
+import cn.iocoder.yudao.module.system.job.notify.ForayNotifyEventRetryJob;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -58,14 +59,20 @@ public class ForayInProcessJobScheduler {
     @Resource
     private ForayAttendanceCompensationJob compensationJob;
 
+    /**
+     * OA-18 站内信事件箱重试 Job：投递失败退避重试、回收僵死 PROCESSING、到点发布公告；默认每 2 分钟一次。
+     */
+    @Resource
+    private ForayNotifyEventRetryJob notifyEventRetryJob;
+
     @PostConstruct
     public void logStartup() {
         if (!properties.isEnabled()) {
             log.info("[ForayInProcessJobScheduler][未启用：foray.scheduler.in-process.enabled=false]");
             return;
         }
-        log.info("[ForayInProcessJobScheduler][已启用，提醒 cron={}，NORMAL 周结算 cron={}，COMPENSATION 漏算补偿 cron={}，变更重算由数据变更事务提交后触发]",
-                properties.getReminderCron(), properties.getNormalSettleCron(), properties.getCompensationCron());
+        log.info("[ForayInProcessJobScheduler][已启用，提醒 cron={}，NORMAL 周结算 cron={}，COMPENSATION 漏算补偿 cron={}，站内信重试 cron={}，变更重算由数据变更事务提交后触发]",
+                properties.getReminderCron(), properties.getNormalSettleCron(), properties.getCompensationCron(), properties.getNotifyRetryCron());
     }
 
     @Scheduled(cron = "${foray.scheduler.in-process.reminder-cron:0 * * * * ?}")
@@ -119,6 +126,24 @@ public class ForayInProcessJobScheduler {
     }
 
     /**
+     * OA-18 站内信事件箱重试：投递失败重试、回收僵死 PROCESSING、到点发布公告。
+     */
+    @Scheduled(cron = "${foray.scheduler.in-process.notify-retry-cron:30 */2 * * * ?}")
+    public void runNotifyRetry() {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        try {
+            String result = notifyEventRetryJob.execute();
+            if (result != null && !result.endsWith(" 0 条")) {
+                log.info("[runNotifyRetry][{}]", result);
+            }
+        } catch (Throwable ex) {
+            log.error("[runNotifyRetry][执行异常]", ex);
+        }
+    }
+
+    /**
      * 调度配置。
      */
     @Data
@@ -144,6 +169,11 @@ public class ForayInProcessJobScheduler {
          * COMPENSATION 漏算补偿 Job 的 cron：默认每日 01:30（最近 N 周、有界批次）。
          */
         private String compensationCron = "0 30 1 * * ?";
+
+        /**
+         * OA-18 站内信事件箱重试 Job 的 cron：默认每 2 分钟一次（afterCommit 已做首次即时投递）。
+         */
+        private String notifyRetryCron = "30 */2 * * * ?";
 
     }
 

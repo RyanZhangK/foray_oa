@@ -36,6 +36,7 @@ import cn.iocoder.yudao.module.bpm.service.message.BpmMessageService;
 import cn.iocoder.yudao.module.bpm.service.message.dto.BpmMessageSendWhenTaskTimeoutReqDTO;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
+import cn.iocoder.yudao.module.system.api.notify.ForayNotifyEventApi;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import jakarta.annotation.Resource;
@@ -64,6 +65,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.*;
@@ -114,6 +116,9 @@ public class BpmTaskServiceImpl implements BpmTaskService {
     private AdminUserApi adminUserApi;
     @Resource
     private DeptApi deptApi;
+
+    @Autowired(required = false) // OA-18：可选依赖，未注册事件 API 的旧 BPM 单测不影响
+    private ForayNotifyEventApi forayNotifyEventApi;
 
     // ========== Query 查询相关方法 ==========
 
@@ -1521,6 +1526,13 @@ public class BpmTaskServiceImpl implements BpmTaskService {
             return;
         }
 
+        // OA-18：foray 流程的待办提醒，与任务创建同事务落事件（投递在事务提交后）；事件 API 未装配时完全不触碰任务
+        if (forayNotifyEventApi != null) {
+            ForayBpmNotifySupport.publishTaskTodo(forayNotifyEventApi, processInstance.getProcessDefinitionKey(),
+                    processInstance.getId(), task.getId(), task.getName(), processInstance.getName(), task.getAssignee(),
+                    task.getTenantId());
+        }
+
         // 2. 任务前置通知
         if (ObjUtil.isNotNull(processDefinitionInfo.getTaskBeforeTriggerSetting())) {
             BpmModelMetaInfoVO.HttpRequestSetting setting = processDefinitionInfo.getTaskBeforeTriggerSetting();
@@ -1607,6 +1619,14 @@ public class BpmTaskServiceImpl implements BpmTaskService {
     @Override
     @DataPermission(enable = false) // 忽略数据权限，避免因为过滤，导致找不到候选人
     public void processTaskAssigned(Task task) {
+        // OA-18：转办/加签等处理人变化后，为新处理人登记待办（与任务创建同一事件键去重；流程名留空）。
+        // 事件 API 未装配（如旧 BPM 单测上下文）时不触碰 task，保持原行为。
+        if (forayNotifyEventApi != null) {
+            ForayBpmNotifySupport.publishTaskTodo(forayNotifyEventApi,
+                    ForayBpmNotifySupport.processKeyOfDefinition(task.getProcessDefinitionId()),
+                    task.getProcessInstanceId(), task.getId(), task.getName(), null, task.getAssignee(),
+                    task.getTenantId());
+        }
         // 发送通知。在事务提交时，批量执行操作，所以直接查询会无法查询到 ProcessInstance，所以这里是通过监听事务的提交来实现。
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 

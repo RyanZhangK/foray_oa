@@ -20,4 +20,15 @@ public class NotifySendSingleToUserReqDTO {
     private String templateCode;
     @Schema(description = "邮件模板参数")
     private Map<String, Object> templateParams;
+
+    // ========== OA-18 扩展：消息分类与业务深链（均可选，缺省按 REMINDER 无深链） ==========
+
+    @Schema(description = "消息分类：NOTICE / TODO / REMINDER", example = "REMINDER")
+    private String category;
+
+    @Schema(description = "深链业务类型白名单：NOTICE / REQUEST / PROCESS_INSTANCE", example = "PROCESS_INSTANCE")
+    private String businessType;
+
+    @Schema(description = "深链业务编号", example = "1024")
+    private String businessId;
 }

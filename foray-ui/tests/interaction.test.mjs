@@ -1,5 +1,5 @@
 /**
- * 真实交互测试（#6 本轮层：08 / 09 / 10 / 11a / 11b / 15；后续单元随各自层加入）
+ * 七单元真实交互测试（#6：08 / 09 / 10 / 11a / 11b / 15 / 18）
  *
  * 运行：npm --prefix foray-ui test（需要本机已安装 Chrome/Chromium）
  * 方式：真实 Vue 页面 + 真实 axios 拦截器 + 真实路由 + 真实 Vite 编译；
@@ -219,6 +219,19 @@ const taskProc = {
   processInstance: { name: '采购申请', businessKey: 'PO-001', processDefinitionKey: 'foray_procurement' },
   assigneeUser: { id: 7, nickname: '陈小北' },
 }
+const taskAtt = {
+  id: 'r2',
+  taskId: 't-2',
+  processInstanceId: 'pi-2',
+  name: '补卡申请',
+  processInstance: {
+    name: '假勤申请',
+    businessKey: '31',
+    processDefinitionKey: 'foray_attendance_request',
+  },
+  assigneeUser: { id: 7, nickname: '陈小北' },
+}
+
 function registerApprovalHistory(mock) {
   mock.on('GET', '/bpm/task/list-by-process-instance-id', () => ({
     data: [
@@ -303,6 +316,158 @@ test('09 审批：taskId 去重、流程记录、通过 PUT、驳回失败重试
   assert.deepEqual(rejects[0].body, { id: 'r1', reason: '预算不足' })
   assert.deepEqual(rejects[1].body, rejects[0].body)
   await waitUntil(async () => !(await isVisible(page, '.el-drawer')), { label: '驳回后抽屉关闭' })
+  assertNoPageErrors(page)
+})
+
+test('09 审批：无权限/非本人不显示审批按钮；抄送只读；关联流程与业务深链', async () => {
+  const { mock, page } = h
+  registerApprovalHistory(mock)
+  let otherAssignee = false
+  mock.on('GET', '/bpm/task/todo-page', (req) => {
+    if (req.query.processDefinitionKey === 'foray_procurement') return { data: { list: [], total: 0 } }
+    if (otherAssignee) {
+      return { data: { list: [{ ...taskProc, assigneeUser: { id: 8, nickname: '王五' } }], total: 1 } }
+    }
+    return { data: { list: [taskProc, taskAtt], total: 2 } }
+  })
+  mock.on('GET', '/bpm/process-instance/copy/page', () => ({
+    data: {
+      list: [
+        {
+          id: 'c1',
+          taskId: 't-9',
+          processInstanceId: 'pi-9',
+          name: '抄送查看',
+          processInstance: {
+            name: '公告审批',
+            businessKey: 'N-1',
+            processDefinitionKey: 'system_notice',
+          },
+          assigneeUser: { id: 8, nickname: '王五' },
+        },
+      ],
+      total: 1,
+    },
+  }))
+
+  // 1) 无 bpm:task:update：抽屉里只有记录，没有审批输入与按钮
+  await openAs(page, '/approvals')
+  await waitUntil(async () => (await page.count('article')) === 2, { label: '两条待办' })
+  await click(page, null, '采购申请 #r1')
+  await waitVisible(page, '.el-drawer', { includes: '流程记录' })
+  await waitUntil(() => hasText(page, '.el-drawer', '初审 · 王五'), { label: '流程记录' })
+  assert.ok(!(await hasAction(page, '.el-drawer', '通过')), '无权限不显示通过')
+  assert.ok(!(await hasAction(page, '.el-drawer', '驳回')), '无权限不显示驳回')
+  assert.equal(await page.count('.el-drawer textarea'), 0, '无权限不显示审批意见输入框')
+  assert.ok(await hasAction(page, '.el-drawer', '采购详情'), '采购单给出详情入口')
+
+  // 2) 任务指派给他人（assigneeUser.id 不是当前用户）也不显示审批按钮
+  otherAssignee = true
+  await openAs(page, '/approvals', { permissions: ['bpm:task:update', 'bpm:process-instance:query'] })
+  await waitUntil(async () => (await page.count('article')) === 1, { label: '一条待办' })
+  await click(page, null, '采购申请 #r1')
+  await waitVisible(page, '.el-drawer', { includes: '流程记录' })
+  assert.ok(!(await hasAction(page, '.el-drawer', '通过')), '非本人任务不显示通过')
+  assert.ok(!(await hasAction(page, '.el-drawer', '驳回')), '非本人任务不显示驳回')
+
+  // 3) 深链 ?processInstanceId=：页面顶部「关联流程」+ 拉取流程任务
+  await page.goto('/approvals?processInstanceId=pi-9')
+  await page.waitSettled()
+  await waitUntil(() => hasText(page, null, '关联流程'), { label: '关联流程标题' })
+  await waitUntil(() => hasText(page, null, '初审 · 王五'), { label: '关联流程记录' })
+  assert.ok(
+    mock
+      .calls('GET', '/bpm/task/list-by-process-instance-id')
+      .some((call) => call.query.processInstanceId === 'pi-9'),
+  )
+
+  // 4) 抄送箱：只读查看，没有审批动作
+  await page.goto('/approvals?box=copy')
+  await page.waitSettled()
+  await waitUntil(async () => (await page.count('article')) === 1, { label: '抄送一条' })
+  assert.ok(mock.calls('GET', '/bpm/process-instance/copy/page').length >= 1)
+  await click(page, null, '公告审批 #c1')
+  await waitVisible(page, '.el-drawer', { includes: '流程记录' })
+  await waitUntil(() => hasText(page, '.el-drawer', '初审 · 王五'), { label: '抄送流程记录' })
+  assert.ok(!(await hasAction(page, '.el-drawer', '通过')), '抄送无通过')
+  assert.ok(!(await hasAction(page, '.el-drawer', '驳回')), '抄送无驳回')
+  assert.ok(!(await hasText(page, '.el-drawer', '办理')), '抄送不出现办理按钮')
+
+  // 5) 假勤详情深链 → /requests?id=31
+  otherAssignee = false
+  mock.on('GET', '/foray/attendance/request/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/attendance/request/get', () => ({
+    data: {
+      id: 31,
+      userId: 7,
+      type: 'CORRECTION',
+      status: 'PENDING',
+      reason: '忘记打卡',
+      punchTime: '2026-12-16 09:00:00',
+      punchType: 1,
+      currentHandlerId: 8,
+    },
+  }))
+  await page.goto('/approvals')
+  await page.waitSettled()
+  await waitUntil(async () => (await page.count('article')) === 2, { label: '两条待办' })
+  await click(page, null, '假勤申请 #r2')
+  await waitVisible(page, '.el-drawer', { includes: '流程记录' })
+  await click(page, '.el-drawer', '假勤详情')
+  await page.waitFor(`location.pathname === '/requests' && location.search.includes('id=31')`, {
+    label: '/requests?id=31',
+  })
+  await waitVisible(page, '.el-drawer', { includes: '申请详情' })
+  await waitUntil(() => hasText(page, '.el-drawer', '当前处理人 #8'), { label: '申请详情内容' })
+
+  // 6) 采购详情深链 → /procurement?id=55（随后 query 被摘掉），并拉取单据详情
+  mock.on('GET', '/foray/procurement/application/page', () => ({
+    data: {
+      list: [
+        {
+          id: 55,
+          applicationNo: 'PO-001',
+          totalAmount: 0,
+          businessStatus: 1,
+          createTime: '2026-12-19 10:00:00',
+        },
+      ],
+      total: 1,
+    },
+  }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 1, inFlightCount: 1, approvedCount: 0, approvedAmount: 0, statusCounts: [] },
+  }))
+  mock.on('GET', '/foray/procurement/application/get', () => ({
+    data: {
+      id: 55,
+      applicationNo: 'PO-001',
+      season: '2026',
+      category1: '',
+      businessStatus: 1,
+      totalAmount: 0,
+      items: [],
+      invoices: [],
+      createTime: '2026-12-19 10:00:00',
+      startUserId: 7,
+      remark: '',
+    },
+  }))
+  mock.on('GET', '/system/user/simple-list', () => ({
+    data: [{ id: 7, nickname: '陈小北' }],
+  }))
+  await page.goto('/approvals')
+  await page.waitSettled()
+  await waitUntil(async () => (await page.count('article')) === 2, { label: '两条待办' })
+  await click(page, null, '采购申请 #r1')
+  await waitVisible(page, '.el-drawer', { includes: '流程记录' })
+  await click(page, '.el-drawer', '采购详情')
+  await page.waitFor(`location.pathname === '/procurement'`, { label: '跳转采购页' })
+  await waitUntil(() => hasText(page, null, 'PO-001'), { label: '采购单展示' })
+  const detailCall = mock
+    .calls('GET', '/foray/procurement/application/get')
+    .find((call) => call.query.id === '55')
+  assert.ok(detailCall, '按 id=55 拉取采购单详情')
   assertNoPageErrors(page)
 })
 
@@ -1071,5 +1236,120 @@ test('15 组织：管理员入队校验、转组失败重试、离队不传 dept
     reason: '休假交接',
   })
   await waitUntil(async () => !(await isVisible(page, '.el-dialog')), { label: '交接后弹窗关闭' })
+  assertNoPageErrors(page)
+})
+
+/* ───────────────────────── 18 站内消息（分类/已读筛选、已读幂等提交、白名单深链） ───────────────────────── */
+
+test('18 消息：分类/已读筛选、标为已读失败重试与状态刷新、白名单深链只对合法字段渲染', async () => {
+  const { mock, page } = h
+  const messages = [
+    { id: 1, category: 'NOTICE', businessType: 'NOTICE', businessId: '5', templateContent: '公告发布', createTime: '2026-12-19 10:00:00', readStatus: false },
+    { id: 2, category: 'TODO', businessType: 'REQUEST', businessId: '31', templateContent: '请假审批结果', createTime: '2026-12-19 09:00:00', readStatus: true },
+    { id: 3, category: 'REMINDER', businessType: 'PROCESS_INSTANCE', businessId: 'pi-9', templateContent: '流程提醒', createTime: '2026-12-19 08:00:00', readStatus: true },
+    { id: 4, category: null, businessType: null, businessId: null, templateContent: '历史消息', createTime: '2026-12-18 08:00:00', readStatus: null },
+    { id: 5, category: 'NOTICE', businessType: 'NOTICE', businessId: '../5', templateContent: '不可信深链', createTime: '2026-12-18 07:00:00', readStatus: true },
+    { id: 6, category: 'NOTICE', businessType: 'NOTICE', businessId: '0', templateContent: '零编号', createTime: '2026-12-18 06:00:00', readStatus: true },
+  ]
+  mock.on('GET', '/system/notify-message/my-page', (req) => {
+    const category = req.query.category
+    const readStatus = req.query.readStatus
+    const filtered = messages.filter((m) => {
+      if (category && m.category !== category) return false
+      if (readStatus === 'true' && m.readStatus !== true) return false
+      if (readStatus === 'false' && m.readStatus !== false) return false
+      return true
+    })
+    return { data: { list: filtered.map((m) => ({ ...m })), total: filtered.length } }
+  })
+  let readAttempt = 0
+  mock.on('PUT', '/system/notify-message/update-read', (req) => {
+    readAttempt += 1
+    if (readAttempt === 1) return { error: { code: 500, msg: '消息服务不可用' } }
+    const ids = String(req.query.ids ?? '')
+      .split(',')
+      .map(Number)
+    for (const message of messages) if (ids.includes(message.id)) message.readStatus = true
+    return { data: true }
+  })
+
+  await openAs(page, '/messages')
+  await waitUntil(async () => (await page.count('article')) === 6, { label: '六条消息' })
+  assert.ok(await hasText(page, null, '已读不代表已办理或确认'), '已读不等于办结提示')
+
+  // 深链：仅当 businessType/businessId 合法才渲染链接
+  const rows = JSON.parse(
+    await page.eval(
+      `JSON.stringify(Array.from(document.querySelectorAll('article')).map((el) => ({ text: el.innerText, links: Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href')) })))`,
+    ),
+  )
+  const linkOf = (needle) => rows.find((row) => row.text.includes(needle))?.links ?? []
+  assert.deepEqual(linkOf('公告发布'), ['/notices?id=5'], 'NOTICE 深链')
+  assert.deepEqual(linkOf('请假审批结果'), ['/requests?id=31'], 'REQUEST 深链')
+  assert.deepEqual(linkOf('流程提醒'), ['/approvals?box=todo&processInstanceId=pi-9'], 'PROCESS_INSTANCE 深链')
+  assert.deepEqual(linkOf('历史消息'), [], '空字段不渲染链接')
+  assert.deepEqual(linkOf('不可信深链'), [], '非法 id 不渲染链接')
+  assert.deepEqual(linkOf('零编号'), [], '0 编号不渲染链接')
+  // 历史消息：分类/状态缺失时显示兜底，不冒充
+  const historyRow = rows.find((row) => row.text.includes('历史消息'))
+  assert.ok(historyRow.text.includes('其他'), '历史分类显示其他')
+  assert.ok(historyRow.text.includes('状态未知'), '未知状态显示状态未知')
+
+  // 标为已读：第一次失败提示且按钮仍在；重试成功后才变成已读
+  await clickRowAction(page, '公告发布', '标为已读')
+  await waitUntil(() => mock.calls('PUT', '/system/notify-message/update-read').length === 1, { label: '第一次已读请求' })
+  await waitUntil(() => hasText(page, null, '消息服务不可用'), { label: '已读失败提示' })
+  assert.equal(mock.calls('PUT', '/system/notify-message/update-read')[0].query.ids, '1')
+  assert.ok(await hasRowAction(page, '公告发布', '标为已读'), '失败后仍可重试')
+  await clickRowAction(page, '公告发布', '标为已读')
+  await waitUntil(() => mock.calls('PUT', '/system/notify-message/update-read').length === 2, { label: '重试已读' })
+  assert.equal(mock.calls('PUT', '/system/notify-message/update-read')[1].query.ids, '1')
+  await waitUntil(async () => !(await hasRowAction(page, '公告发布', '标为已读')), { label: '成功后按钮消失' })
+  await waitUntil(() => hasText(page, 'article', '已读'), { label: '状态刷新为已读' })
+
+  // 分类筛选：category=REMINDER
+  await chooseOption(page, { kind: 'index', index: 0 }, '提醒')
+  await waitUntil(
+    () => mock.calls('GET', '/system/notify-message/my-page').some((call) => call.query.category === 'REMINDER'),
+    { label: '分类筛选请求' },
+  )
+  await waitUntil(async () => (await page.count('article')) === 1, { label: '提醒一条' })
+  assert.ok(await hasText(page, 'article', '流程提醒'))
+
+  // 已读筛选：readStatus=false（提醒是已读 → 0 条）
+  await chooseOption(page, { kind: 'index', index: 1 }, '未读')
+  await waitUntil(
+    () =>
+      mock.calls('GET', '/system/notify-message/my-page').some(
+        (call) => call.query.category === 'REMINDER' && call.query.readStatus === 'false',
+      ),
+    { label: '分类+未读筛选请求' },
+  )
+  await waitUntil(async () => (await page.count('article')) === 0, { label: '提醒未读为空' })
+  assert.ok(await hasText(page, null, '暂无记录'), '空态')
+
+  // 切换已读：category=REMINDER & readStatus=true → 流程提醒回来
+  await chooseOption(page, { kind: 'index', index: 1 }, '已读')
+  await waitUntil(
+    () =>
+      mock.calls('GET', '/system/notify-message/my-page').some(
+        (call) => call.query.category === 'REMINDER' && call.query.readStatus === 'true',
+      ),
+    { label: '分类+已读筛选请求' },
+  )
+  await waitUntil(async () => (await page.count('article')) === 1, { label: '已读一条' })
+  assert.ok(await hasText(page, 'article', '流程提醒'))
+
+  // 换分类：待办 + 已读 → 请假审批结果
+  await chooseOption(page, { kind: 'index', index: 0 }, '待办')
+  await waitUntil(
+    () =>
+      mock.calls('GET', '/system/notify-message/my-page').some(
+        (call) => call.query.category === 'TODO' && call.query.readStatus === 'true',
+      ),
+    { label: '待办+已读筛选请求' },
+  )
+  await waitUntil(async () => (await page.count('article')) === 1, { label: '待办一条' })
+  assert.ok(await hasText(page, 'article', '请假审批结果'))
   assertNoPageErrors(page)
 })
