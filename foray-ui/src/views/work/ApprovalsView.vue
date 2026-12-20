@@ -106,7 +106,7 @@ function openProcurement(applicationNo: string) {
             box[0] === 'todo' &&
             user.user &&
             (!active.assigneeUser || active.assigneeUser.id === user.user.id) &&
-            user.permissions.includes('bpm:task:update')
+            user.hasPermission('bpm:task:update')
           "
         >
           <el-input v-model="reason" placeholder="审批意见" type="textarea" />

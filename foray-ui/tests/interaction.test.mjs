@@ -319,6 +319,29 @@ test('09 审批：taskId 去重、流程记录、通过 PUT、驳回失败重试
   assertNoPageErrors(page)
 })
 
+test('09 审批：权限码列表为空（角色只挂按钮菜单）时，本人待办仍显示审批意见与按钮', async () => {
+  const { mock, page } = h
+  registerApprovalHistory(mock)
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [taskProc], total: 1 } }))
+  mock.on('PUT', '/bpm/task/approve', () => ({ data: true }))
+  // 真实 qa_dept 角色只授予 179/180 按钮菜单（未授父菜单），get-permission-info 经父菜单过滤后
+  // 返回 permissions=[]，而后端 @ss.hasPermission 仍按 role_menu 放行。前端沿用 store.hasPermission
+  // 的空列表语义（与 normalizePermissions 注释一致），由服务端做最终鉴权。
+  await openAs(page, '/approvals', { permissions: [], roles: ['qa_dept'] })
+  await waitUntil(async () => (await page.count('article')) === 1, { label: '待办一条' })
+  await click(page, null, '采购申请 #r1')
+  await waitVisible(page, '.el-drawer', { includes: '流程记录' })
+  await waitUntil(() => hasText(page, '.el-drawer', '初审 · 王五'), { label: '流程记录' })
+  await waitVisible(page, '.el-drawer textarea[placeholder="审批意见"]')
+  assert.ok(await hasAction(page, '.el-drawer', '通过'), '空权限列表下显示通过')
+  assert.ok(await hasAction(page, '.el-drawer', '驳回'), '空权限列表下显示驳回')
+  await fillPlaceholder(page, '审批意见', '同意采购', { within: '.el-drawer' })
+  await click(page, '.el-drawer', '通过')
+  await waitUntil(() => mock.calls('PUT', '/bpm/task/approve').length === 1, { label: '通过请求' })
+  assert.deepEqual(mock.last('PUT', '/bpm/task/approve').body, { id: 'r1', reason: '同意采购' })
+  assertNoPageErrors(page)
+})
+
 test('09 审批：无权限/非本人不显示审批按钮；抄送只读；关联流程与业务深链', async () => {
   const { mock, page } = h
   registerApprovalHistory(mock)
@@ -350,8 +373,8 @@ test('09 审批：无权限/非本人不显示审批按钮；抄送只读；关�
     },
   }))
 
-  // 1) 无 bpm:task:update：抽屉里只有记录，没有审批输入与按钮
-  await openAs(page, '/approvals')
+  // 1) 有权限码但缺 bpm:task:update（如维护员的采购权限）：抽屉里只有记录，没有审批输入与按钮
+  await openAs(page, '/approvals', { permissions: ['foray:procurement:query'] })
   await waitUntil(async () => (await page.count('article')) === 2, { label: '两条待办' })
   await click(page, null, '采购申请 #r1')
   await waitVisible(page, '.el-drawer', { includes: '流程记录' })
