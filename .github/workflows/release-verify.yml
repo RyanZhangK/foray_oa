@@ -265,8 +265,9 @@ jobs:
             echo "FORAY_XXL_JOB_ENABLED=false"
             echo "FORAY_IN_PROCESS_JOB_ENABLED=true"
             echo "DRILL_ADMIN_USERNAME=admin"
-            # 仅临时隔离栈的一次性管理员口令：随机生成、写入测试库后由演练脚本登录，不落日志/证据
-            echo "DRILL_ADMIN_PASSWORD=$(openssl rand -hex 24)"
+            # 仅临时隔离栈的一次性管理员口令：随机生成（12 字符，满足登录接口 4-16 位校验）、
+            # 写入测试库后由演练脚本登录，不落日志/证据
+            echo "DRILL_ADMIN_PASSWORD=$(openssl rand -hex 6)"
           } > "$ENV_FILE"
           chmod 600 "$ENV_FILE"
           docker compose -p "$PROJECT" --env-file "$ENV_FILE" config -q
