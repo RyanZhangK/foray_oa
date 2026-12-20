@@ -82,6 +82,27 @@ public class ForayAttendanceWeekRespVO {
     @Schema(description = "是否达标（整周请假记为达标）", example = "true")
     private Boolean metRequired;
 
+    /**
+     * OA-11b 契约 §5：明确「实际、有效、目标、缺口、达标」三口径。
+     * {@code actualMinutes}/{@code effectiveMinutes} 与既有 {@code workedMinutes} 同源（本系统异常会话按 0 计），
+     * {@code targetMinutes} 即折算后的 {@code requiredMinutesPerWeek}，{@code gapMinutes = max(target - effective, 0)}，
+     * {@code qualified = effective >= target}。旧快照缺 {@code workedMinutes} 时读侧用 {@code workedHours} 换算，不冒充 0。
+     */
+    @Schema(description = "实际分钟数（含生效更正、排除作废后的有效配对时长）", example = "1200")
+    private Integer actualMinutes;
+
+    @Schema(description = "有效分钟数（实际中按现行结算规则计入的时长）", example = "900")
+    private Integer effectiveMinutes;
+
+    @Schema(description = "目标分钟数（本周要求，按请假折算后的阈值）", example = "960")
+    private Integer targetMinutes;
+
+    @Schema(description = "缺口分钟数 max(目标 − 有效, 0)", example = "60")
+    private Integer gapMinutes;
+
+    @Schema(description = "是否达标（有效 ≥ 目标）", example = "false")
+    private Boolean qualified;
+
     @Schema(description = "是否整周请假", example = "false")
     private Boolean onLeave;
 

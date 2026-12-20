@@ -1,5 +1,5 @@
 /**
- * 真实交互测试（#6 本轮层：08 / 09 / 10 / 11a；后续单元用例随各自层加入）
+ * 真实交互测试（#6 本轮层：08 / 09 / 10 / 11a / 11b；后续单元用例随各自层加入）
  *
  * 运行：npm --prefix foray-ui test（需要本机已安装 Chrome/Chromium）
  * 方式：真实 Vue 页面 + 真实 axios 拦截器 + 真实路由 + 真实 Vite 编译；
@@ -843,5 +843,84 @@ test('11a 申请：请假校验、驳回修改重提带 originalId、非本人�
   assert.equal(leave.body.reason, '事假')
   assert.equal(leave.body.startTime, '2026-12-18 09:00:00')
   assert.equal(leave.body.endTime, '2026-12-18 18:00:00')
+  assertNoPageErrors(page)
+})
+
+/* ───────────────────────── 11b 考勤周结算（实际 / 有效 / 目标 / 缺口 / 版本） ───────────────────────── */
+
+test('11b 考勤：实际、有效、目标、缺口与达标位；请假折算 20−4−15=1；版本历史', async () => {
+  const { mock, page } = h
+  const base = {
+    userId: 7,
+    weekStartDate: MONDAY,
+    weekEndDate: WEEK_END,
+    requiredMinutesPerWeek: 960,
+    baseRequiredMinutes: 1200,
+    leaveWorkdays: 1,
+    workedMinutes: 900,
+    workedHours: 15,
+    effectiveMinutes: 900,
+    actualMinutes: 900,
+    targetMinutes: 960,
+    gapMinutes: 60,
+    qualified: false,
+    metRequired: false,
+    settled: true,
+    days: [],
+    leaveDates: [],
+    dutyUserIds: [],
+  }
+  mock.on('GET', '/foray/attendance/week/my', () => ({ data: base }))
+  mock.on('GET', '/foray/attendance/week/versions', () => ({
+    data: [
+      {
+        ...base,
+        summaryId: 2,
+        calculationVersion: 2,
+        settledAt: '2026-12-20 02:00:00',
+        settlementSource: 1,
+      },
+      {
+        ...base,
+        summaryId: 1,
+        calculationVersion: 1,
+        settledAt: '2026-12-19 02:00:00',
+        settlementSource: 1,
+        workedMinutes: 0,
+        workedHours: 0,
+        effectiveMinutes: 0,
+        actualMinutes: 0,
+        gapMinutes: 960,
+      },
+    ],
+  }))
+  mock.on('GET', '/foray/attendance/punch/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/attendance/duty/list', () => ({ data: [] }))
+  mock.on('GET', '/foray/attendance/leave/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [{ id: 7, nickname: '陈小北' }] }))
+
+  await openAs(page, `/attendance?weekStart=${MONDAY}`)
+  await waitVisible(page, '[data-testid="settlement"]')
+  await waitUntil(() => hasText(page, '[data-testid="settlement"]', '实际 15h'), { label: '实际' })
+  await waitUntil(() => hasText(page, '[data-testid="settlement"]', '有效 15h'), { label: '有效' })
+  await waitUntil(() => hasText(page, '[data-testid="settlement"]', '目标 16h'), { label: '目标' })
+  await waitUntil(() => hasText(page, '[data-testid="settlement"]', '缺口 1h'), { label: '缺口' })
+  await waitUntil(() => hasText(page, '[data-testid="settlement"]', '未达标'), { label: '达标位' })
+  // 20h 档位 − 1 天请假 4h → 目标 16h；15h 实际 → 缺口 1h
+  assert.ok(await hasText(page, null, '本周要求 20h（本周请假 1 天，折算为 16h）'), '档位折算说明')
+  const versionsQuery = mock.calls('GET', '/foray/attendance/week/versions').map((call) => call.query)
+  assert.ok(
+    versionsQuery.some((query) => query.weekStart === MONDAY && query.userId === '7'),
+    '按本人与周起点查询版本',
+  )
+  // 周结算历史：最新版本在前，旧版本保留
+  await waitUntil(() => hasText(page, null, '版本 2'), { label: '版本 2' })
+  await waitUntil(() => hasText(page, null, '版本 1'), { label: '版本 1' })
+  assert.ok(await hasText(page, null, '结算于'), '结算时间')
+  // 入口保留周起点
+  const link = await page.eval(
+    `(() => Array.from(document.querySelectorAll('a')).find((a) => a.textContent.trim() === '请假与补卡申请')?.getAttribute('href') || '')()`,
+  )
+  assert.equal(link, `/requests?weekStart=${MONDAY}`)
   assertNoPageErrors(page)
 })

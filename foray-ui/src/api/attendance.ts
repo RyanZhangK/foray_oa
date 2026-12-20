@@ -65,6 +65,11 @@ export const PUNCH_SOURCE_LABEL: Record<PunchSource, string> = {
 }
 
 export interface AttendanceWeekVO {
+  actualMinutes?: number
+  effectiveMinutes?: number
+  targetMinutes?: number
+  gapMinutes?: number
+  qualified?: boolean
   userId: number
   weekStartDate: string
   weekEndDate: string

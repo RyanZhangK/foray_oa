@@ -450,6 +450,14 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
         </div>
       </template>
     </DsPageHeader>
+    <el-space v-if="!loading" wrap data-testid="settlement">
+      <span>实际 {{ formatRequiredMinutes(week?.actualMinutes) }}</span>
+      <span>有效 {{ formatRequiredMinutes(week?.effectiveMinutes) }}</span>
+      <span>目标 {{ formatRequiredMinutes(week?.targetMinutes) }}</span>
+      <span>缺口 {{ formatRequiredMinutes(week?.gapMinutes) }}</span>
+      <span>{{ week?.qualified == null ? '达标未知' : week.qualified ? '达标' : '未达标' }}</span>
+      <el-button link @click="loadWeek()">刷新结算</el-button>
+    </el-space>
 
     <AttendancePunchDialog
       v-model="punchDialogOpen"

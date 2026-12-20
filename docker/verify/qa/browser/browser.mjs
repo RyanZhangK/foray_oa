@@ -1331,6 +1331,21 @@ async function scenarioRequest() {
   writeFileSync(join(EVIDENCE_DIR, '..', 'api', 'oa11a-browser-withdrawn'), String(tracked))
 }
 
+async function scenarioAttendanceSettlement() {
+  net.clear()
+  clearRequests()
+  const week = await readApiState('.oa11b-week')
+  await loginAs(USERS.self)
+  await page.goto('/attendance?weekStart=' + week)
+  await page.waitFor(`!!document.querySelector('[data-testid="settlement"]') && document.querySelector('[data-testid="settlement"]').textContent.includes('缺口 1h')`, { label: 'OA11b 结算条' })
+  const text = await page.eval(`document.querySelector('[data-testid="settlement"]').textContent.replace(/\\s+/g, ' ').trim()`)
+  for (const expected of ['实际 15h', '有效 15h', '目标 16h', '缺口 1h', '未达标']) {
+    includes(`周结算条含 ${expected}`, text, expected)
+  }
+  check('历史周视图按 weekStart 查接口', reqs('/attendance/week/my').some((r) => searchParamsOf(r.url).get('weekStart') === week))
+  await shot('oa11b-settlement.png')
+}
+
 async function main() {
   mkdirSync(SHOTS_DIR, { recursive: true })
   log(`[browser] 开始：UI=${UI_URL} API=${API_URL} 证据目录=${EVIDENCE_DIR} Node=${process.version}`)
@@ -1372,6 +1387,7 @@ async function main() {
 
     if (process.env.OA_QA === 'true') await scenario('oa08', '工作台打卡与回跳', scenarioWorkbench)
     if (process.env.OA_QA === 'true') await scenario('oa10', '公告显式确认', scenarioNotice)
+    if (process.env.OA_QA === 'true') await scenario('oa11b', '周结算目标缺口与达标', scenarioAttendanceSettlement)
     if (process.env.OA_QA === 'true') await scenario('oa11a', '本人假勤申请与撤回', scenarioRequest)
     if (failedCount() === 0) log('\n====================================\nALL CHECKS PASSED')
     else log(`\n====================================\nFAILED CHECKS: ${failedCount()}`)

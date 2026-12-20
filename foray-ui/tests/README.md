@@ -20,7 +20,7 @@ npm run test
 
 静态门禁仍是 `npm run typecheck`、`npm run lint`、`npm run build`；交互测试不依赖新增 npm 包。
 
-## 覆盖的流程（按单元，截至 OA-11a 层）
+## 覆盖的流程（按单元，截至 OA-11b 层）
 
 | 单元 | 用例文件内标题前缀 | 覆盖 |
 | --- | --- | --- |
@@ -28,14 +28,15 @@ npm run test
 | 09 审批 | `09 审批` | 本层 1 个用例：待办按 `taskId` 去重（四箱走同一 WorkPage）；流程记录抽屉；通过 `PUT /bpm/task/approve`、驳回失败保留原因并重试；采购详情深链（`GET /foray/procurement/application/get`） |
 | 10 公告 | `10 公告` | 打开自动已读但重要公告仍需显式确认（已读 ≠ 确认）；附件下载（非 JSON 判错）；不可见 / 无权限隐藏存在性并可重试；发布者管理列表、实名回执、归档、删除草稿、编辑更新；新建含重要确认与附件上传 |
 | 11a 假勤申请 | `11a 申请` | `?date&weekStart` 预填补卡；缺原因 / 缺时间 / 时间倒挂前端拦截；提交失败重试沿用同一 `requestKey`；成功清空表单并深链新单；撤回后重拉；驳回修改重提带 `originalId` 且新 `requestKey`；非本人不显示操作；不可见隐藏存在性 |
+| 11b 周结算 | `11b 考勤` | 实际 / 有效 / 目标 / 缺口 / 达标位；请假折算 20h 档 − 4h − 15h 实际 = 缺口 1h；版本历史（最新在上）与按本人+周起点查询；保留周起点入口 |
 
 说明：09 的「无权限 / 非本人 / 抄送只读 / 关联流程」用例需等待 OA-18 `a7a5bfa` 的「关联流程」入口，
-随该层补齐；后续单元（11b / 15 / 18）的用例随各自提交层加入，本层不包含。
+随该层补齐；后续单元（15 / 18）的用例随各自提交层加入，本层不包含。
 公告回执可见性（`canViewReceipts`）由后端按「本人所发或公告管理」返回，前端只按字段渲染。
 
 ## 目录
 
-- `tests/interaction.test.mjs`：9 个用例，按单元分组；共享的 mock 路由注册函数在用例前就近定义。
+- `tests/interaction.test.mjs`：10 个用例，按单元分组；共享的 mock 路由注册函数在用例前就近定义。
 - `tests/lib/harness.mjs`：启动 Vite 开发服务器（`/admin-api` 代理到 mock）+ 无头 Chrome，提供 `openAs(page, path, identity)`。
 - `tests/lib/mock.mjs`：可记录请求（method / path / query / body）的本地 HTTP mock，返回 `{data}` 或 `{error}`。
 - `tests/lib/cdp.mjs`：极简 CDP 客户端与 Chrome 查找 / 启动。
