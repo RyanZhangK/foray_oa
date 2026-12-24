@@ -72,6 +72,10 @@ const printStatus = computed(
   () => String(STATUS_FILTERS.find((option) => String(option.value) === status.value)?.label ?? '全部'),
 )
 const can = (perm: string) => userStore.hasPermission(perm)
+const emit = defineEmits<{ 'open-purchase': [] }>()
+const isFinanceRole = computed(() => userStore.roles.includes('foray_finance'))
+const purchaseEntryLabel = computed(() => (isFinanceRole.value ? '登记支付' : '登记采购'))
+const purchaseEntryTestid = computed(() => (isFinanceRole.value ? 'payment-register-entry' : 'purchase-register-entry'))
 const tab = ref<TabKey>('advances')
 const status = ref('all')
 const returnId = ref<number | null>(null)
@@ -535,6 +539,15 @@ async function revokeDesignation(row: FinanceRow) {
     <div class="finance__bar no-print">
       <DsSegmentedControl v-model="tab" :options="tabOptions" aria-label="资金视图" @update:model-value="onTab" />
       <span class="muted" role="status" aria-live="polite">{{ loading ? '加载中…' : `${total} 条` }}</span>
+      <el-button
+        v-if="can('foray:procurement:payment:register')"
+        size="small"
+        type="primary"
+        :data-testid="purchaseEntryTestid"
+        @click="emit('open-purchase')"
+      >
+        {{ purchaseEntryLabel }}
+      </el-button>
       <el-button size="small" @click="printPage">打印明细</el-button>
     </div>
 

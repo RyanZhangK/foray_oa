@@ -148,7 +148,7 @@ export interface ProcurementAction {
  *   2 审批中 → 撤回
  *   3 已审批 → 登记采购 / 关闭
  *   4 已驳回 → 编辑（改完再提交） / 删除
- *   6 已采购 → 关闭
+ *   6 已采购 → 登记采购（同单可多次）/ 关闭
  *   5/7      → 无（终态）
  */
 export function actionsOf(
@@ -197,9 +197,9 @@ export function actionsOf(
         },
       ]
     case 3:
-      return [{ key: 'purchase', label: '登记采购', confirm: '登记后单据变成「已采购」，之后可以上传发票。' }, close]
+      return [{ key: 'purchase', label: '登记采购' }, close]
     case 6:
-      return [close]
+      return [{ key: 'purchase', label: '登记采购' }, close]
     default:
       return []
   }

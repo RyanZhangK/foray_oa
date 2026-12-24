@@ -43,9 +43,12 @@ function runIdem<T>(path: string, data: unknown, upload = false): Promise<T> {
     return res
   })
   inflight = { path, payload, key, promise: promise as Promise<unknown> }
-  void promise.finally(() => {
+  // 清理 in-flight 记录时不能只接 finally：finally 派生出的新 Promise 在失败时无人消费，
+  // 会把一次已由调用方处理的业务失败再变成页面级 unhandledrejection。
+  const clear = () => {
     if (inflight && inflight.key === key) inflight = null
-  })
+  }
+  void promise.then(clear, clear)
   return promise
 }
 
@@ -74,8 +77,35 @@ export function downloadBlob(path: string, params?: Record<string, unknown>) {
 
 // ==================== 实际采购 / 支付 ====================
 
-export function registerPurchaseApi(data: FinanceRow) {
-  return financePost('/foray/procurement/purchase/register', data)
+export type PurchasePayMethod = 'PERSONAL' | 'PUBLIC' | 'MIXED'
+export type PurchasePaymentSource = 'PERSONAL' | 'PUBLIC'
+
+export interface PurchaseRegisterPayment {
+  sourceType: PurchasePaymentSource
+  /** 个人垫付必填；公费支付由服务端校验不得携带 */
+  payerUserId?: number
+  amount: number
+}
+
+/**
+ * 实际采购登记请求体（FundPurchaseService.doRegister）。
+ * 一次登记可含多笔/多付款人支付；actualAmount 必须等于 payments 金额合计。
+ */
+export interface PurchaseRegisterPayload {
+  applicationId: number
+  actualAmount: number
+  purchaseDate: string
+  payMethod: PurchasePayMethod
+  payments: PurchaseRegisterPayment[]
+  remark?: string
+  /** 关联发票（只能引用该申请下的发票） */
+  invoiceIds?: number[]
+  /** 采购凭证（先上传 attachment/upload，bizType=PURCHASE，再随登记挂接） */
+  voucherFileIds?: number[]
+}
+
+export function registerPurchaseApi(data: PurchaseRegisterPayload) {
+  return financePost<FinanceRow>('/foray/procurement/purchase/register', data)
 }
 export function getPurchaseApi(id: number) {
   return get<FinanceRow>('/foray/procurement/purchase/get', { id })

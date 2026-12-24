@@ -46,6 +46,8 @@ import {
 } from '@/api/procurement'
 import { getTodoTaskPageApi } from '@/api/bpm'
 import { getUserSimpleListApi } from '@/api/user'
+import { useUserStore } from '@/stores/user'
+import { toUserMessage } from '@/utils/error'
 import { nextSeqFrom } from '@/api/procurement-rules'
 import { formatAmount } from '@/utils/format'
 import { VIEWPORT } from '@/utils/responsive'
@@ -54,6 +56,7 @@ import ProcurementBoard from './ProcurementBoard.vue'
 import ProcurementDetail from './ProcurementDetail.vue'
 import ProcurementCreate from './ProcurementCreate.vue'
 import ProcurementFinance from './ProcurementFinance.vue'
+import PurchaseRegisterDialog from './PurchaseRegisterDialog.vue'
 import {
   STATUS_FILTERS,
   actionsOf,
@@ -77,6 +80,7 @@ function onResize() {
 
 const route = useRoute()
 const router = useRouter()
+const userStore = useUserStore()
 
 const view = ref<'list' | 'board' | 'finance'>('list')
 /**
@@ -188,10 +192,14 @@ async function loadTodo() {
 
 /** 用户表：id → 昵称（一次拉 /system/user/simple-list，失败时回退「用户 #id」而不是编造名字） */
 const userNames = ref<Map<number, string>>(new Map())
+const payerOptions = ref<Array<{ id: number; nickname: string }>>([])
 async function loadUsers() {
   try {
     const users = await getUserSimpleListApi()
     userNames.value = new Map(users.map((user) => [user.id, user.nickname]))
+    payerOptions.value = users
+      .map((user) => ({ id: user.id, nickname: user.nickname || `用户 #${user.id}` }))
+      .sort((a, b) => a.id - b.id)
   } catch {
     // 静默：名字缺失不影响单据本身，下面 nickname() 会回退
   }
@@ -439,6 +447,85 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
 })
 
+const purchaseOpen = ref(false)
+const purchaseTarget = ref<ProcurementApplicationVO | null>(null)
+const purchaseCandidates = ref<ProcurementApplicationVO[]>([])
+const purchaseCandidatesLoading = ref(false)
+const purchaseCandidatesError = ref('')
+let purchaseCandidatesToken = 0
+
+const canRegisterPurchase = computed(() => userStore.hasPermission('foray:procurement:payment:register'))
+const purchaseAllowed = computed(
+  () =>
+    canRegisterPurchase.value &&
+    !!active.value &&
+    (active.value.businessStatus === 3 || active.value.businessStatus === 6),
+)
+
+/** 顶部入口：不带当前单，重新拉取 status=3/6 的可登记申请 */
+async function loadPurchaseCandidates() {
+  const token = ++purchaseCandidatesToken
+  purchaseCandidatesLoading.value = true
+  purchaseCandidatesError.value = ''
+  try {
+    const all: ProcurementApplicationVO[] = []
+    let pageNo = 1
+    for (;;) {
+      const page = await getProcurementPageApi({
+        pageNo,
+        pageSize: 100,
+        businessStatuses: [3, 6],
+      })
+      if (token !== purchaseCandidatesToken) return
+      if (typeof page?.total !== 'number') throw new Error('单据总数缺失')
+      all.push(...(page.list ?? []))
+      if (all.length >= page.total || !page.list?.length || pageNo >= 20) break
+      pageNo += 1
+    }
+    purchaseCandidates.value = all
+  } catch (error) {
+    if (token !== purchaseCandidatesToken) return
+    purchaseCandidates.value = []
+    purchaseCandidatesError.value = toUserMessage(error)
+  } finally {
+    if (token === purchaseCandidatesToken) purchaseCandidatesLoading.value = false
+  }
+}
+
+function openPurchaseEntry() {
+  if (!canRegisterPurchase.value) {
+    ElMessage({ type: 'error', message: '当前账号没有采购登记权限。' })
+    return
+  }
+  purchaseTarget.value = null
+  purchaseOpen.value = true
+  void loadPurchaseCandidates()
+}
+
+async function openPurchaseFromDetail(record: ProcurementApplicationVO) {
+  if (!canRegisterPurchase.value) {
+    ElMessage({ type: 'error', message: '当前账号没有采购登记权限。' })
+    return
+  }
+  if (record.businessStatus !== 3 && record.businessStatus !== 6) {
+    ElMessage({ type: 'error', message: '只有已审批或已采购的申请可以登记采购。' })
+    return
+  }
+  purchaseTarget.value = active.value?.id === record.id ? active.value : record
+  purchaseOpen.value = true
+}
+
+async function onPurchaseSubmitted() {
+  await reload()
+  if (purchaseTarget.value) {
+    const id = purchaseTarget.value.id
+    const fresh = active.value?.id === id ? active.value : records.value.find((record) => record.id === id)
+    if (fresh) purchaseTarget.value = fresh
+  } else {
+    await loadPurchaseCandidates()
+  }
+}
+
 async function openDetail(record: ProcurementApplicationVO) {
   active.value = record
   detailOpen.value = true
@@ -505,6 +592,10 @@ async function runAction(key: ProcurementActionKey) {
   }
   const action = actionsOf(record).find((item) => item.key === key)
   if (!action) return
+  if (key === 'purchase') {
+    await openPurchaseFromDetail(record)
+    return
+  }
 
   const reason = await askAction(action)
   if (reason === null) return
@@ -698,7 +789,7 @@ function onFilter(value: string | number) {
         <ProcurementBoard :records="records" :nickname="nickname" @open="openDetail" />
       </section>
 
-      <ProcurementFinance v-else />
+      <ProcurementFinance v-else @open-purchase="openPurchaseEntry" />
 
       <!-- 服务端分页：当前筛选 + 当前页；列表与看板共用（看板只展示当前页记录） -->
       <el-pagination
@@ -726,6 +817,7 @@ function onFilter(value: string | number) {
       :trail-error="trailError"
       :nickname="nickname"
       :busy="actionBusy"
+      :purchase-allowed="purchaseAllowed"
       @action="onDetailAction"
     />
 
@@ -738,6 +830,18 @@ function onFilter(value: string | number) {
       @submit="onCreateSubmit"
       @save-draft="onSaveDraft"
       @change-header="onHeaderChange"
+    />
+
+    <PurchaseRegisterDialog
+      v-model:open="purchaseOpen"
+      :application="purchaseTarget"
+      :candidates="purchaseCandidates"
+      :candidates-loading="purchaseCandidatesLoading"
+      :candidates-error="purchaseCandidatesError"
+      :payers="payerOptions"
+      :current-user-id="currentUser?.id ?? userStore.user?.id ?? null"
+      @submitted="onPurchaseSubmitted"
+      @retry-candidates="loadPurchaseCandidates"
     />
   </div>
 </template>

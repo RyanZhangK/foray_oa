@@ -269,7 +269,14 @@ function ensureDateInRange(date: string) {
     month.value = date.slice(0, 7)
     return
   }
-  if (mode.value === 'thisYear' || mode.value === 'pickYear') {
+  if (mode.value === 'thisYear') {
+    // 本年只覆盖当前自然年；越界日期必须切到指定年并把年份设为该日期所在年，
+    // 否则 range 仍按 today 年份计算，日期会被静默丢在窗口外。
+    year.value = date.slice(0, 4)
+    mode.value = 'pickYear'
+    return
+  }
+  if (mode.value === 'pickYear') {
     year.value = date.slice(0, 4)
     return
   }
@@ -622,8 +629,16 @@ const qualityNotice = computed(() => {
 })
 
 const currentStreakHint = computed(() => {
-  const summary = data.value?.summary
-  if (!summary || summary.currentStreak <= 0) return '暂无连续出勤'
+  const current = data.value
+  const summary = current?.summary
+  const membership = current?.membership
+  const degraded =
+    !summary ||
+    membership?.source === 'UNAVAILABLE' ||
+    membership?.status === 'UNKNOWN' ||
+    Boolean(current?.dataQuality?.degradedWeeks?.length)
+  if (degraded) return '数据不完整，连续天数暂不确定'
+  if (summary.currentStreak <= 0) return '暂无连续出勤'
   return summary.currentStreakEndDate ? `截至 ${formatMonthDay(summary.currentStreakEndDate)}` : '连续出勤中'
 })
 

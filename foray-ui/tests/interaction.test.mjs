@@ -1568,6 +1568,7 @@ test('A17 热力图：身份不可用不冒充权威零；打印媒体下只剩�
   const degradedStats = await statsText(page)
   assert.ok(degradedStats.includes('—'), `降级零值显示为破折号而非 0：${degradedStats}`)
   assert.ok(!degradedStats.includes('0 天'), `不确定零值不显示 0 天：${degradedStats}`)
+  assert.ok(!degradedStats.includes('暂无连续出勤'), `不确定连续天数不显示权威无记录：${degradedStats}`)
   const cell = `.hgrid button[data-date="${TODAY}"]`
   assert.equal(await page.eval(`document.querySelector(${JSON.stringify(cell)})?.querySelector('.hcell__mark')?.textContent`), '?')
   assert.ok(await page.eval(`document.querySelector(${JSON.stringify(cell)})?.classList.contains('hcell--unknown')`))
@@ -1927,5 +1928,331 @@ test('A17 触控：320px 视口资金分段控件换行且无横向溢出', asyn
   assert.ok(state.items >= 3)
   assert.equal(state.flexWrap, 'wrap', '分段控件允许换行而非横向撑破')
   assert.ok(state.overflow <= 1, `320px 无横向溢出，实际 ${state.overflow}`)
+  assertNoPageErrors(page)
+})
+
+/* ───────────────────────── A31 采购登记（t31）与热力图回归 ───────────────────────── */
+
+const VIS_TESTID = `(el) => {
+  if (!el || !el.isConnected) return false;
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}`
+
+async function testIdVisible(page, id) {
+  return page.eval(
+    `Array.from(document.querySelectorAll('[data-testid=${JSON.stringify(id)}]')).filter(${VIS_TESTID}).length > 0`,
+  )
+}
+
+async function clickTestId(page, id) {
+  const result = await page.eval(`(() => {
+    const vis = ${VIS_TESTID};
+    const el = Array.from(document.querySelectorAll('[data-testid=${JSON.stringify(id)}]')).filter(vis).pop();
+    if (!el) return 'missing';
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return 'disabled';
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+    el.click();
+    return 'clicked';
+  })()`)
+  if (result !== 'clicked') throw new Error(`点击 data-testid=${id} 失败（${result}）`)
+}
+
+async function setTestIdValue(page, id, value, { select = false } = {}) {
+  const result = await page.eval(`(() => {
+    const vis = ${VIS_TESTID};
+    const el = Array.from(document.querySelectorAll('[data-testid=${JSON.stringify(id)}]')).filter(vis).pop();
+    if (!el) return 'missing';
+    if (el.disabled) return 'disabled';
+    el.focus();
+    if (${select ? 'true' : 'false'} && el instanceof HTMLSelectElement) {
+      const opt = Array.from(el.options).find((o) => String(o._value ?? o.value) === String(${JSON.stringify(String(value))}));
+      if (!opt) return 'no-option';
+      el.value = opt.value;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return 'set';
+    }
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, ${JSON.stringify(String(value))}); else el.value = ${JSON.stringify(String(value))};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.blur();
+    return 'set';
+  })()`)
+  if (result !== 'set') throw new Error(`设置 data-testid=${id} 失败（${result}）`)
+}
+
+async function testIdValue(page, id) {
+  return page.eval(`(() => {
+    const vis = ${VIS_TESTID};
+    const el = Array.from(document.querySelectorAll('[data-testid=${JSON.stringify(id)}]')).filter(vis).pop();
+    return el ? String(el.value ?? '') : null;
+  })()`)
+}
+
+function procurementApp(overrides = {}) {
+  return {
+    id: 55,
+    applicationNo: '2027-BZJ-0003',
+    season: '2027',
+    category1: '',
+    businessStatus: 3,
+    totalAmount: '3000.00',
+    items: [],
+    createTime: '2026-12-20 10:00:00',
+    startUserId: 7,
+    remark: '',
+    ...overrides,
+  }
+}
+
+test('A31 采购登记：详情入口 MIXED 多付款人落盘、幂等键、已采购再登记、失败保留弹窗', async () => {
+  const { mock, page } = h
+  let status = 3
+  let failNext = false
+  let purchaseId = 0
+  mock.on('GET', '/foray/procurement/application/page', () => ({
+    data: { list: [procurementApp({ businessStatus: status })], total: 1 },
+  }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 1, inFlightCount: 0, approvedCount: status === 3 ? 1 : 0, approvedAmount: 3000, statusCounts: [] },
+  }))
+  mock.on('GET', '/foray/procurement/application/get', () => ({
+    data: procurementApp({ businessStatus: status }),
+  }))
+  mock.on('GET', '/foray/procurement/invoice/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/system/user/simple-list', () => ({
+    data: [
+      { id: 7, nickname: '陈小北' },
+      { id: 8, nickname: '李四' },
+    ],
+  }))
+  mock.on('POST', '/foray/procurement/purchase/register', ({ body }) => {
+    if (failNext) return { error: { code: 1020000102, msg: '登记金额超过申请可登记额度' } }
+    purchaseId += 1
+    status = 6
+    void body
+    return {
+      data: {
+        purchaseId,
+        application: {
+          id: 55,
+          businessStatus: 6,
+          totalAmount: '3000.00',
+          remainingApprovableAmount: purchaseId === 1 ? '1620.00' : '240.00',
+        },
+      },
+    }
+  })
+
+  await openAs(page, '/procurement?id=55')
+  await waitUntil(() => hasText(page, null, '2027-BZJ-0003'), { label: '采购详情打开' })
+  await waitVisible(page, '[data-testid="purchase-register-action"]')
+
+  await clickTestId(page, 'purchase-register-action')
+  await waitVisible(page, '[data-testid="purchase-register-dialog"]')
+  assert.equal(await testIdValue(page, 'purchase-actual-amount'), '3000.00', '默认实际金额为申请金额')
+  assert.equal(await testIdValue(page, 'purchase-date'), TODAY, '默认采购日期为上海今天')
+
+  await clickTestId(page, 'purchase-pay-method-MIXED')
+  await setTestIdValue(page, 'purchase-payment-amount-0', '800')
+  await clickTestId(page, 'purchase-add-payment')
+  await clickTestId(page, 'purchase-add-payment')
+  await setTestIdValue(page, 'purchase-payment-payer-1', '8', { select: true })
+  await setTestIdValue(page, 'purchase-payment-amount-1', '380')
+  await setTestIdValue(page, 'purchase-payment-source-2', 'PUBLIC', { select: true })
+  await setTestIdValue(page, 'purchase-payment-amount-2', '200')
+  await waitUntil(async () => (await testIdValue(page, 'purchase-actual-amount')) === '1380.00', {
+    label: '支付合计回填实际金额',
+  })
+  const payerDisabled = await page.eval(`(() => {
+    const vis = ${VIS_TESTID};
+    const el = Array.from(document.querySelectorAll('[data-testid="purchase-payment-payer-2"]')).filter(vis).pop();
+    return Boolean(el?.disabled);
+  })()`)
+  assert.equal(payerDisabled, true, '公费支付付款人清空并禁用')
+
+  await clickTestId(page, 'purchase-submit')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/purchase/register').length === 1, {
+    label: '第一次登记请求',
+  })
+  const first = mock.calls('POST', '/foray/procurement/purchase/register')[0]
+  assert.equal(first.body.applicationId, 55)
+  assert.equal(first.body.actualAmount, 1380)
+  assert.equal(first.body.purchaseDate, TODAY)
+  assert.equal(first.body.payMethod, 'MIXED')
+  assert.deepEqual(first.body.payments, [
+    { sourceType: 'PERSONAL', payerUserId: 7, amount: 800 },
+    { sourceType: 'PERSONAL', payerUserId: 8, amount: 380 },
+    { sourceType: 'PUBLIC', amount: 200 },
+  ])
+  assert.ok(first.headers['idempotency-key'], '写请求带 Idempotency-Key')
+  assert.ok(String(first.headers['idempotency-key']).length <= 64)
+  await waitUntil(() => hasText(page, null, '已登记采购，支付记录已写入资金台账。'), {
+    label: '成功提示',
+  })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/application/get').length >= 2, {
+    label: '登记后刷新详情',
+  })
+  assert.equal(await testIdVisible(page, 'purchase-register-dialog'), true, '成功后弹窗可继续展示')
+  await clickTestId(page, 'purchase-cancel')
+  await waitUntil(async () => !(await testIdVisible(page, 'purchase-register-dialog')), { label: '关闭弹窗' })
+
+  // 已采购（status=6）仍可再次登记同一申请；实际金额/支付行按新一次登记重置
+  await waitVisible(page, '[data-testid="purchase-register-action"]')
+  await clickTestId(page, 'purchase-register-action')
+  await waitVisible(page, '[data-testid="purchase-register-dialog"]')
+  await waitUntil(async () => (await testIdValue(page, 'purchase-actual-amount')) === '3000.00', {
+    label: '第二笔重新初始化',
+  })
+  await setTestIdValue(page, 'purchase-actual-amount', '1380')
+  await setTestIdValue(page, 'purchase-payment-amount-0', '1380')
+  await clickTestId(page, 'purchase-submit')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/purchase/register').length === 2, {
+    label: '第二次登记请求',
+  })
+  const second = mock.calls('POST', '/foray/procurement/purchase/register')[1]
+  assert.equal(second.body.applicationId, 55)
+  assert.equal(second.body.actualAmount, 1380)
+  assert.equal(second.body.payMethod, 'PERSONAL')
+  await clickTestId(page, 'purchase-cancel')
+  await waitUntil(async () => !(await testIdVisible(page, 'purchase-register-dialog')), { label: '关闭第二次弹窗' })
+
+  // 服务端拒绝：保留弹窗与错误，不伪装成功
+  failNext = true
+  await clickTestId(page, 'purchase-register-action')
+  await waitVisible(page, '[data-testid="purchase-register-dialog"]')
+  await waitUntil(async () => (await testIdValue(page, 'purchase-actual-amount')) === '3000.00', {
+    label: '失败前重新初始化',
+  })
+  await clickTestId(page, 'purchase-submit')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/purchase/register').length === 3, {
+    label: '失败登记请求',
+  })
+  await waitVisible(page, '[data-testid="purchase-register-error"]')
+  const errorText = await page.eval(
+    `Array.from(document.querySelectorAll('[data-testid="purchase-register-error"]')).filter(${VIS_TESTID}).pop()?.innerText || ''`,
+  )
+  assert.ok(errorText.includes('登记金额超过申请可登记额度'), `失败原因可见：${errorText}`)
+  assert.equal(await testIdVisible(page, 'purchase-register-dialog'), true, '失败保留弹窗')
+  failNext = false
+  await clickTestId(page, 'purchase-cancel')
+  assertNoPageErrors(page)
+})
+
+test('A31 采购登记入口：资金台账顶部按权限显示登记采购/登记支付，可重选已采购单', async () => {
+  const { mock, page } = h
+  const candidates = [
+    procurementApp({ id: 55, applicationNo: '2027-BZJ-0003', businessStatus: 3, totalAmount: '3000.00' }),
+    procurementApp({ id: 56, applicationNo: '2027-BZJ-0004', businessStatus: 6, totalAmount: '2000.00' }),
+  ]
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({
+    data: { pendingReturnAmount: 0, unsettledCount: 0, pendingConfirmAmount: 0, pendingConfirmCount: 0, confirmedReturnedAmount: 0, netAdvance: 0, disputedAmount: 0, refundTotal: 0, repaidAmount: 0 },
+  }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/advance/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/reconciliation/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/application/page', ({ rawQuery }) => {
+    const filtered = rawQuery.includes('businessStatuses')
+    const list = filtered ? candidates : candidates.slice(0, 1)
+    return { data: { list, total: list.length } }
+  })
+  mock.on('GET', '/foray/procurement/invoice/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [{ id: 7, nickname: '陈小北' }] }))
+
+  await openAs(page, '/procurement?tab=finance')
+  await waitVisible(page, '[data-testid="purchase-register-entry"]')
+  assert.ok(await hasAction(page, null, '登记采购'), '普通角色显示登记采购')
+  await clickTestId(page, 'purchase-register-entry')
+  await waitVisible(page, '[data-testid="purchase-register-dialog"]')
+  await waitUntil(
+    () => mock.calls('GET', '/foray/procurement/application/page').some((call) => call.rawQuery.includes('businessStatuses')),
+    { label: '顶部入口按 3/6 查询候选申请' },
+  )
+  await waitUntil(
+    () => page.eval(`(() => {
+      const sel = document.querySelector('[data-testid="purchase-application-select"]');
+      return Boolean(sel && Array.from(sel.options).some((o) => o.value === '56'));
+    })()`),
+    { label: '候选含已采购单据' },
+  )
+  await setTestIdValue(page, 'purchase-application-select', '56', { select: true })
+  await waitUntil(async () => (await testIdValue(page, 'purchase-actual-amount')) === '2000.00', {
+    label: '选中已采购单后显示表单',
+  })
+  assert.ok(await hasText(page, '[data-testid="purchase-register-dialog"]', '已采购'), '状态显示已采购')
+  await clickTestId(page, 'purchase-cancel')
+  await waitUntil(async () => !(await testIdVisible(page, 'purchase-register-dialog')), { label: '关闭弹窗' })
+
+  await openAs(page, '/procurement?tab=finance', { id: 8, nickname: '财务小周', roles: ['foray_finance'] })
+  await waitVisible(page, '[data-testid="payment-register-entry"]')
+  assert.ok(await hasAction(page, null, '登记支付'), '财务角色显示登记支付')
+  assertNoPageErrors(page)
+})
+
+test('A17 热力图降级：不把不确定连续天数显示成「暂无连续出勤」', async () => {
+  const { mock, page } = h
+  registerHeatmapRoutes(mock, (_req, startDate, endDate) => ({ data: heatmapResp(startDate, endDate, {
+    membership: { status: 'UNKNOWN', joinedAt: null, leftAt: null, source: 'UNAVAILABLE' },
+    summary: heatmapSummary({
+      attendanceDays: 0,
+      effectiveSeconds: 0,
+      effectiveMinutes: 0,
+      currentStreak: 0,
+      longestStreak: 0,
+      averageDailyMinutes: 0,
+      currentStreakEndDate: null,
+    }),
+    dataQuality: { degradedWeeks: [startDate], realtimeDiffDates: [] },
+  }) }))
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(async () => (await statsText(page)).includes('数据不完整'), { label: '降级提示' })
+  const stats = await statsText(page)
+  assert.ok(!stats.includes('暂无连续出勤'), `不确定连续天数不显示权威无记录：${stats}`)
+  assert.ok(stats.includes('—'), `降级零值显示为破折号：${stats}`)
+  assertNoPageErrors(page)
+})
+
+test('A17 热力图：thisYear 下打开另一年份日期切到指定年并重新取该年范围', async () => {
+  const { mock, page } = h
+  const calls = []
+  registerHeatmapRoutes(mock, (_req, startDate, endDate) => {
+    calls.push({ startDate, endDate })
+    return { data: heatmapResp(startDate, endDate) }
+  })
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 3 天'), { label: '首屏数据' })
+  await click(page, null, '本年')
+  await waitUntil(
+    () => calls.some((item) => item.startDate.endsWith('-01-01') && item.startDate.startsWith(TODAY.slice(0, 4))),
+    { label: '本年范围请求' },
+  )
+  const otherYear = String(Number(TODAY.slice(0, 4)) - 1)
+  const otherDate = `${otherYear}-06-15`
+  await page.eval(`(() => {
+    const url = new URL(location.href);
+    url.searchParams.set('date', ${JSON.stringify(otherDate)});
+    url.searchParams.set('view', 'heatmap');
+    history.pushState({}, '', url.pathname + url.search);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  })()`)
+  await waitUntil(
+    () => calls.some((item) => item.startDate === `${otherYear}-01-01` && item.endDate === `${otherYear}-12-31`),
+    { label: '跨年日期切换后请求指定年范围' },
+  )
+  await waitUntil(
+    () => page.eval(`(() => {
+      const active = Array.from(document.querySelectorAll('.hm-actions .seg__item')).find((el) => el.getAttribute('aria-checked') === 'true');
+      return ((active?.textContent || '').includes('指定年'));
+    })()`),
+    { label: '切换到指定年模式' },
+  )
+  const query = await page.eval(`new URL(location.href).searchParams.get('date')`)
+  assert.equal(query, otherDate, '日期仍保留在路由中')
   assertNoPageErrors(page)
 })

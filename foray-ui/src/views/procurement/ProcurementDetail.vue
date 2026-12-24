@@ -31,8 +31,10 @@ const props = withDefaults(
     nickname?: (id?: number) => string
     /** 动作进行中（按钮禁用，防重复提交） */
     busy?: boolean
+    /** 是否有实际采购登记权限；没有权限时不显示采购入口 */
+    purchaseAllowed?: boolean
   }>(),
-  { trail: () => [], trailLoading: false, trailError: '', nickname: () => () => '—', busy: false },
+  { trail: () => [], trailLoading: false, trailError: '', nickname: () => () => '—', busy: false, purchaseAllowed: true },
 )
 
 const emit = defineEmits<{
@@ -66,7 +68,10 @@ const visible = computed({
 
 const tone = computed(() => procurementToneOf(props.record?.businessStatus))
 const statusText = computed(() => (props.record ? statusSentence(props.record) : ''))
-const actions = computed(() => (props.record ? actionsOf(props.record) : []))
+const actions = computed(() => {
+  if (!props.record) return []
+  return actionsOf(props.record).filter((action) => action.key !== 'purchase' || props.purchaseAllowed)
+})
 const items = computed(() => props.record?.items ?? [])
 const invoices = computed<ProcurementInvoiceVO[]>(() => props.record?.invoices ?? [])
 const detailTotal = computed(() => (props.record ? totalOf(props.record) : 0))
@@ -191,6 +196,7 @@ onBeforeUnmount(() => {
             :class="{ 'ds-btn--signal': index === 0 && !action.danger }"
             :type="action.danger ? 'danger' : index === 0 ? 'primary' : undefined"
             :disabled="busy"
+            :data-testid="action.key === 'purchase' ? 'purchase-register-action' : undefined"
             @click="onAction(action)"
           >
             {{ action.label }}
