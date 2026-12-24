@@ -317,7 +317,9 @@ public class FundRepaymentService {
                         .orderByDesc(FundRepaymentDO::getRepaymentDate).orderByDesc(FundRepaymentDO::getId));
         if (!all) {
             if (handler) {
-                list = list.stream().filter(r -> Objects.equals(r.getHandlerUserId(), uid)).collect(Collectors.toList());
+                // AUD-14：经办可见“自己是经办”或“自己是付款人”的归还单（并集），不得漏掉本人作为付款人的记录
+                list = list.stream().filter(r -> Objects.equals(r.getHandlerUserId(), uid)
+                        || Objects.equals(r.getPayerUserId(), uid)).collect(Collectors.toList());
             } else {
                 list = list.stream().filter(r -> Objects.equals(r.getPayerUserId(), uid)).collect(Collectors.toList());
             }

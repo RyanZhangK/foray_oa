@@ -86,7 +86,7 @@ public class FundController {
 
     @GetMapping("/repayment/get")
     public CommonResult<Map<String, Object>> repaymentGet(@RequestParam("id") Long id) {
-        return success(repaymentService.getVO(id));
+        return success(repaymentService.get(id));
     }
 
     @GetMapping("/repayment/page")
@@ -182,7 +182,7 @@ public class FundController {
 
     @GetMapping("/receivable/return/get")
     public CommonResult<Map<String, Object>> returnGet(@RequestParam("id") Long id) {
-        return success(returnService.getVO(id));
+        return success(returnService.get(id));
     }
 
     @PostMapping("/receivable/return/confirm")

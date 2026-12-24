@@ -28,6 +28,7 @@ import static cn.iocoder.yudao.module.foray.procurement.enums.ErrorCodeConstants
 public class FundReturnService {
 
     @Resource private FundSupport support;
+    @Resource private FundLedgerService ledgerService;
     @Resource private FundReceivableReturnMapper returnMapper;
     @Resource private FundReceivableReturnItemMapper itemMapper;
     @Resource private FundPaymentMapper paymentMapper;
@@ -271,14 +272,26 @@ public class FundReturnService {
 
     @Transactional(readOnly = true)
     public PageResult<Map<String, Object>> myPage(Map<String, Object> query, Integer pageNo, Integer pageSize) {
+        // AUD-09：本人列表仅要求登录；强制 payerUserId=当前登录人，忽略请求里的筛选（不得越权看他人）
         Long uid = support.loginUserId();
-        query.put("payerUserId", uid);
-        return page(query, pageNo, pageSize);
+        Map<String, Object> q = query == null ? new LinkedHashMap<>() : new LinkedHashMap<>(query);
+        q.put("payerUserId", uid);
+        return pageInternal(q, pageNo, pageSize);
     }
 
     @Transactional(readOnly = true)
     public PageResult<Map<String, Object>> page(Map<String, Object> query, Integer pageNo, Integer pageSize) {
         support.requirePerm(P_QUERY);
+        Long uid = support.loginUserId();
+        Map<String, Object> q = query == null ? new LinkedHashMap<>() : new LinkedHashMap<>(query);
+        // 非财务（allFinance=false）即便持有 query 权限也只能看本人；财务可看全部
+        if (!support.allFinance(uid)) {
+            q.put("payerUserId", uid);
+        }
+        return pageInternal(q, pageNo, pageSize);
+    }
+
+    private PageResult<Map<String, Object>> pageInternal(Map<String, Object> query, Integer pageNo, Integer pageSize) {
         int pn = pageNo == null || pageNo < 1 ? 1 : pageNo;
         int ps = pageSize == null || pageSize < 1 ? 10 : Math.min(pageSize, 100);
         LambdaQueryWrapper<FundReceivableReturnDO> w = new LambdaQueryWrapper<>();
@@ -358,13 +371,12 @@ public class FundReturnService {
         }
         h.setStatus("CONFIRMED");
         returnMapper.updateById(h);
-        autoResolveReceivable(h, uid);
+        // AUD-10：确认返还只产生上面的 RECEIVABLE_RETURN_CONFIRMED 流水；OPEN 对账的自动解决只做状态迁移，
+        // 复用统一 autoResolve（不写 RECONCILE_RESOLVED、不二次入账），并按 payment 逐个触发
+        for (Long pid : locked.keySet()) {
+            ledgerService.autoResolve(pid, uid);
+        }
         return getVO(id);
-    }
-
-    private void autoResolveReceivable(FundReceivableReturnDO h, Long uid) {
-        // 若该付款人全部 R 已由返还覆盖，其 OPEN RECEIVABLE 对账可按合同自动解决：记录 CONFIRM 结果由对账服务统一处理
-        // 此处不直接改对账，避免绕过对账权限模型；对账状态通过 reconciliation 服务的事件重算/自动关闭逻辑维护
     }
 
     private void lockApplications(Set<Long> appIds) {
