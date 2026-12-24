@@ -37,8 +37,11 @@ function runIdem<T>(path: string, data: unknown, upload = false): Promise<T> {
     return inflight.promise as Promise<T>
   }
   const key = newIdempotencyKey()
-  const config = { headers: { 'Idempotency-Key': key } }
-  const promise = post<T>(path, data, config).then((res) => {
+  // 实例默认 Content-Type=application/json；表单上传必须显式切 multipart，
+  // 否则 axios 会把 FormData 序列化成 JSON（文件字段直接变成 {}）。
+  const headers: Record<string, string> = { 'Idempotency-Key': key }
+  if (upload) headers['Content-Type'] = 'multipart/form-data'
+  const promise = post<T>(path, data, { headers }).then((res) => {
     signalChanged()
     return res
   })

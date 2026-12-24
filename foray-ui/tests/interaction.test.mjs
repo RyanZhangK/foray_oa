@@ -2023,13 +2023,16 @@ test('A31 采购登记：详情入口 MIXED 多付款人落盘、幂等键、已
   mock.on('GET', '/foray/procurement/application/get', () => ({
     data: procurementApp({ businessStatus: status }),
   }))
-  mock.on('GET', '/foray/procurement/invoice/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/invoice/page', () => ({
+    data: { list: [{ id: 501, invoiceNo: 'FP-501', amount: '100.00' }], total: 1 },
+  }))
   mock.on('GET', '/system/user/simple-list', () => ({
     data: [
       { id: 7, nickname: '陈小北' },
       { id: 8, nickname: '李四' },
     ],
   }))
+  mock.on('POST', '/foray/procurement/attachment/upload', () => ({ data: { fileId: 9001 } }))
   mock.on('POST', '/foray/procurement/purchase/register', ({ body }) => {
     if (failNext) return { error: { code: 1020000102, msg: '登记金额超过申请可登记额度' } }
     purchaseId += 1
@@ -2057,6 +2060,14 @@ test('A31 采购登记：详情入口 MIXED 多付款人落盘、幂等键、已
   assert.equal(await testIdValue(page, 'purchase-actual-amount'), '3000.00', '默认实际金额为申请金额')
   assert.equal(await testIdValue(page, 'purchase-date'), TODAY, '默认采购日期为上海今天')
 
+  // 分摊不等：实际金额与支付合计不一致时客户端拒绝，不发 POST
+  await setTestIdValue(page, 'purchase-actual-amount', '1380.00')
+  await clickTestId(page, 'purchase-submit')
+  await waitVisible(page, '[data-testid="purchase-register-error"]')
+  const mismatchText = await page.eval(`document.querySelector('[data-testid="purchase-register-error"]')?.innerText || ''`)
+  assert.ok(mismatchText.includes('实际金额与支付金额合计不一致'), `分摊不等拒绝：${mismatchText}`)
+  assert.equal(mock.calls('POST', '/foray/procurement/purchase/register').length, 0, '分摊不等不发登记请求')
+
   await clickTestId(page, 'purchase-pay-method-MIXED')
   await setTestIdValue(page, 'purchase-payment-amount-0', '800')
   await clickTestId(page, 'purchase-add-payment')
@@ -2075,6 +2086,19 @@ test('A31 采购登记：详情入口 MIXED 多付款人落盘、幂等键、已
   })()`)
   assert.equal(payerDisabled, true, '公费支付付款人清空并禁用')
 
+  // 关联发票 + PURCHASE 凭证：凭证上传返回 fileId 后随登记写入 voucherFileIds
+  await waitVisible(page, '[data-testid="purchase-invoice-501"]')
+  await clickTestId(page, 'purchase-invoice-501')
+  await attachFile(page, '[data-testid="purchase-voucher-file"]', '采购凭证.txt', 'voucher-content')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/attachment/upload').length === 1, {
+    label: '凭证上传请求',
+  })
+  const uploadBody = String(mock.last('POST', '/foray/procurement/attachment/upload').body)
+  assert.ok(uploadBody.includes('PURCHASE'), '凭证上传 bizType=PURCHASE')
+  assert.ok(uploadBody.includes('采购凭证.txt'), '凭证上传文件名')
+  await waitUntil(() => hasText(page, null, '凭证 #9001'), { label: '凭证 fileId 回显' })
+  assert.equal(await testIdValue(page, 'purchase-actual-amount'), '1380.00', '上传凭证/勾发票不改变实际金额')
+
   await clickTestId(page, 'purchase-submit')
   await waitUntil(() => mock.calls('POST', '/foray/procurement/purchase/register').length === 1, {
     label: '第一次登记请求',
@@ -2089,6 +2113,8 @@ test('A31 采购登记：详情入口 MIXED 多付款人落盘、幂等键、已
     { sourceType: 'PERSONAL', payerUserId: 8, amount: 380 },
     { sourceType: 'PUBLIC', amount: 200 },
   ])
+  assert.deepEqual(first.body.invoiceIds, [501], '登记关联发票 id')
+  assert.deepEqual(first.body.voucherFileIds, [9001], '登记凭证 fileId')
   assert.ok(first.headers['idempotency-key'], '写请求带 Idempotency-Key')
   assert.ok(String(first.headers['idempotency-key']).length <= 64)
   await waitUntil(() => hasText(page, null, '已登记采购，支付记录已写入资金台账。'), {
