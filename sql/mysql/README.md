@@ -21,6 +21,7 @@
 | --- | --- | --- |
 | `foray_attendance.sql` | 考勤模块建表（打卡 / 规则 / 周结算快照 / 逐日明细 / 请假 / 值日 / 结算日志）+ 全局默认规则种子 + 菜单权限 | 全量建表，可重复执行 |
 | `foray_attendance_rule_grades.sql` | 考勤阈值分级迁移：规则表加 `grade`/`applies_to`/`priority`、新表 `foray_attendance_rule_target`、快照表加 `base_required_minutes_per_week`、口径文案 `>` → `>=`、补 `rookie`/`manager`/`long_leave` 示例档位 | 见 §6「增量迁移」；文件末尾带 `-- DOWN` 回滚段 |
+| `foray_attendance_week_team_menu.sql` | 旧库补考勤全队查看权限菜单 3043（`foray:attendance:week:team:query`），不授予任何角色 | 见 §6「增量迁移」；文件末尾带 `-- DOWN` 回滚段；新库已由 `foray_attendance.sql` 获得最终态 |
 | `foray_procurement_reconcile.sql` | 采购审批对账（OA-06 / OA-07）：新表 `foray_procurement_reconcile_audit`（唯一键保证同一修复不重复审计）、新增权限码 `foray:procurement:reconcile`（菜单 25710，不绑真实角色）、维护员角色默认收回 submit/cancel/purchase/close | 见 §6「增量迁移」；文件末尾带 `-- DOWN` 回滚段，只执行 UP 段 |
 | `foray_procurement_finance.sql` | 采购资金（OA-25–OA-29）：资金表 / 流水 / 对账 / 凭证 / 幂等 / 应退返还 / 采购人指定 + 菜单 25730–25753、角色 25701–25704、归还通知模板种子 | 必须晚于 `foray_procurement.sql` 执行（后者会清理 25700–25799 并重建）；无 DOWN 段（基础建表 + 种子）；可重复执行 |
 | `foray_procurement.sql` / `foray_schedule*.sql` / `foray_single_tenant_cleanup.sql` | 采购 / 日程 / 单租户清理 | 由各模块负责人维护（`foray_procurement.sql` 已同步 25710 菜单声明且不授予维护员角色） |

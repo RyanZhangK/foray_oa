@@ -647,6 +647,26 @@ class AttendanceRequestServiceTest {
     }
 
     @Test
+    @DisplayName("详情：跨租户行（即使 userId 相同）同样按不属于本人拒绝")
+    void getRejectsCrossTenantRequest() {
+        AttendanceRequestDO foreign = request(REQUEST_ID, "LEAVE", "APPROVED", PID);
+        foreign.setTenantId(2L); // 当前测试租户上下文为空 → 解析为 0
+        when(requestMapper.selectById(REQUEST_ID)).thenReturn(foreign);
+
+        assertServiceError(REQUEST_NOT_OWNER, () -> requestService.get(REQUEST_ID));
+    }
+
+    @Test
+    @DisplayName("详情：单组织默认 tenantId=0 的本人申请仍可读（不误伤历史数据）")
+    void getAllowsDefaultZeroTenantOwnRequest() {
+        AttendanceRequestDO own = request(REQUEST_ID, "LEAVE", "APPROVED", PID);
+        own.setTenantId(0L);
+        when(requestMapper.selectById(REQUEST_ID)).thenReturn(own);
+
+        assertEquals(REQUEST_ID, requestService.get(REQUEST_ID).getId());
+    }
+
+    @Test
     @DisplayName("详情（审批中）：当前处理人取 BPM 运行任务实时 assignee（handover 后立即可见），回退 approverId")
     void getReturnsRealtimeCurrentHandler() {
         AttendanceRequestDO pending = leaveRequest(REQUEST_ID, PID, MONDAY.atTime(9, 0), MONDAY.atTime(18, 0));

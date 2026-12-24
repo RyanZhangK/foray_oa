@@ -23,6 +23,24 @@ class ForayJobSchedulerModeValidatorTest {
     }
 
     @Test
+    @DisplayName("启用 XXL-Job 时令牌为空或示例占位：启动校验失败")
+    void xxlEnabledRequiresRealAccessToken() {
+        for (String token : new String[]{null, "", "   ", "change-me-xxl-token", "change_me_token"}) {
+            IllegalStateException ex = assertThrows(IllegalStateException.class,
+                    () -> ForayJobSchedulerModeValidator.validateXxlAccessToken(true, token));
+            assertTrue(ex.getMessage().contains("FORAY_XXL_JOB_ACCESS_TOKEN"), ex.getMessage());
+        }
+    }
+
+    @Test
+    @DisplayName("XXL-Job 关闭时不校验令牌；启用时非占位令牌允许启动")
+    void xxlDisabledSkipsTokenAndRealTokenAllowed() {
+        assertDoesNotThrow(() -> ForayJobSchedulerModeValidator.validateXxlAccessToken(false, ""));
+        assertDoesNotThrow(() -> ForayJobSchedulerModeValidator.validateXxlAccessToken(false, null));
+        assertDoesNotThrow(() -> ForayJobSchedulerModeValidator.validateXxlAccessToken(true, "synthetic-token-7f9c2b"));
+    }
+
+    @Test
     @DisplayName("二选一或都关闭：允许启动（都关闭仅告警，不自动触发）")
     void exactlyOneOrNoneIsAllowed() {
         assertDoesNotThrow(() -> ForayJobSchedulerModeValidator.validate(true, false));

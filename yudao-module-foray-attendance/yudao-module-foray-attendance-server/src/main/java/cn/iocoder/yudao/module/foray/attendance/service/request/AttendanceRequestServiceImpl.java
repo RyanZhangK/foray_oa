@@ -279,8 +279,14 @@ public class AttendanceRequestServiceImpl implements AttendanceRequestService {
     public AttendanceRequestRespVO get(Long id) {
         Long userId = requireLoginUserId();
         AttendanceRequestDO request = validateRequestExists(id);
-        // 猜 id 只能得到「不属于本人」，不泄露他人申请的状态/时间/原因
-        if (!Objects.equals(request.getUserId(), userId)) {
+        // 猜 id 只能得到「不属于本人」，不泄露他人申请的状态/时间/原因；
+        // 跨租户行（tenant_id 非 0 默认桶且与当前解析租户不一致）同样按不属于本人拒绝。
+        // 注意：foray_attendance_request 的 tenant_id 默认 0（单组织表默认桶），0 视为未标记的
+        // 默认可视桶，避免误伤本人旧数据；真正的租户隔离由非 0 值比较兜底。
+        Long storedTenantId = request.getTenantId();
+        boolean crossTenant = storedTenantId != null && storedTenantId != 0L
+                && !Objects.equals(storedTenantId, currentTenantId());
+        if (crossTenant || !Objects.equals(request.getUserId(), userId)) {
             throw exception(REQUEST_NOT_OWNER);
         }
         return buildRespVO(request);
