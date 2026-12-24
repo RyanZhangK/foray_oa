@@ -312,6 +312,8 @@ public class FundReturnService {
 
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> confirm(Long id, Map<String, Object> body) {
+        // G9：授权必须先于幂等重放与任何对象查询；权限与真实财务角色（25701）同时满足才放行
+        requireRealFinance(P_CONFIRM, "仅真实财务可确认应退返还");
         String key = FundSupport.str(body == null ? null : body.get("idempotencyKey"));
         if (key == null || key.isBlank()) throw exception(FUND_IDEMPOTENCY_KEY_REQUIRED);
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -323,9 +325,6 @@ public class FundReturnService {
 
     private Map<String, Object> doConfirm(Long id, Map<String, Object> body) {
         Long uid = support.loginUserId();
-        if (!support.hasPerm(uid, P_CONFIRM) || !support.realFinance(uid)) {
-            throw new AccessDeniedException("仅真实财务可确认应退返还");
-        }
         // 锁前只做定位；锁序：application(id ASC) → payment(id ASC) → return header → items(FOR UPDATE 重读)
         List<FundReceivableReturnItemDO> rawItems = itemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>().eq(FundReceivableReturnItemDO::getTenantId, support.loginTenantId())
                 .eq(FundReceivableReturnItemDO::getReturnId, id));
@@ -380,6 +379,13 @@ public class FundReturnService {
         return getVO(id);
     }
 
+    private void requireRealFinance(String permission, String message) {
+        Long uid = support.loginUserId();
+        if (!support.hasPerm(uid, permission) || !support.realFinance(uid)) {
+            throw new AccessDeniedException(message);
+        }
+    }
+
     private void lockApplications(Set<Long> appIds) {
         // 采购申请锁由各自 service 统一使用 FOR UPDATE；此处无 mapper 依赖时由数据库行锁在支付锁前生效的要求
         // 通过在 payment 上加锁前先以 application 维度执行一次空更新（见 FundPurchaseService.lockApplicationRow）
@@ -392,6 +398,8 @@ public class FundReturnService {
 
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> voidReturn(Long id, Map<String, Object> body) {
+        // G9：与确认一致，授权必须早于幂等重放与对象查询；仅菜单权限不含真实财务角色时拒绝
+        requireRealFinance(P_VOID, "仅真实财务可作废应退返还");
         String key = FundSupport.str(body == null ? null : body.get("idempotencyKey"));
         if (key == null || key.isBlank()) throw exception(FUND_IDEMPOTENCY_KEY_REQUIRED);
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -402,8 +410,6 @@ public class FundReturnService {
     }
 
     private Map<String, Object> doVoid(Long id, Map<String, Object> body) {
-        Long uid = support.loginUserId();
-        support.requirePerm(P_VOID);
         String reason = FundSupport.str(body == null ? null : body.get("reason"));
         if (reason == null || reason.isBlank()) throw exception(FUND_RECONCILE_REASON_REQUIRED);
         // 锁前只做定位；锁序：application(id ASC) → payment(id ASC) → return header → items(FOR UPDATE 重读)

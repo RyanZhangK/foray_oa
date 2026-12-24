@@ -142,6 +142,11 @@ class FundMysqlConcurrencyTest {
     private static final long QUERY = 9007L;
     /** t28：仅持有 attachment:download 的普通用户（非财务），用于凭证同租户读取与跨租户隔离。 */
     private static final long DOWNLOADER = 9008L;
+    /**
+     * G9：仅有应退作废/查询菜单权限、不是真实财务（无 25701 角色）的用户。
+     * 该用户被临时授予过真实财务角色后再次回收，用于验证“幂等重放前拒绝”。
+     */
+    private static final long MENU_VOID = 9009L;
 
     private static final AtomicLong KEY_SEQ = new AtomicLong();
 
@@ -1895,6 +1900,111 @@ class FundMysqlConcurrencyTest {
         assertCheckOk(app);
     }
 
+    // ==================== G9：应退作废真实财务授权（权限 + 25701，对象查询/幂等重放前拒绝） ====================
+
+    @Test
+    void g9_voidReturn_menuOnlyNonFinance_rejectedBeforeLookupAndLeavesLedgerUnchanged() {
+        Long app = newApplication();
+        Map<String, Object> pv = registerPayments(app, PAYER, "500.00");
+        Long paymentId = paymentIds(pv).get(0);
+        repayConfirm(repayCreate(PAYER, paymentId, "500.00"));
+        refundCreate(app, key(), Collections.singletonMap(paymentId, "300.00"), "300.00");
+        Long h = idOf(returnCreate(PAYER, voucher(PAYER), key(), "300.00", paymentId));
+
+        int ledgerBefore = count("foray_procurement_fund_ledger");
+        int idemBefore = count("foray_procurement_fund_idempotency WHERE operator_id = " + MENU_VOID);
+
+        // 仅菜单权限（P_VOID + P_QUERY）且非真实财务：存在记录也必须 403，不能进入对象查询
+        as(MENU_VOID);
+        assertThrows(AccessDeniedException.class,
+                () -> returnService.voidReturn(h, body("idempotencyKey", key(), "reason", "越权作废")),
+                "仅菜单非财务不得作废存在的应退返还");
+        // 不存在记录同样在对象查询前 403，而不是返回“应退返还登记不存在”(1020000162)
+        assertThrows(AccessDeniedException.class,
+                () -> returnService.voidReturn(99999999L, body("idempotencyKey", key(), "reason", "越权作废")),
+                "仅菜单非财务对不存在记录也应是 403");
+        // 无任何权限（无 P_VOID、无财务角色）同样拒绝
+        as(OTHER);
+        assertThrows(AccessDeniedException.class,
+                () -> returnService.voidReturn(h, body("idempotencyKey", key(), "reason", "无权限作废")));
+        assertThrows(AccessDeniedException.class,
+                () -> returnService.voidReturn(99999999L, body("idempotencyKey", key(), "reason", "无权限作废")));
+
+        // 未发生对象查询后的任何写入：状态、流水、幂等占位均不变
+        assertEquals("PENDING_CONFIRM", jdbc.queryForObject(
+                "SELECT status FROM foray_procurement_receivable_return WHERE id = " + h, String.class));
+        assertEquals(0, count("foray_procurement_fund_ledger WHERE receivable_return_id = " + h
+                + " AND biz_type = 'RECEIVABLE_RETURN_VOIDED'"));
+        assertEquals(ledgerBefore, count("foray_procurement_fund_ledger"));
+        assertEquals(0, count("foray_procurement_fund_idempotency WHERE operator_id = " + MENU_VOID));
+        assertEquals(idemBefore, 0);
+    }
+
+    @Test
+    void g9_voidReturn_financeVoidsIdempotently_roleLostReplayRejected_tenantBoundaryKept() {
+        Long app = newApplication();
+        Map<String, Object> pv = registerPayments(app, PAYER, "500.00");
+        Long paymentId = paymentIds(pv).get(0);
+        repayConfirm(repayCreate(PAYER, paymentId, "500.00"));
+        refundCreate(app, key(), Collections.singletonMap(paymentId, "300.00"), "300.00");
+
+        // 财务有权限（P_VOID + 25701）：合法作废，同键同体重放幂等、不二次落账
+        Long h1 = idOf(returnCreate(PAYER, voucher(PAYER), key(), "300.00", paymentId));
+        as(FIN);
+        String finKey = "g9-fin-" + KEY_SEQ.incrementAndGet();
+        Map<String, Object> first = returnService.voidReturn(h1, body("idempotencyKey", finKey, "reason", "财务合法作废"));
+        assertEquals("VOIDED", first.get("status"));
+        assertEquals(1, count("foray_procurement_fund_ledger WHERE receivable_return_id = " + h1
+                + " AND biz_type = 'RECEIVABLE_RETURN_VOIDED'"));
+        int ledgerAfterVoid = count("foray_procurement_fund_ledger");
+        Map<String, Object> replay = returnService.voidReturn(h1, body("idempotencyKey", finKey, "reason", "财务合法作废"));
+        assertEquals(num(first.get("id")), num(replay.get("id")));
+        assertEquals("VOIDED", replay.get("status"));
+        assertEquals(ledgerAfterVoid, count("foray_procurement_fund_ledger"));
+        assertEquals(1, count("foray_procurement_fund_idempotency WHERE operator_id = " + FIN
+                + " AND biz_domain = 'RECEIVABLE_RETURN_VOID' AND request_key = '" + finKey + "'"));
+
+        // 菜单用户被临时授予真实财务角色：可合法作废
+        Long h2 = idOf(returnCreate(PAYER, voucher(PAYER), key(), "300.00", paymentId));
+        String roleKey = "g9-role-" + KEY_SEQ.incrementAndGet();
+        int ledgerBeforeRoleVoid = count("foray_procurement_fund_ledger");
+        try {
+            TestConfig.FINANCE_ROLE_USERS.add(MENU_VOID);
+            as(MENU_VOID);
+            Map<String, Object> v2 = returnService.voidReturn(h2, body("idempotencyKey", roleKey, "reason", "授权作废"));
+            assertEquals("VOIDED", v2.get("status"));
+            assertEquals(ledgerBeforeRoleVoid + 1, count("foray_procurement_fund_ledger"));
+
+            // 角色回收后同键同体重放：必须在幂等重放前 403，且不再落账
+            TestConfig.FINANCE_ROLE_USERS.remove(MENU_VOID);
+            int ledgerAfterRoleVoid = count("foray_procurement_fund_ledger");
+            assertThrows(AccessDeniedException.class,
+                    () -> returnService.voidReturn(h2, body("idempotencyKey", roleKey, "reason", "授权作废")),
+                    "角色回收后同键重放也必须在幂等重放前 403");
+            assertEquals(ledgerAfterRoleVoid, count("foray_procurement_fund_ledger"));
+            assertEquals("VOIDED", jdbc.queryForObject(
+                    "SELECT status FROM foray_procurement_receivable_return WHERE id = " + h2, String.class));
+            assertThrows(AccessDeniedException.class,
+                    () -> returnService.voidReturn(h2, body("idempotencyKey", key(), "reason", "授权作废")),
+                    "无权新键也必须 403");
+        } finally {
+            TestConfig.FINANCE_ROLE_USERS.remove(MENU_VOID);
+        }
+
+        // 租户边界保留：tenant 2 的财务不能作废 tenant 1 的待确认应退，且不落账
+        Long h3 = idOf(returnCreate(PAYER, voucher(PAYER), key(), "300.00", paymentId));
+        int ledgerBeforeCross = count("foray_procurement_fund_ledger");
+        asTenant(FIN, 2L);
+        ServiceException ex = assertThrows(ServiceException.class,
+                () -> returnService.voidReturn(h3, body("idempotencyKey", key(), "reason", "跨租户作废")));
+        assertEquals(ErrorCodeConstants.FUND_RECEIVABLE_RETURN_NOT_EXISTS.getCode(), ex.getCode());
+        assertEquals("PENDING_CONFIRM", jdbc.queryForObject(
+                "SELECT status FROM foray_procurement_receivable_return WHERE id = " + h3, String.class));
+        assertEquals(0, count("foray_procurement_fund_ledger WHERE receivable_return_id = " + h3
+                + " AND biz_type = 'RECEIVABLE_RETURN_VOIDED'"));
+        assertEquals(ledgerBeforeCross, count("foray_procurement_fund_ledger"));
+    }
+
     // ==================== 夹具与断言辅助 ====================
 
     private static Map<String, Object> repaymentVO(Long rid) {
@@ -2580,6 +2690,9 @@ class FundMysqlConcurrencyTest {
     @ComponentScan("cn.iocoder.yudao.module.foray.procurement.service.fund")
     static class TestConfig {
 
+        /** 真实财务（25701）角色成员；默认仅 FIN，G9 用例可临时加入/回收以验证重放前拒绝。 */
+        private static final Set<Long> FINANCE_ROLE_USERS = new HashSet<>(Collections.singletonList(FIN));
+
         @Bean
         public DataSource dataSource() {
             return pool;
@@ -2635,6 +2748,11 @@ class FundMysqlConcurrencyTest {
             if (Objects.equals(userId, DOWNLOADER)) {
                 return new HashSet<>(Collections.singletonList(FundConstants.PERM_ATTACHMENT_DOWNLOAD));
             }
+            if (Objects.equals(userId, MENU_VOID)) {
+                // 仅菜单权限（作废 + 查询），没有真实财务角色 25701
+                return new HashSet<>(Arrays.asList(
+                        FundConstants.PERM_RECEIVABLE_RETURN_VOID, FundConstants.PERM_RECEIVABLE_RETURN_QUERY));
+            }
             return Collections.emptySet();
         }
 
@@ -2658,7 +2776,7 @@ class FundMysqlConcurrencyTest {
                 if ("hasAnyRoles".equals(m)) {
                     List<String> requested = flattenStrings(inv.getArguments(), 1);
                     return CommonResult.success(requested.contains(FundConstants.ROLE_CODE_FINANCE)
-                            && Objects.equals(inv.getArguments()[0], FIN));
+                            && FINANCE_ROLE_USERS.contains(inv.getArguments()[0]));
                 }
                 return null;
             });
@@ -2692,6 +2810,7 @@ class FundMysqlConcurrencyTest {
             if (Objects.equals(id, HANDLER2)) return "经办二";
             if (Objects.equals(id, QUERY)) return "查询员";
             if (Objects.equals(id, DOWNLOADER)) return "下载员";
+            if (Objects.equals(id, MENU_VOID)) return "作废菜单员";
             if (Objects.equals(id, OTHER)) return "路人";
             return null;
         }
