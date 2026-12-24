@@ -133,7 +133,7 @@ jobs:
             --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/dev/null
           READY=0
           for i in $(seq 1 90); do
-            if docker exec -e MYSQL_PWD="$ROOT_PW" "$NAME" mysqladmin ping -uroot --silent >/dev/null 2>&1; then READY=1; break; fi
+            if docker exec -e MYSQL_PWD="$ROOT_PW" "$NAME" mysql -uroot -Nse "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi
             sleep 2
           done
           if [ "$READY" != 1 ]; then docker logs "$NAME" | tail -n 80; exit 1; fi
