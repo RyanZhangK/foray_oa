@@ -6,10 +6,11 @@ Proves the fixture/cache contract without waiting or global cache flushes:
                  no-permission probe qa9113 stays 403; member qa9102 gets the
                  legitimate procurement page 200 (role 25704 has query) and
                  heatmap 200 (no permission widening to qa9113).
-  C2 hot-cause : product team-query menu 3043 removed from role 9161 +
-                 targeted eviction -> 9112 /heatmap/user 403; grant restored
-                 directly WITHOUT eviction (warm stale 3043 cache) -> still
-                 403; then the real fixture re-run (evicts precisely) -> 200.
+  C2 hot-cause : warm 9112 /heatmap/user 200 (populates non-empty
+                 menu_role_ids:3043); remove 3043 from role 9161 in DB WITHOUT
+                 eviction -> stale warm cache still allows 200; targeted
+                 eviction of QA cache keys -> same request 403 (cache proven as
+                 the cause); fixture re-run restores DB and evicts -> 200.
   C3 repeat    : fixture run consecutively twice and reordered after warm calls;
                  both remain 200 (idempotent, no stale cache).
   C4 denial    : no-permission qa9113 still 403 after every fixture run; qa9102
@@ -83,20 +84,25 @@ def main():
 
         # C2 hot causal: prove the product's Redis permission cache (3043 team-query)
         # is the cause. L1/Guava caches the 3040 endpoint permission for 1 minute, so
-        # we never revoke 3040; the denied decision is driven by 3043 membership on
-        # role 9161 for user 9112. 9161 is ALL-scope; 9107 is in the same dept/tenant.
+        # we never revoke 3040; the decision is driven by 3043 membership on role
+        # 9161 for user 9112. 9161 is ALL-scope; 9107 is in the same dept/tenant.
+        # Warm first: a 200 call populates menu_role_ids:3043 with a non-empty set
+        # (empty role results are not cached by the product). Revoking the DB row
+        # without eviction must therefore keep allowing 200; only precise eviction
+        # makes the revoked permission take effect (403).
         stage = "C2"
+        r = api(t11, HEATMAP_USER, HEAT_USER_PARAMS)
+        res.check("C2 预热：9112 查看 9107 热力图 200（填充 3043 角色缓存）",
+                  r.get("http") == 200 and r.get("code") == 0,
+                  "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
         sql("DELETE FROM system_role_menu WHERE role_id=9161 AND menu_id=3043 AND tenant_id=1;")
+        r = api(t11, HEATMAP_USER, HEAT_USER_PARAMS)
+        res.check("C2 热缓存因果：DB 撤销 3043 但不失效缓存仍 200（旧授权滞留）",
+                  r.get("http") == 200 and r.get("code") == 0,
+                  "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
         evict()
         r = api(t11, HEATMAP_USER, HEAT_USER_PARAMS)
-        res.check("C2 缺 3043 授权+精确失效：9112 查看 9107 热力图 403（未放宽团队查看）",
-                  r.get("http") == 403 or r.get("code") == 403,
-                  "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
-        # 热缓存因果：403 调用已用「缺 3043」的角色集填充菜单-角色缓存。
-        # 仅恢复数据库授权、不失效缓存时仍必须 403；后续 200 只能由精确失效解释。
-        sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) VALUES (9161,3043,'qa',1);")
-        r = api(t11, HEATMAP_USER, HEAT_USER_PARAMS)
-        res.check("C2 热缓存因果：仅恢复 DB 授权、不失效缓存时仍 403",
+        res.check("C2 精确失效后缺 3043 授权：9112 查看 9107 热力图 403（未放宽团队查看）",
                   r.get("http") == 403 or r.get("code") == 403,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
         # Real fixture (SQL seed + targeted eviction) must repair the warm cache.

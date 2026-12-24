@@ -257,7 +257,7 @@ def test_a5_leave():
 
 
 def version_rows(uid, wstart):
-    rows = dbvals("SELECT id,calculation_version,worked_minutes,anomaly_minutes,met_required,create_time FROM foray_attendance_weekly_summary WHERE user_id=%d AND week_start_date='%s' AND deleted=0 ORDER BY calculation_version" % (uid, wstart))
+    rows = dbvals("SELECT id,calculation_version,worked_minutes,anomaly_minutes,CAST(met_required AS UNSIGNED),create_time FROM foray_attendance_weekly_summary WHERE user_id=%d AND week_start_date='%s' AND deleted=0 ORDER BY calculation_version" % (uid, wstart))
     return rows
 
 

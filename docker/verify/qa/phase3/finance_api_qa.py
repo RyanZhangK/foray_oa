@@ -842,6 +842,77 @@ def test_g10():
         R.check("G10 %s 采购金额被拒" % label, not R.ok(r), "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), "G10")
 
 
+
+def test_g11_issue7_two_purchases():
+    print("== G11 Issue7 一单两次购入共1380：甲800/乙380/公款200 + 归还300确认 ==", flush=True)
+    base = summary()
+    app_id = new_app(2000, "g11")
+    payer_a, payer_b = 9107, 9105  # 本组之前未被财务用例占用，便于核对个人绝对值
+    r1 = register(app_id, 800, APP, "PERSONAL", [
+        {"sourceType": "PERSONAL", "payerUserId": payer_a, "amount": "500.00", "paidAt": dstr(TODAY) + " 10:00:00"},
+        {"sourceType": "PERSONAL", "payerUserId": payer_b, "amount": "300.00", "paidAt": dstr(TODAY) + " 10:05:00"},
+    ], as_user=APP, idem_tag="g11-reg1", label="G11-1")
+    R.expect_ok("G11 第一次购入 800（甲 500 + 乙 300）", r1, "G11")
+    r2 = register(app_id, 580, APP, "MIXED", [
+        {"sourceType": "PERSONAL", "payerUserId": payer_a, "amount": "300.00", "paidAt": dstr(TODAY) + " 11:00:00"},
+        {"sourceType": "PERSONAL", "payerUserId": payer_b, "amount": "80.00", "paidAt": dstr(TODAY) + " 11:05:00"},
+        {"sourceType": "PUBLIC", "amount": "200.00", "paidAt": dstr(TODAY) + " 11:10:00"},
+    ], as_user=APP, idem_tag="g11-reg2", label="G11-2")
+    R.expect_ok("G11 第二次购入 580（甲 300 + 乙 80 + 公款 200）", r2, "G11")
+    pids = [int(x[0]) for x in dbvals("SELECT id FROM foray_procurement_purchase WHERE application_id=%d AND deleted=0 ORDER BY id" % app_id)]
+    pays = [p for pid in pids for p in payments_of(pid)]
+    a_total = sum(p["amount"] for p in pays if p["payer"] == payer_a)
+    b_total = sum(p["amount"] for p in pays if p["payer"] == payer_b)
+    public_total = sum(p["amount"] for p in pays if p["sourceType"] == "PUBLIC")
+    R.check("G11 一单两次购入共 1380：甲 800 / 乙 380 / 公款 200（5 条支付）",
+            len(pids) == 2 and len(pays) == 5 and near(sum(p["amount"] for p in pays), 1380)
+            and near(a_total, 800) and near(b_total, 380) and near(public_total, 200),
+            {"purchases": pids, "payments": pays}, "G11")
+    s1 = summary()
+    d1 = delta(base, s1, ["purchasePaidTotal", "netSpendTotal", "personalPaidTotal", "personalNetAdvanceTotal",
+                          "publicNetSpendTotal", "teamOutstandingTotal", "pendingConfirmTotal", "confirmedReturnedTotal"])
+    R.check("G11 统计 delta 净支出 1380 / 个人合计 1180 / 公款 200 / 全队未结 1180",
+            near(d1["purchasePaidTotal"], 1380) and near(d1["netSpendTotal"], 1380)
+            and near(d1["personalPaidTotal"], 1180) and near(d1["personalNetAdvanceTotal"], 1180)
+            and near(d1["publicNetSpendTotal"], 200) and near(d1["teamOutstandingTotal"], 1180),
+            d1, "G11")
+    pa = sorted([p for p in pays if p["payer"] == payer_a], key=lambda p: p["id"])
+    rr300 = repayment_create(payer_a, 300, [(pa[0]["id"], 300)], idem_tag="g11-rep300")
+    rid300 = repayment_id_of(rr300)
+    R.expect_ok("G11 甲登记归还 300", rr300, "G11")
+    ms_before = my_summary(payer_a)
+    R.check("G11 归还 300 未确认：甲未结 800 / 待确认 300 / 可再登记 500 / 净垫付 800",
+            near(as_num(ms_before.get("pendingReturnAmount")), 800)
+            and near(as_num(ms_before.get("pendingConfirmAmount")), 300)
+            and near(as_num(ms_before.get("pendingReturnAmount")) - as_num(ms_before.get("pendingConfirmAmount")), 500)
+            and near(as_num(ms_before.get("netAdvance")), 800), ms_before, "G11")
+    s2 = summary()
+    d2 = delta(base, s2, ["teamOutstandingTotal", "pendingConfirmTotal", "confirmedReturnedTotal"])
+    R.check("G11 确认前全队未结仍 1180 / 待确认 300 / 已确认 0",
+            near(d2["teamOutstandingTotal"], 1180) and near(d2["pendingConfirmTotal"], 300)
+            and near(d2["confirmedReturnedTotal"], 0), d2, "G11")
+    rr500 = repayment_create(payer_a, 500, [(pa[0]["id"], 200), (pa[1]["id"], 300)], idem_tag="g11-rep500")
+    R.expect_ok("G11 甲 300 待确认时可再登记 500（占用可登记额边界）", rr500, "G11")
+    cr = confirm(rid300, payer_a, idem_tag="g11-confirm300")
+    R.expect_ok("G11 甲确认 300 到账", cr, "G11")
+    ms_after = my_summary(payer_a)
+    ms_b = my_summary(payer_b)
+    R.check("G11 确认后甲未结 500 / 待确认 500 / 已确认 300；乙未结 380",
+            near(as_num(ms_after.get("pendingReturnAmount")), 500)
+            and near(as_num(ms_after.get("pendingConfirmAmount")), 500)
+            and near(as_num(ms_after.get("confirmedReturnedAmount")), 300)
+            and near(as_num(ms_b.get("pendingReturnAmount")), 380),
+            {"a": ms_after, "b": ms_b}, "G11")
+    s3 = summary()
+    d3 = delta(base, s3, ["purchasePaidTotal", "netSpendTotal", "personalPaidTotal", "teamOutstandingTotal",
+                          "confirmedReturnedTotal", "pendingConfirmTotal"])
+    R.check("G11 确认后全队未结 880（甲 500 + 乙 380）/ 已确认 300 / 待确认 500",
+            near(d3["teamOutstandingTotal"], 880) and near(d3["confirmedReturnedTotal"], 300)
+            and near(d3["pendingConfirmTotal"], 500) and near(d3["purchasePaidTotal"], 1380)
+            and near(d3["netSpendTotal"], 1380) and near(d3["personalPaidTotal"], 1180),
+            d3, "G11")
+
+
 def test_misc(app_ctx):
     print("== X 归集：旧端点停用/附件/通知/对账 ==", flush=True)
     # old purchase endpoint must be 404 or 403
@@ -898,6 +969,7 @@ def main():
         test_g8()
         test_g9_roles(app_ctx)
         test_g10()
+        test_g11_issue7_two_purchases()
         test_misc(app_ctx)
     except Exception as e:
         R.check("SUITE 未捕获异常", False, "%s: %s | %s" % (type(e).__name__, e, traceback.format_exc()[-1200:]), "infra")

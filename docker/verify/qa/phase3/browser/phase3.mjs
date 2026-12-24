@@ -456,6 +456,14 @@ async function openProcurementDetail(appNo, role = 'qa9102') {
   return true
 }
 
+async function setFileInput(testid, filePath) {
+  const expr = `document.querySelector('[data-testid="${testid}"]')`
+  const res = await page.conn.send('Runtime.evaluate', { expression: expr, returnByValue: false }, page.sessionId)
+  const objectId = res.result?.objectId
+  if (!objectId) throw new Error(`未找到文件输入：${testid}`)
+  await page.conn.send('DOM.setFileInputFiles', { files: [filePath], objectId }, page.sessionId)
+}
+
 async function fillPurchaseForm({ actualAmount, date, payMethod, rows, remark = '' }) {
   await page.waitFor(`!!document.querySelector('[data-testid="purchase-actual-amount"]')`, { timeout: 8000, label: '采购登记表单出现' })
   await fillField('purchase-actual-amount', actualAmount)
@@ -565,6 +573,29 @@ async function runFinanceActions() {
     { source: 'PUBLIC', amount: '200.00' },
   ]
   await fillPurchaseForm({ actualAmount: '1380.00', date: today, payMethod: 'MIXED', rows, remark: 'QA7 browser first registration (synthetic)' })
+  const voucherDir = join(EVIDENCE_DIR, 'fixtures')
+  mkdirSync(voucherDir, { recursive: true })
+  const voucherPath = join(voucherDir, 'qa7-voucher.pdf')
+  writeFileSync(voucherPath, '%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\nQA7 synthetic voucher\n')
+  const upCap = { value: null }
+  const offU = net.hook(
+    (url, method) => method === 'POST' && url.includes('/foray/procurement/attachment/upload'),
+    (url, method, paused) => {
+      const headers = paused.request?.headers || {}
+      const ct = Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || ''
+      upCap.value = { contentType: ct, postData: paused.request?.postData || '' }
+      return { continue: true }
+    },
+  )
+  let uploadErr = null
+  try {
+    await setFileInput('purchase-voucher-file', voucherPath)
+    await page.waitFor(`document.body.innerText.includes('qa7-voucher.pdf')`, { timeout: 20000, label: '凭证上传并回显文件名' })
+  } catch (e) { uploadErr = e instanceof Error ? e.message : String(e) } finally { offU() }
+  check('凭证以 multipart 上传成功并回显（qa7-voucher.pdf）', !uploadErr
+    && String(upCap.value?.contentType || '').startsWith('multipart/form-data')
+    && String(upCap.value?.postData || '').includes('qa7-voucher.pdf'),
+    { err: uploadErr, contentType: upCap.value?.contentType, postDataBytes: String(upCap.value?.postData || '').length })
   const cap1 = { value: null }
   const off1 = registerCaptureHook(cap1)
   let submitErr1 = null
@@ -582,6 +613,17 @@ async function runFinanceActions() {
     && Math.abs(Number(capBody1.actualAmount) - 1380) < 0.001 && capBody1.payMethod === 'MIXED'
     && (capBody1.payments || []).length === 3
     && Math.abs((capBody1.payments || []).reduce((s, p) => s + Number(p.amount), 0) - 1380) < 0.001, capBody1)
+  const voucherIds = Array.isArray(capBody1?.voucherFileIds) ? capBody1.voucherFileIds : []
+  check('首次登记请求体携带实际上传凭证 voucherFileIds', voucherIds.length === 1 && Number.isInteger(Number(voucherIds[0])),
+    capBody1 && { voucherFileIds: capBody1.voucherFileIds })
+  if (voucherIds.length === 1) {
+    const dl = await fetch(`${API_URL}/admin-api/foray/procurement/attachment/download?id=${voucherIds[0]}`, {
+      headers: { 'tenant-id': '1', Authorization: `Bearer ${tokenApp}` },
+    })
+    const buf = Buffer.from(await dl.arrayBuffer())
+    check('已登记凭证可按 fileId 下载合成 PDF', dl.status === 200 && buf.subarray(0, 5).toString('latin1') === '%PDF-',
+      { status: dl.status, bytes: buf.length })
+  }
   const firstData = await apiWait(() => purchaseList(tokenApp, approvedId), (d) => d && Number(d.total) >= 1)
   check('首次登记后 API 落账 1 条购买/3 条支付', Number(firstData?.total) === 1 && (firstData?.list?.[0]?.payments || []).length === 3, firstData && { total: firstData.total, payments: firstData.list?.[0]?.payments?.length })
   const after1 = await purchaseTotal(tokenApp, approvedId)
