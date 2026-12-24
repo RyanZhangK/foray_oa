@@ -25,6 +25,8 @@ const PASSWORD = process.env.BROWSER_DEFAULT_PASSWORD || 'admin123'
 const HEADLESS = process.env.BROWSER_HEADLESS !== '0'
 const TIMEOUT_MS = Number(process.env.BROWSER_TIMEOUT_MS || 30000)
 const READY_TIMEOUT_MS = Number(process.env.BROWSER_READY_TIMEOUT_MS || 120000)
+const PRINT_LIST_WAIT_MS = Number(process.env.BROWSER_PRINT_LIST_WAIT_MS || 20000)
+const PRINT_DETAIL_WAIT_MS = Number(process.env.BROWSER_PRINT_DETAIL_WAIT_MS || 12000)
 const SLOW_REFRESH = process.env.QA_REFRESH_SLOW !== '0'
 const MANIFEST = JSON.parse(readFileSync(join(import.meta.dirname, 'pages.json'), 'utf8'))
 const ONLY = new Set((process.argv.find((a) => a.startsWith('--scenarios='))?.slice(12) || process.env.PHASE3_BROWSER_SCENARIOS || 'full')
@@ -417,6 +419,22 @@ async function runA11y() {
   }
 }
 
+/**
+ * Detail print is mandatory: a missing synthetic procurement application or a stale
+ * list/detail/trigger selector is an explicit failure, never an informational skip.
+ */
+export function evaluatePrintReadiness({ label, mode, listReady, rowCount, opened, detailReady, triggerFound }) {
+  const errors = []
+  if (mode === 'detail') {
+    if (!listReady) errors.push(`${label} 列表未就绪（等待超时）：未出现可点击的申请单行`)
+    if (rowCount < 1) errors.push(`${label} 缺少合成申请记录：详情打印必测，不得跳过`)
+    if (rowCount > 0 && !opened) errors.push(`${label} 详情选择器失效：找到列表行但未能打开申请单`)
+    if (opened && !detailReady) errors.push(`${label} 详情选择器失效：.pdetail__body 未出现`)
+  }
+  if (!triggerFound) errors.push(`${label} 打印选择器失效：未找到可点击的打印入口`)
+  return errors
+}
+
 async function runPrint() {
   current.scenario = 'print'
   const vp = viewports.find((v) => v.key === '1366')
@@ -425,21 +443,37 @@ async function runPrint() {
     current.page = target.page; current.vp = '1366'
     try {
       await openPage(def, { theme: 'light', vp })
+      const ready = { listReady: true, rowCount: 0, opened: false, detailReady: false }
       if (target.mode === 'detail') {
-        // 采购详情打印：先打开一条合成记录（资金套件已在独立栈创建），不能空列表直接打印。
-        const opened = await page.eval(`(() => {
-          const row = document.querySelector('.el-table__body-wrapper .el-table__row, .el-table__row');
-          if (!row) return false; row.scrollIntoView({ block: 'center' }); row.click(); return true;
-        })()`)
-        if (!opened) {
-          // 组合全量 QA 中资金套件先创建合成记录；仅无记录时标记信息项，不伪造通过也不阻断无资金数据的独立栈。
-          note(`${target.label} 打印`, '当前栈无合成申请单行，详情打印跳过（组合全量 QA 由资金套件创建记录后必测）')
+        // 采购详情打印默认必测：列表等待就绪（超时即失败），再打开一条合成记录；缺记录不得静默跳过。
+        ready.listReady = false
+        try {
+          await page.waitFor(`document.querySelectorAll('.el-table__row').length > 0`, { timeout: PRINT_LIST_WAIT_MS, label: `${target.label} 列表就绪` })
+          ready.listReady = true
+        } catch (e) { log(`  ✗ ${target.label} 列表等待超时：${e instanceof Error ? e.message : String(e)}`) }
+        ready.rowCount = Number(await page.eval(`document.querySelectorAll('.el-table__row').length`).catch(() => 0))
+        if (ready.listReady && ready.rowCount > 0) {
+          try {
+            ready.opened = await page.eval(`(() => {
+              const row = document.querySelector('.el-table__body-wrapper .el-table__row, .el-table__row');
+              if (!row) return false; row.scrollIntoView({ block: 'center' }); row.click(); return true;
+            })()`)
+          } catch (e) { log(`  ✗ ${target.label} 申请单行点击异常：${e instanceof Error ? e.message : String(e)}`) }
+          if (ready.opened) {
+            try {
+              await page.waitFor(`!!document.querySelector('.pdetail__body')`, { timeout: PRINT_DETAIL_WAIT_MS, label: `${target.label} 详情抽屉打开` })
+              ready.detailReady = true
+            } catch (e) { log(`  ✗ ${target.label} 详情等待超时：${e instanceof Error ? e.message : String(e)}`) }
+            await sleep(400)
+            try { await page.waitSettled({ quietMs: 400, timeout: 8000 }) } catch { /* ignore */ }
+          }
+        }
+        const preErrors = evaluatePrintReadiness({ label: target.label, mode: target.mode, ...ready, triggerFound: true })
+        if (preErrors.length) {
+          check(`${target.label} 打印前置条件（列表就绪、合成记录、详情选择器）`, false, preErrors)
           continue
         }
-        check(`${target.label} 合成记录列表有行可打开`, opened, '未找到可点击的合成申请单行，不能验证详情打印')
-        await page.waitFor(`!!document.querySelector('.pdetail__body')`, { timeout: 12000, label: `${target.label} 详情抽屉打开` }).catch(() => {})
-        await sleep(400)
-        try { await page.waitSettled({ quietMs: 400, timeout: 8000 }) } catch { /* ignore */ }
+        check(`${target.label} 打印前置条件（列表就绪、合成记录、详情选择器）`, true, { rows: ready.rowCount })
       }
       // 非阻塞钩子：真实点击打印入口，只覆盖 window.print，避免 Chrome 原生打印对话框锁住 CDP printToPDF。
       await page.eval(`(() => {
@@ -458,7 +492,9 @@ async function runPrint() {
       await sleep(1000)
       if (clicked) { try { await page.waitSettled({ quietMs: 400, timeout: 8000 }) } catch { /* ignore */ } }
       const printed = await page.eval(`({ calls: window.__qaPrintCalls || 0, htmlClass: window.__qaPrintHtmlClass || '' })`)
-      check(`${target.label} 打印入口可触发 window.print`, clicked && printed.calls > 0, { clicked, calls: printed.calls })
+      const triggerErrors = evaluatePrintReadiness({ label: target.label, mode: target.mode, listReady: true, rowCount: 1, opened: true, detailReady: true, triggerFound: clicked })
+      check(`${target.label} 打印入口可触发 window.print`, clicked && printed.calls > 0, clicked ? { clicked, calls: printed.calls } : triggerErrors)
+      if (triggerErrors.length) continue
       if (target.mode === 'detail') {
         check(`${target.label} 打印时带 print-detail 标记`, /(^|\s)print-detail(\s|$)/.test(printed.htmlClass), printed.htmlClass)
         // 原生对话框期间标记会保留到打印完成；mock 立即返回，这里按真实时序补回标记再检查打印媒体。
@@ -643,6 +679,17 @@ async function gateSelfTest() {
   threw = false
   try { await withCleanHooks(mk({ action: async () => { throw new Error('case failed') } })) } catch { threw = true }
   assert(threw && order.join(',') === 'clear,ensure,hook,action,clear', 'case failure must still clear hook, got ' + order.join(','))
+
+  // 打印详情默认必测：覆盖「缺合成记录」与「选择器失效」两例，均须显式失败；全就绪才通过。
+  let printErrs = evaluatePrintReadiness({ label: '采购申请单', mode: 'detail', listReady: false, rowCount: 0, opened: false, detailReady: false, triggerFound: true })
+  assert(printErrs.some((e) => e.includes('列表未就绪')) && printErrs.some((e) => e.includes('缺少合成申请记录')), 'missing synthetic detail record must fail, got ' + printErrs.join('; '))
+  printErrs = evaluatePrintReadiness({ label: '采购申请单', mode: 'detail', listReady: true, rowCount: 2, opened: false, detailReady: false, triggerFound: true })
+  assert(printErrs.some((e) => e.includes('详情选择器失效')), 'stale detail selector must fail, got ' + printErrs.join('; '))
+  printErrs = evaluatePrintReadiness({ label: '采购申请单', mode: 'detail', listReady: true, rowCount: 2, opened: true, detailReady: false, triggerFound: true })
+  assert(printErrs.some((e) => e.includes('.pdetail__body 未出现')), 'detail drawer timeout must fail, got ' + printErrs.join('; '))
+  printErrs = evaluatePrintReadiness({ label: '资金台账', mode: 'page', listReady: true, rowCount: 0, opened: false, detailReady: false, triggerFound: false })
+  assert(printErrs.some((e) => e.includes('打印选择器失效')), 'stale print trigger must fail, got ' + printErrs.join('; '))
+  assert(evaluatePrintReadiness({ label: '采购申请单', mode: 'detail', listReady: true, rowCount: 2, opened: true, detailReady: true, triggerFound: true }).length === 0, 'ready detail print must pass')
   console.log('browser gate self-test PASS')
 }
 
