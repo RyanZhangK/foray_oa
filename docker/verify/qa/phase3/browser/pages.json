@@ -197,7 +197,7 @@
     {
       "key": "finance-returns",
       "title": "财务归还",
-      "route": "/procurement?tab=advances",
+      "route": "/procurement?tab=finance",
       "role": "qa9104",
       "actionText": "登记归还",
       "requiresAuth": true,
@@ -273,12 +273,23 @@
     },
     {
       "key": "procurement-finance",
-      "page": "fund-stats",
+      "page": "payment-multi-payer",
       "label": "采购及资金明细",
       "trigger": "打印明细",
       "mode": "page",
       "bodyPattern": "(?=[\\s\\S]*(资金台账|资金统计|采购及资金明细|我的垫付))(?=[\\s\\S]*打印日期)(?=[\\s\\S]*金额单位)",
-      "pdfPattern": "(?=[\\s\\S]*(资金台账|资金统计|采购及资金明细|我的垫付))(?=[\\s\\S]*打印日期)(?=[\\s\\S]*金额单位)"
+      "pdfPattern": "(?=[\\s\\S]*(资金台账|资金统计|采购及资金明细|我的垫付))(?=[\\s\\S]*打印日期)(?=[\\s\\S]*金额单位)",
+      "pageOverride": {
+        "actionText": null
+      },
+      "fixtureMustInclude": [
+        "browserFinance.purchaseNo",
+        "browserFinance.payerNames.9101",
+        "browserFinance.payerNames.9102",
+        "browserFinance.mixedPayments.personalA",
+        "browserFinance.mixedPayments.personalB",
+        "browserFinance.mixedPayments.public"
+      ]
     },
     {
       "key": "attendance-report",

@@ -700,9 +700,15 @@ def test_g9_roles(app_ctx):
             "applicationId": app_id, "refundDate": dstr(TODAY), "totalAmount": "1.00", "reason": "QA7 负例",
             "allocations": [{"paymentId": 1, "amount": "1.00", "sourceType": "PERSONAL"}]}, idem=idem("g9-%s-refund" % uid))
         R.expect_forbidden("G9 %d 退款创建 -> 403" % uid, r, "G9")
-    for uid in (9105, 9106, 9103, 9102):
+    for uid in (9105, 9103, 9102):
         r = repayment_create(PAYER_B, 1, [(1, 1)], as_user=uid, idem_tag="g9-%s-rep" % uid, expect_ok=False)
         R.expect_forbidden("G9 %d 归还登记 -> 403" % uid, r, "G9")
+    # 9106 holds role 25703, which carries 25733 repayment:create; it must pass
+    # authorization and be rejected by the business rule (not 403).
+    r = repayment_create(PAYER_B, 1, [(1, 1)], as_user=9106, idem_tag="g9-9106-rep", expect_ok=False)
+    R.check("G9 9106 归还登记非 403（25703 自带 repayment:create，业务校验拒绝）",
+            r.get("http") != 403 and str(r.get("code")) == "1020000115",
+            "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), "G9")
     # stats: 9105 read-only allowed; 9102/9103/9106 forbidden
     for uid, want in ((9105, True), (9104, True), (9102, False), (9103, False), (9106, False), (9107, False)):
         r = call("GET", "/foray/procurement/stats/summary", token=tok(uid), params={"startDate": START, "endDate": END})
@@ -758,8 +764,8 @@ def test_g9_roles(app_ctx):
     # seed a receivable return via 25749 later; here assert permission-level denial with id=1.
     add_temp_menu(25703, 25750)
     add_temp_menu(25703, 25751)
-    for path, label in (("/foray/procurement/receivable/return/confirm", "确认"), ("/foray/procurement/receivable/return/void", "作废")):
-        r = call("POST", path, token=tok(9106), body={"returnId": 1, "reason": "QA7 负例"}, idem=idem("g9-9106-%s" % label))
+    for path, label, tag in (("/foray/procurement/receivable/return/confirm", "确认", "g9-9106-confirm"), ("/foray/procurement/receivable/return/void", "作废", "g9-9106-void")):
+        r = call("POST", path, token=tok(9106), body={"returnId": 1, "reason": "QA7 负例"}, idem=idem(tag))
         R.expect_forbidden("G9 9106+25750/25751 应退返还%s -> 403" % label, r, "G9")
     remove_temp_menu(25703, 25750)
     remove_temp_menu(25703, 25751)
@@ -874,9 +880,9 @@ def test_misc(app_ctx):
     R.expect_ok("X 附件上传合成 PDF (25746)", r, "X")
     file_id = (r.get("data") or {}).get("fileId") if isinstance(r.get("data"), dict) else None
     if file_id:
-        d = call("GET", "/foray/procurement/attachment/download", token=tok(FIN), params={"fileId": file_id})
+        d = call("GET", "/foray/procurement/attachment/download", token=tok(FIN), params={"id": file_id})
         R.check("X 附件下载返回合成内容", d.get("http") == 200 and (d.get("raw") or b"").startswith(b"%PDF"), "http=%s bytes=%s" % (d.get("http"), len(d.get("raw") or b"")), "X")
-        d2 = call("GET", "/foray/procurement/attachment/download", token=tok(9102), params={"fileId": file_id})
+        d2 = call("GET", "/foray/procurement/attachment/download", token=tok(9102), params={"id": file_id})
         R.expect_forbidden("X 无关用户下载他人采购凭证 -> 403", d2, "X")
 
 

@@ -215,10 +215,14 @@ def seed_attendance():
                     continue
                 rows.append((uid, day.replace(hour=9, minute=0, second=0, microsecond=0), 1, "in-%s-%d-%d" % (dstr(day), uid, week)))
                 rows.append((uid, day.replace(hour=18, minute=0, second=0, microsecond=0), 2, "out-%s-%d-%d" % (dstr(day), uid, week)))
-    # W-1: open (Mon in only), orphan (Tue out only), zero-length (Wed), multi-segment (Thu 09-11 + 13-15).
+    # W-1: zero-length (Wed), multi-segment (Thu 09-11 + 13-15) on 9102.
+    # OPEN/ORPHAN must not be adjacent events on the same user: the loader pairs
+    # consecutive punches across days. Isolate them on 9112 with the only OUT
+    # chronologically before the only IN (W-14 orphan, W-1 open).
     w1 = monday - timedelta(weeks=1)
-    rows.append((9102, (w1 + timedelta(days=0)).replace(hour=9, minute=0, second=0, microsecond=0), 1, "a3-open-in"))
-    rows.append((9102, (w1 + timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0), 2, "a3-orphan-out"))
+    w14 = monday - timedelta(weeks=14)
+    rows.append((9112, (w14 + timedelta(days=0)).replace(hour=18, minute=0, second=0, microsecond=0), 2, "a3-orphan-out-9112"))
+    rows.append((9112, (w1 + timedelta(days=0)).replace(hour=9, minute=0, second=0, microsecond=0), 1, "a3-open-in-9112"))
     z = (w1 + timedelta(days=2)).replace(hour=9, minute=0, second=0, microsecond=0)
     rows.append((9102, z, 1, "a3-zero-in"))
     rows.append((9102, z, 2, "a3-zero-out"))
@@ -246,7 +250,7 @@ def seed_attendance():
         "(%d,'%s',1,'QA7合成请假','qa',NOW(),'qa',NOW(),0,1),(%d,'%s',2,'QA7合成全天请假','qa',NOW(),'qa',NOW(),0,1);"
         % (9102, dstr(leave_day), 9102, dstr(leave_no_punch)))
     return {"monday": dstr(monday), "w2": dstr(w2), "w3": dstr(w3), "w4": dstr(w4), "w5": dstr(w5),
-            "w6": dstr(w6), "w7": dstr(w7), "w8": dstr(w8), "w1": dstr(w1),
+            "w6": dstr(w6), "w7": dstr(w7), "w8": dstr(w8), "w1": dstr(w1), "w14": dstr(w14),
             "leave_day": dstr(leave_day), "leave_no_punch": dstr(leave_no_punch),
             "cross_year_in": "2025-12-31", "cross_year_out": "2026-01-01", "leap_day": "2024-02-29"}
 

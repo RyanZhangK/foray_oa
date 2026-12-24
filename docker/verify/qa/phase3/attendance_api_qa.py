@@ -120,16 +120,18 @@ def test_a2_boundaries():
     w3 = date.fromisoformat(CAL.get("w3", "1970-01-12"))
     expected = {}
     for i, (m, lv) in enumerate([(1, 1), (119, 1), (120, 2), (239, 2), (240, 3)]):
-        expected[dstr(w4 + timedelta(days=i))] = (m, lv)
-    for i, (m, lv) in enumerate([(359, 3), (360, 4), (479, 4), (480, 4), (0, 0)]):
-        expected[dstr(w3 + timedelta(days=i))] = (m, lv)
+        expected[dstr(w4 + timedelta(days=i))] = (m, lv, m * 60)
+    # 59s stays below one effective minute: 0 min/L0 but raw seconds are preserved.
+    for i, (m, lv, sec) in enumerate([(359, 3, 359 * 60), (360, 4, 360 * 60), (479, 4, 479 * 60),
+                                      (480, 4, 480 * 60), (0, 0, 59)]):
+        expected[dstr(w3 + timedelta(days=i))] = (m, lv, sec)
     r = hm(MAIN, start=dstr(w4), end=dstr(w3 + timedelta(days=4)))
     R.expect_ok("A2 边界周查询 200", r, "A2")
     dm = days_map(r)
-    for dstr_, (m, lv) in expected.items():
+    for dstr_, (m, lv, sec) in expected.items():
         row = dm.get(dstr_, {})
-        R.check("A2 %s effectiveMinutes=%d level=%d" % (dstr_, m, lv),
-                row.get("effectiveMinutes") == m and row.get("level") == lv and row.get("effectiveSeconds") == m * 60,
+        R.check("A2 %s effectiveMinutes=%d level=%d sec=%d" % (dstr_, m, lv, sec),
+                row.get("effectiveMinutes") == m and row.get("level") == lv and row.get("effectiveSeconds") == sec,
                 "actual=%s effM=%s sec=%s level=%s" % (row.get("actualMinutes"), row.get("effectiveMinutes"), row.get("effectiveSeconds"), row.get("level")), "A2")
         R.check("A2 %s actualMinutes==effectiveMinutes" % dstr_, row.get("actualMinutes") == row.get("effectiveMinutes"),
                 "actual=%s eff=%s" % (row.get("actualMinutes"), row.get("effectiveMinutes")), "A2")
@@ -141,20 +143,32 @@ def test_a2_boundaries():
 
 def test_a3_sessions_exceptions():
     w1 = date.fromisoformat(CAL.get("w1", "1970-01-05"))
+    w14 = date.fromisoformat(CAL.get("w14", dstr(w1 - timedelta(weeks=13))))
     mon, tue, wed, thu = [dstr(w1 + timedelta(days=i)) for i in range(4)]
-    r = hm(MAIN, start=mon, end=dstr(w1 + timedelta(days=4)))
+    orphan_day = dstr(w14)
+    # OPEN is isolated on 9112: its only punch has one IN after the only OUT (W-14),
+    # so cross-day pairing cannot turn it into VALID.
+    r = hm(9112, start=mon, end=dstr(w1 + timedelta(days=4)))
     R.expect_ok("A3 W-1 查询 200", r, "A3")
     dm = days_map(r)
     R.check("A3 开放签到 0 分钟且异常", dm.get(mon, {}).get("effectiveMinutes") == 0 and dm.get(mon, {}).get("hasException") is True and dm.get(mon, {}).get("status") == "EXCEPTION",
             {k: dm.get(mon, {}).get(k) for k in ("effectiveMinutes", "hasException", "status", "punchCount")}, "A3")
-    R.check("A3 孤儿签退 0 分钟且异常", dm.get(tue, {}).get("effectiveMinutes") == 0 and dm.get(tue, {}).get("hasException") is True and dm.get(tue, {}).get("status") == "EXCEPTION",
-            {k: dm.get(tue, {}).get(k) for k in ("effectiveMinutes", "hasException", "status", "punchCount")}, "A3")
-    R.check("A3 零长段不计时无异常", dm.get(wed, {}).get("effectiveMinutes") == 0 and dm.get(wed, {}).get("hasException") is False and dm.get(wed, {}).get("level") == 0,
-            {k: dm.get(wed, {}).get(k) for k in ("effectiveMinutes", "hasException", "status", "level")}, "A3")
-    R.check("A3 多段合计 240 分钟 level3", dm.get(thu, {}).get("effectiveMinutes") == 240 and dm.get(thu, {}).get("level") == 3,
-            {k: dm.get(thu, {}).get(k) for k in ("effectiveMinutes", "level", "punchCount")}, "A3")
-    # day detail sessions
-    d1 = day_detail(MAIN, mon)
+    # ORPHAN is isolated on 9112 in W-14 (same user, earlier than the W-1 IN).
+    ro = hm(9112, start=orphan_day, end=orphan_day)
+    R.expect_ok("A3 孤儿日查询 200", ro, "A3")
+    dmo = days_map(ro)
+    R.check("A3 孤儿签退 0 分钟且异常", dmo.get(orphan_day, {}).get("effectiveMinutes") == 0 and dmo.get(orphan_day, {}).get("hasException") is True and dmo.get(orphan_day, {}).get("status") == "EXCEPTION",
+            {k: dmo.get(orphan_day, {}).get(k) for k in ("effectiveMinutes", "hasException", "status", "punchCount")}, "A3")
+    # 9102 keeps only zero-length and multi-segment days in W-1 (no adjacent IN/OUT).
+    r2 = hm(MAIN, start=mon, end=dstr(w1 + timedelta(days=4)))
+    R.expect_ok("A3 W-1 主用户查询 200", r2, "A3")
+    dm2 = days_map(r2)
+    R.check("A3 零长段不计时无异常", dm2.get(wed, {}).get("effectiveMinutes") == 0 and dm2.get(wed, {}).get("hasException") is False and dm2.get(wed, {}).get("level") == 0,
+            {k: dm2.get(wed, {}).get(k) for k in ("effectiveMinutes", "hasException", "status", "level")}, "A3")
+    R.check("A3 多段合计 240 分钟 level3", dm2.get(thu, {}).get("effectiveMinutes") == 240 and dm2.get(thu, {}).get("level") == 3,
+            {k: dm2.get(thu, {}).get(k) for k in ("effectiveMinutes", "level", "punchCount")}, "A3")
+    # day detail sessions (OPEN on W-1 Mon, ORPHAN on W-14 Mon; both isolated on 9112)
+    d1 = day_detail(9112, mon)
     R.expect_ok("A3 日详情(开放) 200", d1, "A3")
     dd = d1.get("data") or {}
     states = [s.get("state") for s in (dd.get("sessions") or [])]
@@ -162,7 +176,7 @@ def test_a3_sessions_exceptions():
     ex = dd.get("exception") or {}
     R.check("A3 开放异常 exception.type=MISSING_CHECKOUT", ex.get("type") == "MISSING_CHECKOUT" and ex.get("handleType") == "CORRECTION",
             ex, "A3")
-    d2 = day_detail(MAIN, tue)
+    d2 = day_detail(9112, orphan_day)
     R.expect_ok("A3 日详情(孤儿) 200", d2, "A3")
     dd2 = d2.get("data") or {}
     states2 = [s.get("state") for s in (dd2.get("sessions") or [])]
@@ -228,7 +242,7 @@ def test_a5_leave():
     dm = days_map(r)
     R.check("A5 全天请假无打卡: hasLeave 且不计出勤", dm.get(leave_np, {}).get("hasLeave") is True and dm.get(leave_np, {}).get("effectiveMinutes") == 0 and dm.get(leave_np, {}).get("level") == 0,
             {k: dm.get(leave_np, {}).get(k) for k in ("hasLeave", "effectiveMinutes", "level", "status")}, "A5")
-    R.check("A5 请假+出勤并存: hasLeave 且计 480 分钟", dm.get(leave_day, {}).get("hasLeave") is True and dm.get(leave_day, {}).get("effectiveMinutes") == 480,
+    R.check("A5 请假+出勤并存: hasLeave 且计 540 分钟", dm.get(leave_day, {}).get("hasLeave") is True and dm.get(leave_day, {}).get("effectiveMinutes") == 540,
             {k: dm.get(leave_day, {}).get(k) for k in ("hasLeave", "effectiveMinutes", "status")}, "A5")
     R.check("A5 请假当日不计异常", not dm.get(leave_np, {}).get("hasException") and not dm.get(leave_day, {}).get("hasException"),
             {d: dm.get(d, {}).get("hasException") for d in (leave_np, leave_day)}, "A5")
@@ -291,12 +305,33 @@ def test_a6_a7_versions():
     # latest version read by heatmap/day detail
     row2 = get_day(MAIN, tue) or {}
     R.check("A7 热力图读取最新版本 v2", row2.get("effectiveMinutes") == 540 and row2.get("dataSource") == "SETTLED", row2.get("effectiveMinutes"), "A7")
-    # qualified/settled summary for one completed week
+    # Negative boundary: 1080 < default required 1800 => metRequired=0/qualified=0.
+    rows3 = version_rows(MAIN, w2)
+    R.check("A7 负边界 1080<1800 -> latest met_required=0", len(rows3) == 2 and str(rows3[-1][4]) == "0",
+            [(r[1], r[2], r[4]) for r in rows3], "A7")
     r = hm(MAIN, start=w2, end=dstr(date.fromisoformat(w2) + timedelta(days=6)))
     s = (r.get("data") or {}).get("summary") or {}
-    R.check("A7 单周 summary settledWeeks=1/qualifiedWeeks=1/unsettled=0/unfinished=0",
+    R.check("A7 负边界 summary settledWeeks=1/qualifiedWeeks=0/unsettled=0/unfinished=0",
+            [s.get("settledWeeks"), s.get("qualifiedWeeks"), s.get("unsettledWeeks"), s.get("unfinishedWeeks")] == [1, 0, 0, 0],
+            {k: s.get(k) for k in ("settledWeeks", "qualifiedWeeks", "unsettledWeeks", "unfinishedWeeks")}, "A7")
+    # Positive inclusive boundary: add exactly 720 min (Wed 540 + Thu 180) => 1800.
+    w2d = date.fromisoformat(w2)
+    wed = dstr(w2d + timedelta(days=2))
+    thu = dstr(w2d + timedelta(days=3))
+    sql("INSERT INTO foray_attendance_punch(user_id,punch_time,punch_type,source,client_request_id,creator,create_time,updater,update_time,deleted,tenant_id) VALUES "
+        "(%d,'%s 09:00:00',1,1,'qa7-a7-wed-in','qa',NOW(),'qa',NOW(),0,1),(%d,'%s 18:00:00',2,1,'qa7-a7-wed-out','qa',NOW(),'qa',NOW(),0,1),"
+        "(%d,'%s 09:00:00',1,1,'qa7-a7-thu-in','qa',NOW(),'qa',NOW(),0,1),(%d,'%s 12:00:00',2,1,'qa7-a7-thu-out','qa',NOW(),'qa',NOW(),0,1);"
+        % (MAIN, wed, MAIN, wed, MAIN, thu, MAIN, thu))
+    settle4 = call("POST", "/foray/attendance/week/settle", token=tok("admin"), body={"weekStartDate": w2, "userId": MAIN})
+    R.expect_ok("A7 补足到 1800 后 settle 200", settle4, "A7")
+    rows4 = version_rows(MAIN, w2)
+    R.check("A7 正边界 1800>=1800 -> latest met_required=1", len(rows4) == 3 and str(rows4[-1][4]) == "1",
+            [(r[1], r[2], r[4]) for r in rows4], "A7")
+    r = hm(MAIN, start=w2, end=dstr(w2d + timedelta(days=6)))
+    s = (r.get("data") or {}).get("summary") or {}
+    R.check("A7 正边界 summary settledWeeks=1/qualifiedWeeks=1/unsettled=0/unfinished=0",
             [s.get("settledWeeks"), s.get("qualifiedWeeks"), s.get("unsettledWeeks"), s.get("unfinishedWeeks")] == [1, 1, 0, 0],
-            {k: s.get(k) for k in ("settledWeeks", "qualifiedWeeks", "unsettledWeeks", "unfinishedWeeks", "metRequired")}, "A7")
+            {k: s.get(k) for k in ("settledWeeks", "qualifiedWeeks", "unsettledWeeks", "unfinishedWeeks")}, "A7")
 
 
 def test_a8_empty():
@@ -376,13 +411,13 @@ def test_a10_mask_future():
 def test_a11_detail():
     leave_np = CAL.get("leave_no_punch")
     w1 = date.fromisoformat(CAL.get("w1", "1970-01-05"))
-    r = day_detail(MAIN, dstr(w1))
+    r = day_detail(9112, dstr(w1))
     R.expect_ok("A11 开放日日详情 200", r, "A11")
     d = r.get("data") or {}
     need = ("userId", "date", "weekday", "today", "timezone", "status", "dataSource", "level", "week", "membership", "punches", "sessions", "leaves", "corrections", "exceptions", "exception", "calculationVersion")
     R.check("A11 日详情字段齐全", all(k in d for k in need), [k for k in need if k not in d], "A11")
-    R.check("A11 缺失 date -> 400", is_biz_400(day_detail(MAIN, None) if False else call("GET", "/foray/attendance/day/detail", token=tok(MAIN), params={})), "", "A11")
-    R.check("A11 非法 date -> 400", is_biz_400(call("GET", "/foray/attendance/day/detail", token=tok(MAIN), params={"date": "2026-13-40"})), "", "A11")
+    R.check("A11 缺失 date -> 400", is_biz_400(call("GET", "/foray/attendance/day/detail", token=tok(9112), params={})), "", "A11")
+    R.check("A11 非法 date -> 400", is_biz_400(call("GET", "/foray/attendance/day/detail", token=tok(9112), params={"date": "2026-13-40"})), "", "A11")
     p = (d.get("punches") or [{}])[0]
     R.check("A11 punches 字段齐全且无 deviceId", all(k in p for k in ("id", "punchTime", "punchType", "source", "status", "correctedFromId", "correctionNote")) and "deviceId" not in p,
             sorted(p.keys()), "A11")

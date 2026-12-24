@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 DB_HOST = os.environ.get("QA_DB_HOST", "127.0.0.1")
 DB_PORT = os.environ.get("QA_DB_PORT") or os.environ.get("FORAY_MYSQL_PORT", "3307")
@@ -24,7 +25,7 @@ EVIDENCE = os.environ.get("QA_PHASE3_EVIDENCE") or os.path.join(
     os.environ.get("QA_EVIDENCE_DIR") or os.environ.get("EVIDENCE_DIR") or ".", "phase3")
 os.makedirs(EVIDENCE, exist_ok=True)
 DEFAULT_PASSWORD = os.environ.get("QA_DEFAULT_PASSWORD") or "admin123"
-TODAY = date.today()
+TODAY = datetime.now(ZoneInfo("Asia/Shanghai")).date()
 
 AUTH_CODE_OK = 0
 

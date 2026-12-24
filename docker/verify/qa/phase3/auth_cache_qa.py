@@ -6,8 +6,9 @@ Proves the fixture/cache contract without waiting or global cache flushes:
                  no-permission probe qa9113 stays 403; member qa9102 gets the
                  legitimate procurement page 200 (role 25704 has query) and
                  heatmap 200 (no permission widening to qa9113).
-  C2 hot-cause : DB grant removed + targeted eviction -> heatmap 403; grant
-                 restored directly WITHOUT eviction (hot stale cache) -> still
+  C2 hot-cause : product team-query menu 3043 removed from role 9161 +
+                 targeted eviction -> 9112 /heatmap/user 403; grant restored
+                 directly WITHOUT eviction (warm stale 3043 cache) -> still
                  403; then the real fixture re-run (evicts precisely) -> 200.
   C3 repeat    : fixture run consecutively twice and reordered after warm calls;
                  both remain 200 (idempotent, no stale cache).
@@ -30,9 +31,11 @@ ROLE_IDS = list(range(9151, 9165))
 MENU_IDS = [3040, 3043, 179, 180, 25702, 25703, 25704, 25706, 25707]
 DEPT_IDS = [7101, 7102]
 HEATMAP = "/foray/attendance/heatmap/my"
+HEATMAP_USER = "/foray/attendance/heatmap/user"
 PAGE = "/foray/procurement/application/page"
 PAGE_PARAMS = {"pageNo": 1, "pageSize": 1}
 HEAT_PARAMS = {"startDate": str(TODAY.replace(day=1)), "endDate": str(TODAY)}
+HEAT_USER_PARAMS = dict(HEAT_PARAMS, userId=9107)
 
 
 def run_fixture():
@@ -60,6 +63,7 @@ def main():
         t1 = TOKENS.login(9101)
         t2 = TOKENS.login(9102)
         t3 = TOKENS.login(9113)
+        t11 = TOKENS.login(9112)
 
         # C1 cold cache: evict QA keys first, then permissions must come from DB.
         stage = "C1"
@@ -77,24 +81,29 @@ def main():
         res.expect_forbidden("C1 反例 qa9113 采购分页 403", api(t3, PAGE, PAGE_PARAMS), group="C1")
         res.expect_ok("C1 普通成员 qa9102 采购分页 200（角色 25704 自带 query 权限）", api(t2, PAGE, PAGE_PARAMS), group="C1")
 
-        # C2 hot causal: simulate a warm cache that predates the new role grants.
+        # C2 hot causal: prove the product's Redis permission cache (3043 team-query)
+        # is the cause. L1/Guava caches the 3040 endpoint permission for 1 minute, so
+        # we never revoke 3040; the denied decision is driven by 3043 membership on
+        # role 9161 for user 9112. 9161 is ALL-scope; 9107 is in the same dept/tenant.
         stage = "C2"
-        sql("DELETE FROM system_role_menu WHERE role_id=9151 AND menu_id IN (3040,25702,25703) AND tenant_id=1;")
+        sql("DELETE FROM system_role_menu WHERE role_id=9161 AND menu_id=3043 AND tenant_id=1;")
         evict()
-        r = api(t1, HEATMAP, HEAT_PARAMS)
-        res.check("C2 缺授权+精确失效：qa9101 热力图 403（权限未被放宽）",
+        r = api(t11, HEATMAP_USER, HEAT_USER_PARAMS)
+        res.check("C2 缺 3043 授权+精确失效：9112 查看 9107 热力图 403（未放宽团队查看）",
                   r.get("http") == 403 or r.get("code") == 403,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
-        # 热缓存因果：403 调用已用「缺 9151」的角色集填充 menu_role_ids 缓存。
-        # 仅恢复数据库授权、不失效缓存时仍必须 403；这样后续 200 只能由精确失效解释。
-        sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) VALUES "
-            "(9151,3040,'qa',1),(9151,25702,'qa',1),(9151,25703,'qa',1);")
-        r = api(t1, HEATMAP, HEAT_PARAMS)
-        res.check("C2 热缓存因果：仅恢复数据库授权、不失效缓存时仍 403",
+        # 热缓存因果：403 调用已用「缺 3043」的角色集填充菜单-角色缓存。
+        # 仅恢复数据库授权、不失效缓存时仍必须 403；后续 200 只能由精确失效解释。
+        sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) VALUES (9161,3043,'qa',1);")
+        r = api(t11, HEATMAP_USER, HEAT_USER_PARAMS)
+        res.check("C2 热缓存因果：仅恢复 DB 授权、不失效缓存时仍 403",
                   r.get("http") == 403 or r.get("code") == 403,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
         # Real fixture (SQL seed + targeted eviction) must repair the warm cache.
         run_fixture()
+        r = api(t11, HEATMAP_USER, HEAT_USER_PARAMS)
+        res.check("C2 fixture 精确失效后 9112 查看 9107 热力图 200", r.get("http") == 200 and r.get("code") == 0,
+                  "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
         r = api(t1, HEATMAP, HEAT_PARAMS)
         res.check("C2 fixture 精确失效后 qa9101 热力图 200", r.get("http") == 200 and r.get("code") == 0,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")

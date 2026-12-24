@@ -8,7 +8,7 @@
  *   FORAY_UI_URL=http://127.0.0.1:18080 FORAY_API_URL=http://127.0.0.1:48080 \
  *   QA_EVIDENCE_DIR=artifacts/qa/phase3/browser \
  *   node docker/verify/qa/phase3/browser/phase3.mjs --scenarios=full
- * 场景：full|matrix|states|finance-ui|attendance-ui|print|a11y|refresh
+ * 场景：full|matrix|states|finance-ui|finance-actions|attendance-ui|print|a11y|refresh
  * 退出码：0 通过；1 断言失败；2 环境未就绪。
  */
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
@@ -76,6 +76,146 @@ function resolveRoute(route) {
   return route.replace('{leave_day}', m.attendanceCalendar?.leave_day || m.leave_day || '')
 }
 
+const API_URL = (process.env.FORAY_API_URL || `http://127.0.0.1:${process.env.FORAY_SERVER_PORT || '48080'}`).replace(/\/+$/, '')
+const SHANGHAI_TZ = 'Asia/Shanghai'
+function shDate(ms) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: SHANGHAI_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms))
+  const by = Object.fromEntries(parts.map((p) => [p.type, p.value]))
+  return `${by.year}-${by.month}-${by.day}`
+}
+function shanghaiToday() { return shDate(Date.now()) }
+function shanghaiNextDay(dateStr) { return shDate(new Date(`${dateStr}T12:00:00+08:00`).getTime() + 86400000) }
+function getPath(obj, path) { return path.split('.').reduce((o, k) => (o === null || o === undefined ? undefined : o[k]), obj) }
+const apiTokenCache = new Map()
+async function apiLogin(user) {
+  if (apiTokenCache.has(user)) return apiTokenCache.get(user)
+  const r = await apiCall('POST', '/admin-api/system/auth/login', null, { body: { username: user, password: PASSWORD } })
+  const token = r?.data?.accessToken
+  if (r?.code !== 0 || !token) throw new Error(`API login ${user} failed: http=${r?.http} code=${r?.code} msg=${r?.msg}`)
+  apiTokenCache.set(user, token)
+  return token
+}
+async function apiCall(method, path, token, { params, body, idem } = {}) {
+  const qs = params ? '?' + new URLSearchParams(params).toString() : ''
+  const headers = { 'tenant-id': '1', 'Content-Type': 'application/json' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  if (idem) headers['Idempotency-Key'] = idem
+  const res = await fetch(`${API_URL}${path}${qs}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  let data = null
+  try { data = await res.json() } catch { /* non-json */ }
+  return { http: res.status, code: data?.code, msg: data?.msg, data: data?.data }
+}
+async function apiWait(fn, pred, timeout = 10000) {
+  let last
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    last = await fn()
+    if (pred(last)) return last
+    await sleep(300)
+  }
+  return last
+}
+async function fillField(testid, value) {
+  const selector = `[data-testid="${testid}"]`
+  const result = await page.eval(`(() => {
+    const root = document.querySelector(${JSON.stringify(selector)});
+    if (!root) return 'missing';
+    const el = root.matches('input,textarea,select') ? root : root.querySelector('input,textarea,select');
+    if (!el) return 'missing-control';
+    if (el.disabled) return 'disabled';
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+      : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    el.focus();
+    if (setter) setter.call(el, ${JSON.stringify(String(value))}); else el.value = ${JSON.stringify(String(value))};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'filled';
+  })()`)
+  if (result !== 'filled') throw new Error(`填写失败（${result}）：${selector}`)
+}
+async function clickTestId(testid) {
+  const selector = `[data-testid="${testid}"]`
+  const result = await page.eval(`(() => {
+    const visible = (el) => { const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+    const nodes = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
+    const el = nodes.find(visible) || nodes[0];
+    if (!el) return 'missing';
+    const target = el.matches('input[type="radio"],input[type="checkbox"]') && !visible(el) ? (el.closest('label') || el) : el;
+    if (target.disabled) return 'disabled';
+    target.scrollIntoView({ block: 'center' });
+    target.click();
+    return 'clicked';
+  })()`)
+  if (result !== 'clicked') throw new Error(`点击失败（${result}）：${selector}`)
+}
+async function selectOption(testid, { value, label }) {
+  const selector = `[data-testid="${testid}"]`
+  const first = await page.eval(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return 'missing';
+    if (el.tagName === 'SELECT') {
+      const wanted = ${JSON.stringify(String(value))};
+      const text = ${JSON.stringify(label || '')};
+      const opt = Array.from(el.options).find((o) => o.value === wanted || (text && (o.textContent || '').includes(text)));
+      if (!opt) return 'option-missing:' + Array.from(el.options).map((o) => o.value + ':' + (o.textContent || '').trim()).join('|');
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+      el.focus();
+      if (setter) setter.call(el, opt.value); else el.value = opt.value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return 'selected';
+    }
+    const trigger = el.matches('input') ? el : (el.querySelector('input, .el-select__wrapper') || el);
+    trigger.scrollIntoView({ block: 'center' });
+    trigger.click();
+    return 'opened';
+  })()`)
+  if (first === 'selected') return
+  if (first === 'missing' || first.startsWith('option-missing')) throw new Error(`下拉选择失败（${first}）：${selector}`)
+  await sleep(350)
+  const picked = await page.eval(`(() => {
+    const visible = (el) => { const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+    const items = Array.from(document.querySelectorAll('.el-select-dropdown__item, [role="option"], [data-testid^="purchase-application-option-"]')).filter(visible);
+    const wantedTestid = ${JSON.stringify('purchase-application-option-' + value)};
+    const wantedValue = ${JSON.stringify(String(value))};
+    const text = ${JSON.stringify(label || '')};
+    const el = items.find((x) => x.getAttribute('data-testid') === wantedTestid || x.getAttribute('data-value') === wantedValue
+      || (text && (x.textContent || '').includes(text)));
+    if (!el) return 'option-missing:' + items.map((x) => (x.textContent || '').trim()).slice(0, 8).join('|');
+    el.scrollIntoView({ block: 'center' });
+    el.click();
+    return 'selected';
+  })()`)
+  if (picked !== 'selected') throw new Error(`下拉选择失败（${picked}）：${selector}`)
+  await sleep(250)
+}
+async function clickRowAction(rowText, buttonText) {
+  const attempt = () => page.eval(`(() => {
+    const rows = Array.from(document.querySelectorAll('.el-table__row'));
+    const row = rows.find((r) => (r.innerText || '').includes(${JSON.stringify(rowText)}));
+    if (!row) return 'row-missing';
+    const btn = Array.from(row.querySelectorAll('button, a')).find((b) => (b.innerText || '').trim().includes(${JSON.stringify(buttonText)}));
+    if (!btn) return 'button-missing';
+    btn.scrollIntoView({ block: 'center' });
+    btn.click();
+    return 'clicked';
+  })()`)
+  for (let pageNo = 0; pageNo < 20; pageNo++) {
+    const result = await attempt()
+    if (result !== 'row-missing') return result
+    const advanced = await page.eval(`(() => {
+      const btn = document.querySelector('.el-pagination .btn-next');
+      if (!btn || btn.disabled || btn.classList.contains('disabled')) return false;
+      btn.click(); return true;
+    })()`)
+    if (!advanced) return 'row-missing'
+    await sleep(450)
+    try { await page.waitSettled({ quietMs: 300, timeout: 6000 }) } catch { await sleep(500) }
+  }
+  return 'row-missing'
+}
+
 const viewports = MANIFEST.viewports
 const pagesByKey = Object.fromEntries(MANIFEST.pages.map((p) => [p.key, p]))
 
@@ -123,6 +263,13 @@ async function openPage(def, { theme = 'light', vp = { key: '1366', width: 1366,
   await page.goto(route)
   await sleep(350)
   if (def.actionText) {
+    // 入口可能来自异步加载的列表行（如财务台账「登记归还」），先等可见入口出现再点击。
+    try {
+      await page.waitFor(`Array.from(document.querySelectorAll('button, a')).some((e) => {
+        const st = getComputedStyle(e); const r = e.getBoundingClientRect();
+        return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0 && (e.textContent || '').includes(${JSON.stringify(def.actionText)});
+      })`, { timeout: 12000, label: `${def.key} 入口「${def.actionText}」` })
+    } catch { /* 下面 check 会给出 missing 断言 */ }
     const act = await page.eval(`(() => {
       const wanted = ${JSON.stringify(def.actionText)};
       const el = Array.from(document.querySelectorAll('button, a')).find((e) => {
@@ -210,7 +357,9 @@ async function scanCopy(def, vpKey) {
 }
 
 async function checkConsole(def, vpKey) {
-  const errors = page.consoleEntries.filter((e) => e.type === 'error' || e.type === 'browser-error').map((e) => e.text.slice(0, 200))
+  // 浏览器会自动请求 /favicon.ico；项目仓库本身没有该静态文件，此 404 不是页面错误。
+  const faviconNoise = (e) => /Failed to load resource: the server responded with a status of 404 \(Not Found\) \([^)]*\/favicon\.ico\)/.test(e.text || '')
+  const errors = page.consoleEntries.filter((e) => (e.type === 'error' || e.type === 'browser-error') && !faviconNoise(e)).map((e) => e.text.slice(0, 200))
   const exceptions = page.exceptions.map((e) => e.text.slice(0, 200))
   check(`${def.key} 无未捕获异常 (${vpKey})`, exceptions.length === 0, exceptions.slice(0, 3))
   check(`${def.key} console 无 error (${vpKey})`, errors.length === 0, errors.slice(0, 3))
@@ -285,6 +434,257 @@ async function runFinanceUi() {
     check(`${def.key} 金额两位小数或空态`, /(¥|￥)\s*\d[\d,]*(\.\d{2})?|\d+\.\d{2}|暂无|没有数据|无数据/.test(text), text.slice(0, 120))
     check(`${def.key} 无接口/模板泄漏`, !/admin-api|\/foray\/|\{\{|undefined|NaN/.test(text), text.slice(0, 120))
   }
+}
+
+async function openProcurementDetail(appNo, role = 'qa9102') {
+  const vp = viewports.find((v) => v.key === '1366')
+  await openPage({ ...pagesByKey['procurement-list'], role }, { theme: 'light', vp })
+  await page.waitFor(`document.querySelectorAll('.el-table__row').length > 0`, { timeout: PRINT_LIST_WAIT_MS, label: '采购列表就绪' })
+  const opened = await page.eval(`(() => {
+    const rows = Array.from(document.querySelectorAll('.el-table__row'));
+    const row = rows.find((r) => (r.innerText || '').includes(${JSON.stringify(appNo)}));
+    if (!row) return 'row-missing';
+    row.scrollIntoView({ block: 'center' });
+    row.click();
+    return 'clicked';
+  })()`)
+  check(`采购列表含合成单 ${appNo} 并打开详情`, opened === 'clicked', opened)
+  if (opened !== 'clicked') return false
+  await page.waitFor(`!!document.querySelector('.pdetail__body')`, { timeout: PRINT_DETAIL_WAIT_MS, label: '采购详情抽屉打开' })
+  await sleep(500)
+  try { await page.waitSettled({ quietMs: 450, timeout: 10000 }) } catch { await sleep(600) }
+  return true
+}
+
+async function fillPurchaseForm({ actualAmount, date, payMethod, rows, remark = '' }) {
+  await page.waitFor(`!!document.querySelector('[data-testid="purchase-actual-amount"]')`, { timeout: 8000, label: '采购登记表单出现' })
+  await fillField('purchase-actual-amount', actualAmount)
+  await fillField('purchase-date', date)
+  if (remark) await fillField('purchase-remark', remark)
+  await clickTestId(`purchase-pay-method-${payMethod}`)
+  await sleep(300)
+  const rowCount = async () => Number(await page.eval(`document.querySelectorAll('[data-testid^="purchase-payment-amount-"]').length`))
+  let guard = 0
+  while (await rowCount() < rows.length && guard++ < 8) { await clickTestId('purchase-add-payment'); await sleep(250) }
+  guard = 0
+  while (await rowCount() > rows.length && guard++ < 8) {
+    const n = (await rowCount()) - 1
+    await clickTestId(`purchase-payment-remove-${n}`)
+    await sleep(250)
+  }
+  check(`采购表单支付行数=${rows.length}`, (await rowCount()) === rows.length, await rowCount())
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    await selectOption(`purchase-payment-source-${i}`, { value: r.source, label: r.source })
+    if (r.source === 'PERSONAL') await selectOption(`purchase-payment-payer-${i}`, { value: String(r.payer), label: r.payerLabel })
+    await fillField(`purchase-payment-amount-${i}`, r.amount)
+  }
+}
+
+function registerCaptureHook(store) {
+  return net.hook(
+    (url, method) => method === 'POST' && url.includes('/foray/procurement/purchase/register'),
+    (url, method, paused) => {
+      const headers = paused.request?.headers || {}
+      store.value = { url, headers, postData: paused.request?.postData || '' }
+      return { continue: true }
+    },
+  )
+}
+
+function idemHeader(headers) {
+  const hit = Object.entries(headers || {}).find(([k]) => k.toLowerCase() === 'idempotency-key')
+  return hit ? hit[1] : null
+}
+
+async function closePurchaseDialog() {
+  const open = await page.eval(`(() => {
+    const el = document.querySelector('[data-testid="purchase-register-dialog"]');
+    if (!el) return false;
+    const st = getComputedStyle(el); const r = el.getBoundingClientRect();
+    return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+  })()`)
+  if (!open) return
+  try { await clickTestId('purchase-cancel') } catch {
+    await page.eval(`(() => { const b = document.querySelector('.el-dialog__headerbtn'); if (b) b.click() })()`)
+  }
+  await sleep(500)
+}
+
+async function runFinanceActions() {
+  current.scenario = 'finance-actions'
+  const vp = viewports.find((v) => v.key === '1366')
+  const m = meta()
+  const fin = m.browserFinance
+  if (!fin || !fin.approved || !fin.paid || !fin.purchaseNo || !fin.payments?.length) {
+    check('browserFinance 合成夹具存在（已审批采购/已付款待归还行）', false, fin || null)
+    return
+  }
+  const approvedId = fin.approved.id
+  const approvedNo = fin.approved.applicationNo
+  const today = shanghaiToday()
+  const tokenApp = await apiLogin('qa9101')
+  const tokenFin = await apiLogin('qa9104')
+  const purchaseTotal = async (token, appId) => {
+    const r = await apiCall('GET', '/admin-api/foray/procurement/purchase/page', token, { params: { applicationId: String(appId), pageNo: '1', pageSize: '20' } })
+    return r?.code === 0 ? Number(r.data?.total || 0) : -1
+  }
+  const purchaseList = async (token, appId) => {
+    const r = await apiCall('GET', '/admin-api/foray/procurement/purchase/page', token, { params: { applicationId: String(appId), pageNo: '1', pageSize: '20' } })
+    return r?.code === 0 ? r.data : null
+  }
+
+  // 1) 真实详情入口：qa9101（申请人，有登记权限）打开已审批单，点“登记采购”直接出表单（无旧 confirm）。
+  const detailOpened = await openProcurementDetail(approvedNo, 'qa9101')
+  if (!detailOpened) return
+  const beforeText = await page.eval(`document.querySelector('.pdetail__body')?.innerText || ''`)
+  check('详情展示已审批合成单', /已审批|待采购|登记采购/.test(beforeText) && beforeText.includes(approvedNo), beforeText.slice(0, 200))
+  const action = await page.eval(`(() => {
+    const btns = Array.from(document.querySelectorAll('.pdetail__body button, .pdetail__actions button, [data-testid="purchase-register-action"]'));
+    const el = btns.find((b) => b.getAttribute('data-testid') === 'purchase-register-action' || (b.innerText || '').trim() === '登记采购');
+    if (!el) return 'missing';
+    el.scrollIntoView({ block: 'center' }); el.click(); return 'clicked';
+  })()`)
+  check('详情「登记采购」动作存在并点击', action === 'clicked', action)
+  if (action !== 'clicked') return
+  await sleep(250)
+  const confirmBox = await page.eval(`!!document.querySelector('.el-message-box')`)
+  check('登记采购不再弹旧 confirm，直接显示表单', !confirmBox, { confirmBox })
+  await page.waitFor(`!!document.querySelector('[data-testid="purchase-register-dialog"]') && !!document.querySelector('[data-testid="purchase-actual-amount"]')`, { timeout: 8000, label: '登记采购弹窗与表单' })
+  const defaults = await page.eval(`(() => {
+    const val = (id) => { const r = document.querySelector('[data-testid="' + id + '"]'); if (!r) return null; const el = r.matches('input,textarea,select') ? r : r.querySelector('input,textarea,select'); return el ? el.value : null; };
+    return { actual: val('purchase-actual-amount'), date: val('purchase-date'), rows: document.querySelectorAll('[data-testid^="purchase-payment-amount-"]').length };
+  })()`)
+  check('详情表单默认实际金额=3000.00', Math.abs(Number(defaults.actual) - 3000) < 0.001, defaults.actual)
+  check('详情表单默认采购日期=上海今天', defaults.date === today, { date: defaults.date, today })
+  check('详情表单默认至少 1 条支付行', defaults.rows >= 1, defaults.rows)
+
+  const rows = [
+    { source: 'PERSONAL', payer: 9101, payerLabel: fin.payerNames?.['9101'] || 'QA7申请人', amount: '800.00' },
+    { source: 'PERSONAL', payer: 9102, payerLabel: fin.payerNames?.['9102'] || 'QA7成员甲', amount: '380.00' },
+    { source: 'PUBLIC', amount: '200.00' },
+  ]
+  await fillPurchaseForm({ actualAmount: '1380.00', date: today, payMethod: 'MIXED', rows, remark: 'QA7 browser first registration (synthetic)' })
+  const cap1 = { value: null }
+  const off1 = registerCaptureHook(cap1)
+  let submitErr1 = null
+  try {
+    await clickTestId('purchase-submit')
+    await page.waitFor(`document.body.innerText.includes('已登记采购，支付记录已写入资金台账。')`, { timeout: 20000, label: '登记采购成功提示' })
+  } catch (e) { submitErr1 = e instanceof Error ? e.message : String(e) } finally { off1() }
+  check('首次登记提交成功提示', !submitErr1, submitErr1 || 'ok')
+  try { await page.waitSettled({ quietMs: 450, timeout: 10000 }) } catch { await sleep(600) }
+  if (submitErr1) return
+  const capBody1 = cap1.value ? JSON.parse(cap1.value.postData || '{}') : null
+  const idem1 = cap1.value ? idemHeader(cap1.value.headers) : null
+  check('首次登记请求捕获 Idempotency-Key', Boolean(cap1.value && idem1), cap1.value ? { hasIdem: Boolean(idem1), body: capBody1 && { applicationId: capBody1.applicationId, actualAmount: capBody1.actualAmount, payMethod: capBody1.payMethod, payments: (capBody1.payments || []).length } } : 'no-capture')
+  check('首次登记请求体为 MIXED 3 行 1380', Boolean(capBody1) && String(capBody1.applicationId) === String(approvedId)
+    && Math.abs(Number(capBody1.actualAmount) - 1380) < 0.001 && capBody1.payMethod === 'MIXED'
+    && (capBody1.payments || []).length === 3
+    && Math.abs((capBody1.payments || []).reduce((s, p) => s + Number(p.amount), 0) - 1380) < 0.001, capBody1)
+  const firstData = await apiWait(() => purchaseList(tokenApp, approvedId), (d) => d && Number(d.total) >= 1)
+  check('首次登记后 API 落账 1 条购买/3 条支付', Number(firstData?.total) === 1 && (firstData?.list?.[0]?.payments || []).length === 3, firstData && { total: firstData.total, payments: firstData.list?.[0]?.payments?.length })
+  const after1 = await purchaseTotal(tokenApp, approvedId)
+  // 同 key 重放：第一次请求已消费 UI 生成的 key，用同一 key 重放必须幂等（成功且不新增）。
+  const replaySameKey = await apiCall('POST', '/admin-api/foray/procurement/purchase/register', tokenApp, { body: capBody1, idem: idem1 })
+  check('首次请求同 Idempotency-Key 重放幂等', replaySameKey?.code === 0, replaySameKey)
+  const afterReplay = await purchaseTotal(tokenApp, approvedId)
+  check('幂等重放后仍只有 1 条购买', afterReplay === 1 && after1 === 1, { after1, after2: afterReplay, replayCode: replaySameKey?.code })
+  await closePurchaseDialog()
+
+  // 2) 资金台账顶层入口：qa9104（财务角色）看到「登记支付」入口，选同一张已审批单再登记第二笔 1380。
+  //    UI 以角色区分文案：非财务=登记采购 / 财务=登记支付，两者打开同一个真实登记表单。
+  await ensureRole('qa9104')
+  await page.goto('/procurement?tab=finance')
+  await sleep(900)
+  try { await page.waitSettled({ quietMs: 450, timeout: 12000 }); } catch { await sleep(600) }
+  const entryVisible = await page.eval(`(() => { const el = document.querySelector('[data-testid="payment-register-entry"]'); return !!el && !!el.offsetParent; })()`)
+  check('资金页顶层「登记支付」入口可见（财务角色）', entryVisible, entryVisible)
+  if (entryVisible) {
+    await clickTestId('payment-register-entry')
+    await page.waitFor(`!!document.querySelector('[data-testid="purchase-register-dialog"]')`, { timeout: 8000, label: '资金页登记采购弹窗' })
+    await page.waitFor(`!!document.querySelector('[data-testid="purchase-application-option-${approvedId}"]')`, { timeout: 12000, label: '可登记申请选项加载' })
+    await selectOption('purchase-application-select', { value: approvedId, label: approvedNo })
+    await page.waitFor(`!!document.querySelector('[data-testid="purchase-actual-amount"]')`, { timeout: 8000, label: '选定申请后显示表单' })
+    await fillPurchaseForm({
+      actualAmount: '1380.00', date: today, payMethod: 'MIXED',
+      rows: [
+        { source: 'PERSONAL', payer: 9101, payerLabel: fin.payerNames?.['9101'] || 'QA7申请人', amount: '800.00' },
+        { source: 'PERSONAL', payer: 9102, payerLabel: fin.payerNames?.['9102'] || 'QA7成员甲', amount: '380.00' },
+        { source: 'PUBLIC', amount: '100.00' },
+      ],
+      remark: 'QA7 browser invalid split (synthetic)',
+    })
+    let invalidClicked = true
+    const capInvalid = { value: null }
+    const offInvalid = registerCaptureHook(capInvalid)
+    try { await clickTestId('purchase-submit') } catch { invalidClicked = false }
+    let invalidError = ''
+    if (invalidClicked) {
+      try {
+        await page.waitFor(`(() => { const el = document.querySelector('[data-testid="purchase-register-error"]'); return !!el && (el.innerText || el.textContent || '').trim().length > 0; })()`, { timeout: 6000, label: '采购登记错误提示' })
+        invalidError = await page.eval(`document.querySelector('[data-testid="purchase-register-error"]')?.innerText || ''`)
+      } catch { invalidError = '' }
+    }
+    await sleep(700)
+    offInvalid()
+    const afterInvalid = await purchaseTotal(tokenFin, approvedId)
+    check('金额不平被拒（表单保留且不落账）', afterInvalid === 1 && (invalidClicked ? invalidError.trim().length > 0 : true),
+      { clicked: invalidClicked, error: invalidError, total: afterInvalid, dialog: await page.eval(`!!document.querySelector('[data-testid="purchase-register-dialog"]')`) })
+    await fillField('purchase-payment-amount-2', '200.00')
+    const cap2 = { value: null }
+    const off2 = registerCaptureHook(cap2)
+    try {
+      await clickTestId('purchase-submit')
+      await page.waitFor(`document.body.innerText.includes('已登记采购，支付记录已写入资金台账。')`, { timeout: 20000, label: '第二次登记成功提示' })
+    } catch (e) { check('第二次登记提交成功', false, e instanceof Error ? e.message : String(e)) } finally { off2() }
+    try { await page.waitSettled({ quietMs: 450, timeout: 10000 }) } catch { await sleep(600) }
+    const capBody2 = cap2.value ? JSON.parse(cap2.value.postData || '{}') : null
+    const idem2 = cap2.value ? idemHeader(cap2.value.headers) : null
+    check('第二次登记生成新 Idempotency-Key', Boolean(idem2 && idem2 !== idem1), { idem1: Boolean(idem1), idem2: Boolean(idem2) })
+    const secondData = await apiWait(() => purchaseList(tokenFin, approvedId), (d) => d && Number(d.total) >= 2)
+    check('同单第二次登记 1380 落账（API 共 2 条/6 条支付）', Number(secondData?.total) === 2 && (secondData?.list || []).reduce((s, p) => s + ((p.payments || []).length), 0) === 6,
+      secondData && { total: secondData.total, payments: (secondData.list || []).reduce((s, p) => s + ((p.payments || []).length), 0) })
+    check('第二次登记请求体正确', Boolean(capBody2) && Math.abs(Number(capBody2.actualAmount) - 1380) < 0.001 && (capBody2.payments || []).length === 3, capBody2)
+    await closePurchaseDialog()
+  }
+
+  // 3) 资金台账真实待归还行：qa9104 对 seed 采购行点“登记归还”，prompt 填 100，API 校验待确认/待归还。
+  await ensureRole('qa9104')
+  await page.goto('/procurement?tab=finance')
+  await sleep(900)
+  try { await page.waitSettled({ quietMs: 450, timeout: 12000 }) } catch { await sleep(600) }
+  const repayClick = await clickRowAction(fin.purchaseNo, '登记归还')
+  check(`资金台账含待归还行 ${fin.purchaseNo} 且“登记归还”可点`, repayClick === 'clicked', repayClick)
+  if (repayClick === 'clicked') {
+    await page.waitFor(`!!document.querySelector('.el-message-box')`, { timeout: 8000, label: '登记归还弹窗' })
+    const title = await page.eval(`document.querySelector('.el-message-box__title')?.innerText || ''`)
+    check('归还弹窗 title 为「登记归还」', title.includes('登记归还'), title)
+    await page.fill('.el-message-box__input input', '100')
+    await page.eval(`(() => { const b = document.querySelector('.el-message-box__btns .el-button--primary'); if (b) b.click() })()`)
+    try {
+      await page.waitFor(`document.body.innerText.includes('已登记，待付款人确认到账。')`, { timeout: 12000, label: '登记归还成功提示' })
+      check('登记归还成功提示', true)
+    } catch (e) { check('登记归还成功提示', false, e instanceof Error ? e.message : String(e)) }
+    try { await page.waitSettled({ quietMs: 450, timeout: 10000 }) } catch { await sleep(600) }
+    const paymentId = fin.payments[0]?.id
+    const adv = await apiWait(() => apiCall('GET', '/admin-api/foray/procurement/advance/get', tokenFin, { params: { paymentId: String(paymentId) } }),
+      (r) => r?.code === 0 && Math.abs(Number(r.data?.pendingConfirmAmount) - 100) < 0.001)
+    // 登记归还后资金进入待确认；确认前 outstanding（净待归还）仍为原净额 800。
+    check('归还 100 后 API 待确认=100/待归还=800', adv?.code === 0 && Math.abs(Number(adv.data?.pendingConfirmAmount) - 100) < 0.001 && Math.abs(Number(adv.data?.outstandingAmount) - 800) < 0.001,
+      adv && { code: adv.code, pending: adv.data?.pendingConfirmAmount, outstanding: adv.data?.outstandingAmount, paymentId })
+  }
+
+  // 4) 拒绝反例：非申请人/非财务角色 qa9113 调用登记接口被拒，不产生新购买。
+  const tokenNo = await apiLogin('qa9113')
+  const beforeDeny = await purchaseTotal(tokenFin, approvedId)
+  const deny = await apiCall('POST', '/admin-api/foray/procurement/purchase/register', tokenNo, {
+    idem: `qa7-deny-${Date.now()}`,
+    body: { applicationId: approvedId, actualAmount: '1380.00', purchaserUserId: 9101, purchaseDate: today, payMethod: 'MIXED', payments: [{ sourceType: 'PERSONAL', payerUserId: 9101, amount: '1380.00' }] },
+  })
+  const afterDeny = await purchaseTotal(tokenFin, approvedId)
+  check('无权角色登记被拒（非 0 业务码/非 2xx 且不落账）', deny.http >= 400 || deny.code !== 0, { http: deny.http, code: deny.code, msg: deny.msg })
+  check('无权登记不改变购买数', afterDeny === beforeDeny, { beforeDeny, afterDeny })
 }
 
 async function runAttendanceUi() {
@@ -439,7 +839,8 @@ async function runPrint() {
   current.scenario = 'print'
   const vp = viewports.find((v) => v.key === '1366')
   for (const target of MANIFEST.printTargets) {
-    const def = pagesByKey[target.page]
+    const baseDef = pagesByKey[target.page]
+    const def = target.pageOverride ? { ...baseDef, ...target.pageOverride } : baseDef
     current.page = target.page; current.vp = '1366'
     try {
       await openPage(def, { theme: 'light', vp })
@@ -519,6 +920,13 @@ async function runPrint() {
       check(`${target.label} 打印媒体页面正文可见`, info.bodyTextLen >= 20, { bodyTextLen: info.bodyTextLen, bodyText: bodyText.slice(0, 160) })
       check(`${target.label} 打印正文含真实业务内容`, new RegExp(target.bodyPattern).test(bodyText), bodyText.slice(0, 240))
       check(`${target.label} 打印隐藏 .no-print`, info.visibleNoPrint === 0, { visibleNoPrint: info.visibleNoPrint })
+      if (target.fixtureMustInclude?.length) {
+        const missing = target.fixtureMustInclude.filter((p) => {
+          const v = getPath(meta(), p)
+          return v === undefined || v === null || String(v).trim() === '' || !bodyText.includes(String(v))
+        })
+        check(`${target.label} 打印正文含真实资金行字段（采购单号/付款人/金额）`, missing.length === 0, { missing, values: target.fixtureMustInclude.map((p) => getPath(meta(), p)) })
+      }
       check(`${target.label} 打印白底`, /rgb\(255,\s*255,\s*255\)|rgba\(255,\s*255,\s*255/i.test(info.bg), info.bg)
       const png = shot(`print-${target.key}.png`)
       try { await page.screenshot(png, { fullPage: true }) } catch { /* ignore */ }
@@ -539,6 +947,13 @@ async function runPrint() {
         const compact = pdfText.replace(/\s+/g, '')
         const pdfOk = compact.length >= 20 && new RegExp(target.pdfPattern).test(pdfText)
         check(`${target.label} 真实 PDF 正文非空且含业务内容`, pdfOk, { chars: compact.length, sample: pdfText.replace(/\s+/g, ' ').slice(0, 240) })
+        if (target.fixtureMustInclude?.length) {
+          const missingPdf = target.fixtureMustInclude.filter((p) => {
+            const v = getPath(meta(), p)
+            return v === undefined || v === null || String(v).trim() === '' || !compact.includes(String(v).replace(/\s+/g, ''))
+          })
+          check(`${target.label} 真实 PDF 含实际资金行字段（采购单号/付款人/金额）`, missingPdf.length === 0, missingPdf)
+        }
       } catch (e) { check(`${target.label} 生成 PDF`, false, String(e)) }
     } catch (e) {
       check(`${target.label} 打印场景执行`, false, String(e).slice(0, 300))
@@ -561,17 +976,26 @@ async function runRefresh() {
   await sleep(1200)
   check('显式 foray:data-changed 立即触发重取', count() > before, { before, after: count() })
   // 跨标签：第二个页面写 storage 信号，第一页应重取；storage 值只含域与失效标识
-  const { sessionId: sid2 } = await attachPage(chrome.conn, { width: 1366, height: 768 })
+  // 注意：新开 target 会把第一页推到后台（visibilityState=hidden），而 refreshBus 在隐藏页只挂起不请求；
+  // 这里必须先把第一页 bringToFront，才是「可见页 + 跨标签 storage」场景。
+  const { targetId: tab2Target, sessionId: sid2 } = await attachPage(chrome.conn, { width: 1366, height: 768 })
   page2 = new Page(chrome.conn, sid2, { baseUrl: UI_URL, timeoutMs: TIMEOUT_MS, log })
   await page2.init()
   await page2.goto('/overview')
   await sleep(1200)
+  await page.conn.send('Page.bringToFront', {}, page.sessionId)
+  await sleep(300)
+  const tabVisibility = await page.eval('document.visibilityState')
   const beforeTab = count()
   await page2.eval(`localStorage.setItem('foray:data-changed', JSON.stringify({ domain: 'finance', at: Date.now(), nonce: 'qa7' }))`)
   await sleep(1200)
-  check('跨标签 storage 信号触发重取（≤200ms 目标）', count() > beforeTab, { beforeTab, after: count() })
+  check('跨标签 storage 信号触发重取（≤200ms 目标）', count() > beforeTab, { visibility: tabVisibility, beforeTab, after: count() })
   const stored = await page2.eval(`localStorage.getItem('foray:data-changed')`)
   check('跨标签信号不携带资金/凭证数据', !/amount|money|token|password|cookie|Bearer|¥|￥/i.test(stored || ''), stored)
+  await chrome.conn.send('Target.closeTarget', { targetId: tab2Target }).catch(() => {})
+  page2 = null
+  await page.conn.send('Page.bringToFront', {}, page.sessionId)
+  await sleep(300)
   // 失败保留旧值：拦截全部 API 失败后触发刷新，旧内容仍在
   const oldText = await page.eval(`document.body.innerText`)
   net.clear()
@@ -581,20 +1005,102 @@ async function runRefresh() {
   const newText = await page.eval(`document.body.innerText`)
   check('刷新失败保留旧值（不清空页面）', oldText.trim().length > 50 && newText.trim().length >= oldText.trim().length * 0.6, { oldLen: oldText.length, newLen: newText.length })
   net.clear()
+
+  // 隐藏页：visibilityState=hidden 时显式事件只挂起，不请求；转可见后补取。
+  await openPage(def, { theme: 'light', vp })
+  const hiddenBase = count()
+  await page.eval(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); })()`)
+  await page.eval(`window.dispatchEvent(new CustomEvent('foray:data-changed', { detail: { domain: 'finance', at: Date.now(), reason: 'qa-hidden' } }))`)
+  await sleep(1200)
+  check('隐藏页暂停：显式事件不触发请求', count() === hiddenBase, { before: hiddenBase, after: count() })
+  await page.eval(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); document.dispatchEvent(new Event('visibilitychange')); })()`)
+  const hiddenDeadline = Date.now() + 8000
+  while (count() <= hiddenBase && Date.now() < hiddenDeadline) await sleep(200)
+  check('转可见后补取隐藏期间的显式事件', count() > hiddenBase, { before: hiddenBase, after: count() })
+  await page.eval(`(() => { try { delete document.visibilityState } catch (e) {} })()`).catch(() => {})
+  await sleep(800)
+
+  // in-flight：第一次重取挂起时第二次事件只标 dirty；放行后必须补取第二次（不并发）。
+  await openPage(def, { theme: 'light', vp })
+  const advanceHits = () => page.requests.filter((r) => r.url.includes('/admin-api/') && r.url.includes('/advance/my-summary')).length
+  const advBase = advanceHits()
+  let releaseGate
+  const gate = new Promise((resolve) => { releaseGate = resolve })
+  let firstSeenResolve
+  const firstSeen = new Promise((resolve) => { firstSeenResolve = resolve })
+  let delayedOnce = false
+  const offInflight = net.hook(
+    (url, method) => method === 'GET' && url.includes('/advance/my-summary'),
+    async () => {
+      if (!delayedOnce) { delayedOnce = true; firstSeenResolve(); await gate }
+      return { continue: true }
+    },
+  )
+  await page.eval(`window.dispatchEvent(new CustomEvent('foray:data-changed', { detail: { domain: 'finance', at: Date.now(), reason: 'qa-inflight' } }))`)
+  const inflightEntered = await Promise.race([firstSeen.then(() => true), sleep(4000).then(() => false)])
+  check('in-flight：首次重取请求进入挂起', inflightEntered, { advBase })
+  const advDuring = advanceHits()
+  await page.eval(`window.dispatchEvent(new CustomEvent('foray:data-changed', { detail: { domain: 'finance', at: Date.now(), reason: 'qa-inflight-dirty' } }))`)
+  await sleep(600)
+  check('in-flight 期间只标 dirty，不并发第二请求', advanceHits() === advDuring, { during: advDuring, now: advanceHits() })
+  releaseGate()
+  let inflightCaught = false
+  const inflightDeadline = Date.now() + 10000
+  while (Date.now() < inflightDeadline) { if (advanceHits() >= advBase + 2) { inflightCaught = true; break } await sleep(200) }
+  check('in-flight 结束后补取第二次', inflightCaught, { advBase, final: advanceHits() })
+  offInflight()
+  net.clear()
+  await sleep(600)
+
+  // 上海午夜：页面时钟模拟上海 23:59:50，10 秒后跨到次日；首页必须强制重取。
+  const shToday = shanghaiToday()
+  const shNext = shanghaiNextDay(shToday)
+  const fakeBaseIso = new Date(`${shToday}T23:59:50+08:00`).toISOString()
+  const midInit = await page.addInitScript(`(() => {
+    const RealDate = Date; const realBase = RealDate.now(); const fakeBase = RealDate.parse(${JSON.stringify(fakeBaseIso)});
+    class FakeDate extends RealDate {
+      constructor(...args) { if (args.length === 0) super(fakeBase + (RealDate.now() - realBase)); else super(...args); }
+      static now() { return fakeBase + (RealDate.now() - realBase); }
+    }
+    window.Date = FakeDate;
+  })()`)
+  let midnightOk = false
+  let dateNow = ''
+  let midBase = 0
+  let midAfter = 0
+  try {
+    await page.goto('/overview')
+    await sleep(1200)
+    midBase = count()
+    const readDate = () => page.eval(`(() => { const p = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()); const m = Object.fromEntries(p.map((x) => [x.type, x.value])); return m.year + '-' + m.month + '-' + m.day })()`)
+    const dateBefore = await readDate()
+    const midDeadline = Date.now() + 16000
+    while (Date.now() < midDeadline) {
+      dateNow = await readDate()
+      midAfter = count()
+      if (dateNow === shNext && midAfter > midBase) { midnightOk = true; break }
+      await sleep(300)
+    }
+    check('上海午夜跨日强制重取（页面时钟模拟）', midnightOk && dateBefore === shToday, { before: dateBefore, after: dateNow, expected: shNext, requestsBefore: midBase, requestsAfter: midAfter })
+  } catch (e) {
+    check('上海午夜跨日强制重取（页面时钟模拟）', false, e instanceof Error ? e.message : String(e))
+  } finally {
+    await page.removeInitScript(midInit)
+    await page.goto('/overview')
+    await sleep(1000)
+  }
+
   if (SLOW_REFRESH) {
     await openPage(def, { theme: 'light', vp })
     const b = count()
     await sleep(61000)
     check('常驻首页 60s 低频刷新', count() > b, { before: b, after: count() })
   } else note('常驻首页 60s 低频刷新', 'QA_REFRESH_SLOW=0，跳过 61s 等待')
-  note('隐藏页暂停/恢复', '需 Page.setWebLifecycleState 完整生命周期控制，本脚本仅记录；t12 人工/专项复核')
-  note('上海午夜重取', '需跨日虚拟时钟；本脚本不伪造系统时间，t12 专项复核')
-  note('in-flight dirty 补取', '并发时序需受控时钟/请求暂停；本脚本以显式事件/跨标签/失败保留覆盖，t12 专项复核')
 }
 
 const SCENARIOS = {
-  matrix: runMatrix, states: runStates, 'finance-ui': runFinanceUi, 'attendance-ui': runAttendanceUi,
-  print: runPrint, a11y: runA11y, refresh: runRefresh,
+  matrix: runMatrix, states: runStates, 'finance-ui': runFinanceUi, 'finance-actions': runFinanceActions,
+  'attendance-ui': runAttendanceUi, print: runPrint, a11y: runA11y, refresh: runRefresh,
 }
 
 // Six required viewport widths for every manifest page in the matrix scenario.
