@@ -133,7 +133,7 @@ def punch(uid, dt, ptype, tag):
 
 
 def seed_attendance():
-    monday = week_monday()
+    monday = datetime.combine(week_monday(), datetime.min.time())
     rows = []
     # Main member 9102: 13 weeks of weekdays; special days override.
     special_dates = set()
@@ -154,13 +154,13 @@ def seed_attendance():
     w1 = monday - timedelta(weeks=1)
     for d in range(7):
         skip_days.add(w1 + timedelta(days=d))
-    skip_days.add(date(2025, 12, 31))
-    skip_days.add(date(2026, 1, 1))
+    skip_days.add(datetime(2025, 12, 31))
+    skip_days.add(datetime(2026, 1, 1))
     for week in range(13):
         wk = monday - timedelta(weeks=week)
         for d in range(5):
             day = wk + timedelta(days=d)
-            if day > TODAY or day in skip_days:
+            if day.date() > TODAY or day in skip_days:
                 continue
             rows.append((9102, day.replace(hour=9, minute=0, second=0, microsecond=0), 1, "in-%s-%d-%d" % (dstr(day), 9102, week)))
             rows.append((9102, day.replace(hour=18, minute=0, second=0, microsecond=0), 2, "out-%s-%d-%d" % (dstr(day), 9102, week)))
@@ -207,7 +207,7 @@ def seed_attendance():
             wk = monday - timedelta(weeks=week)
             for d in range(5):
                 day = wk + timedelta(days=d)
-                if day > TODAY:
+                if day.date() > TODAY:
                     continue
                 rows.append((uid, day.replace(hour=9, minute=0, second=0, microsecond=0), 1, "in-%s-%d-%d" % (dstr(day), uid, week)))
                 rows.append((uid, day.replace(hour=18, minute=0, second=0, microsecond=0), 2, "out-%s-%d-%d" % (dstr(day), uid, week)))
