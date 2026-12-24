@@ -71,15 +71,40 @@ class ForayAttendanceDataScopeResolverTest {
     }
 
     @Test
-    @DisplayName("队长：team:query + ALL，可看任意目标，不查目标组织")
-    void teamAllCanViewAnyTarget() {
+    @DisplayName("队长：team:query + ALL，可看本租户任意目标")
+    void teamAllCanViewAnyTargetInCurrentTenant() {
+        when(permissionApi.hasAnyPermissions(eq(LOGIN), eq(TEAM))).thenReturn(CommonResult.success(true));
+        when(permissionApi.getDeptDataPermissionByPermission(eq(LOGIN), eq(TEAM)))
+                .thenReturn(CommonResult.success(allPermission()));
+        OrgMemberStatusRespDTO member = new OrgMemberStatusRespDTO();
+        member.setUserStatus(0);
+        member.setDeptId(7102L);
+        when(orgMemberApi.getMemberStatus(9107L)).thenReturn(member);
+
+        assertTrue(resolver.resolve(LOGIN).all());
+        assertDoesNotThrow(() -> resolver.checkUserAccess(LOGIN, 9107L));
+        verify(orgMemberApi).getMemberStatus(9107L);
+    }
+
+    @Test
+    @DisplayName("队长 ALL 也必须先过当前租户组织校验：跨租户/不存在/组织不可用一律 403")
+    void teamAllRejectsTargetOutsideTenantOrOrgUnavailable() {
         when(permissionApi.hasAnyPermissions(eq(LOGIN), eq(TEAM))).thenReturn(CommonResult.success(true));
         when(permissionApi.getDeptDataPermissionByPermission(eq(LOGIN), eq(TEAM)))
                 .thenReturn(CommonResult.success(allPermission()));
 
-        assertTrue(resolver.resolve(LOGIN).all());
-        assertDoesNotThrow(() -> resolver.checkUserAccess(LOGIN, 9107L));
-        verify(orgMemberApi, never()).getMemberStatus(anyLong());
+        // 组织接口按当前租户过滤：跨租户或不存在时 userStatus 为 null
+        when(orgMemberApi.getMemberStatus(9107L)).thenReturn(new OrgMemberStatusRespDTO());
+        assertEquals(FORBIDDEN.getCode(), assertThrows(ServiceException.class,
+                () -> resolver.checkUserAccess(LOGIN, 9107L)).getCode());
+
+        when(orgMemberApi.getMemberStatus(9108L)).thenReturn(null);
+        assertEquals(FORBIDDEN.getCode(), assertThrows(ServiceException.class,
+                () -> resolver.checkUserAccess(LOGIN, 9108L)).getCode());
+
+        when(orgMemberApi.getMemberStatus(9109L)).thenThrow(new IllegalStateException("org down"));
+        assertEquals(FORBIDDEN.getCode(), assertThrows(ServiceException.class,
+                () -> resolver.checkUserAccess(LOGIN, 9109L)).getCode());
     }
 
     @Test

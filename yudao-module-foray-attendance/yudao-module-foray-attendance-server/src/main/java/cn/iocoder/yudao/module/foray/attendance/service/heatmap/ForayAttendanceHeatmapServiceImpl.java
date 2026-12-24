@@ -696,10 +696,14 @@ public class ForayAttendanceHeatmapServiceImpl implements ForayAttendanceHeatmap
         ForayAttendanceHeatmapRespVO.Summary summary = new ForayAttendanceHeatmapRespVO.Summary();
         int attendanceDays = 0;
         long effectiveSeconds = 0L;
+        long attendanceSeconds = 0L;
         int leaveDays = 0;
         for (DayMetrics day : rangeDays.values()) {
             if (day.effectiveMinutes > 0) {
                 attendanceDays++;
+                // 日均只统计“出勤日”（有效满 1 分钟）的秒数；不足 1 分钟的零碎打卡
+                // 仍计入 effectiveSeconds 总量，但不降低日均分母/分子口径（AUD-13.1）。
+                attendanceSeconds += day.effectiveSeconds;
             }
             effectiveSeconds += day.effectiveSeconds;
             if (day.hasLeave && day.mask == null) {
@@ -749,9 +753,11 @@ public class ForayAttendanceHeatmapServiceImpl implements ForayAttendanceHeatmap
         }
         summary.setLongestStreak(longestStreak);
         summary.setAverageDailyMinutes(attendanceDays > 0
-                ? (int) (effectiveSeconds / attendanceDays / 60L) : 0);
+                ? (int) (attendanceSeconds / attendanceDays / 60L) : 0);
 
-        // 周桶：ctx.weeks 已是所选范围与本月范围各自相交日历周的并集
+        // 周桶：ctx.weeks 已是所选范围与本月范围各自相交日历周的并集。
+        // 与区间相交的周按“整周”的最新版本统计（AUD-13.3）：不按查询区间裁剪周内日期，
+        // 已结束周直接取 settlement 版本，未结束周只计 unfinishedWeeks、不参与达标判定。
         int qualifiedWeeks = 0;
         int settledWeeks = 0;
         int unsettledWeeks = 0;
