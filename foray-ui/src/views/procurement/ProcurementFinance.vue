@@ -1,0 +1,701 @@
+<script setup lang="ts">
+/**
+ * 采购资金页（/procurement?tab=advances|finance|stats）
+ * 资金写全部经 api/finance.ts 注入 Idempotency-Key；成功后重取列表/详情/统计。
+ */
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { DsSegmentedControl, type SegmentOption } from '@/components/ds'
+import {
+  cancelPurchaseApi,
+  confirmReceivableReturnApi,
+  confirmRepaymentApi,
+  createReceivableReturnApi,
+  createRefundApi,
+  createRepaymentApi,
+  getAdvancePageApi,
+  getMyAdvancePageApi,
+  getMyAdvanceSummaryApi,
+  getReceivableReturnApi,
+  getPurchaserDesignationListApi,
+  designatePurchaserApi,
+  revokePurchaserDesignationApi,
+  getReceivableReturnMyPageApi,
+  getRepaymentApi,
+  getReceivableReturnPageApi,
+  getReconcilePageApi,
+  getRepaymentPageApi,
+  getStatsAgingApi,
+  getStatsBreakdownApi,
+  getStatsExportApi,
+  getStatsSummaryApi,
+  getStatsTrendApi,
+  getMyAdvanceExportApi,
+  getAdvanceExportApi,
+  objectRepaymentApi,
+  resolveReconcileApi,
+  uploadFinanceAttachmentApi,
+  voidReceivableReturnApi,
+  withdrawRepaymentApi,
+  type FinanceRow,
+  type MyAdvanceSummary,
+} from '@/api/finance'
+import { formatAmount } from '@/utils/format'
+import { useUserStore } from '@/stores/user'
+
+type TabKey = 'advances' | 'finance' | 'stats'
+const tabOptions: SegmentOption[] = [
+  { label: '垫付与归还', value: 'advances' },
+  { label: '资金台账', value: 'finance' },
+  { label: '统计', value: 'stats' },
+]
+const STATUS_FILTERS: SegmentOption[] = [
+  { label: '全部', value: 'all' },
+  { label: '待归还', value: 'pending_return' },
+  { label: '部分归还', value: 'partial' },
+  { label: '待确认', value: 'pending_confirm' },
+  { label: '已结清', value: 'settled' },
+  { label: '有异议', value: 'objected' },
+  { label: '应退', value: 'receivable' },
+  { label: '已冲销', value: 'reversed' },
+]
+const VALID_TABS: TabKey[] = ['advances', 'finance', 'stats']
+const VALID_STATUS = new Set(STATUS_FILTERS.map((o) => String(o.value)))
+
+const route = useRoute()
+const userStore = useUserStore()
+const can = (perm: string) => userStore.hasPermission(perm)
+const tab = ref<TabKey>('advances')
+const status = ref('all')
+const returnId = ref<number | null>(null)
+const pageNo = ref(1)
+const pageSize = 10
+const loading = ref(false)
+const error = ref('')
+const total = ref(0)
+const rows = ref<FinanceRow[]>([])
+const repayments = ref<FinanceRow[]>([])
+const returns = ref<FinanceRow[]>([])
+const reconciles = ref<FinanceRow[]>([])
+const summary = ref<MyAdvanceSummary | null>(null)
+const stats = ref<FinanceRow | null>(null)
+const trend = ref<FinanceRow[]>([])
+const breakdown = ref<FinanceRow[]>([])
+const aging = ref<FinanceRow[]>([])
+const returnDetail = ref<FinanceRow | null>(null)
+const returnDetailId = ref<number | null>(null)
+const repaymentDetail = ref<FinanceRow | null>(null)
+const repaymentDetailOpen = ref(false)
+const repaymentDetailError = ref('')
+const returnDialogOpen = ref(false)
+const designationAppId = ref<number | null>(null)
+const designationRows = ref<FinanceRow[]>([])
+const designationCurrent = ref<FinanceRow | null>(null)
+const designationUserId = ref<number | null>(null)
+const designationReason = ref('')
+const designationLoaded = ref(false)
+const designationError = ref('')
+const returnFile = ref<File | null>(null)
+const returnAmount = ref('')
+const returnRemark = ref('')
+const returnTarget = ref<FinanceRow | null>(null)
+const upload = ref<HTMLInputElement | null>(null)
+
+const isRepaymentList = computed(() => status.value === 'pending_confirm' || status.value === 'objected')
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+function s(row: FinanceRow, key: string): string {
+  const v = row[key]
+  return v == null ? '' : String(v)
+}
+const STATUS_LABELS: Record<string, string> = {
+  pending_return: '待归还',
+  partial: '部分归还',
+  pending_confirm: '待确认到账',
+  settled: '已结清',
+  objected: '已提出异议',
+  receivable: '应退未退',
+  reversed: '已冲销',
+  PENDING_RETURN: '待归还',
+  PENDING_CONFIRM: '待确认',
+  PARTIAL_CONFIRM: '部分确认',
+  OBJECTED: '已提出异议',
+  VOIDED: '已作废',
+  CONFIRMED: '已确认',
+  REVERSED: '已冲销',
+  OPEN: '待核对',
+  CONFIRMED_HEADER: '已确认',
+}
+function statusLabel(v: unknown): string {
+  const key = v == null ? '' : String(v)
+  return STATUS_LABELS[key] || '处理中'
+}
+function n(row: FinanceRow, key: string): number {
+  const v = Number(row[key])
+  return Number.isFinite(v) ? v : 0
+}
+
+function readRoute() {
+  const q = route.query
+  const rawTab = Array.isArray(q.tab) ? q.tab[0] : q.tab
+  tab.value = rawTab && (VALID_TABS as string[]).includes(String(rawTab)) ? (String(rawTab) as TabKey) : 'advances'
+  const rawStatus = Array.isArray(q.status) ? q.status[0] : q.status
+  status.value = rawStatus && VALID_STATUS.has(String(rawStatus)) ? String(rawStatus) : 'all'
+  const rawReturn = Array.isArray(q.returnId) ? q.returnId[0] : q.returnId
+  const rid = rawReturn ? Number(rawReturn) : NaN
+  returnId.value = Number.isFinite(rid) && rid > 0 ? rid : null
+}
+
+function q(): Record<string, unknown> {
+  const out: Record<string, unknown> = { pageNo: pageNo.value, pageSize }
+  if (status.value !== 'all') out.status = status.value
+  return out
+}
+
+async function reload() {
+  loading.value = true
+  error.value = ''
+  try {
+    if (tab.value === 'advances') {
+      summary.value = await getMyAdvanceSummaryApi()
+      if (isRepaymentList.value) {
+        const p = await getRepaymentPageApi({ status: status.value, pageNo: pageNo.value, pageSize })
+        repayments.value = p.list ?? []
+        total.value = p.total ?? 0
+      } else {
+        const p = await getMyAdvancePageApi(q())
+        rows.value = p.list ?? []
+        total.value = p.total ?? 0
+      }
+      const rp = can('foray:procurement:receivable:return:query')
+        ? await getReceivableReturnPageApi({ pageNo: 1, pageSize: 20 })
+        : await getReceivableReturnMyPageApi({ pageNo: 1, pageSize: 20 })
+      returns.value = rp.list ?? []
+      if (returnId.value) {
+        repaymentDetailError.value = ''
+        try {
+          repaymentDetail.value = await getRepaymentApi(returnId.value)
+          repaymentDetailOpen.value = true
+        } catch (e) {
+          repaymentDetail.value = null
+          repaymentDetailError.value = errText(e)
+        }
+      }
+    } else if (tab.value === 'finance') {
+      const p = await getAdvancePageApi(q())
+      rows.value = p.list ?? []
+      total.value = p.total ?? 0
+      const rec = await getReconcilePageApi({ status: 'OPEN', pageNo: 1, pageSize: 20 })
+      reconciles.value = rec.list ?? []
+      const rp = await getReceivableReturnPageApi({ pageNo: 1, pageSize: 20 })
+      returns.value = rp.list ?? []
+    } else {
+      const params = { startDate: undefined, endDate: undefined }
+      stats.value = await getStatsSummaryApi(params)
+      trend.value = await getStatsTrendApi(params)
+      breakdown.value = await getStatsBreakdownApi(params)
+      aging.value = await getStatsAgingApi(params)
+    }
+  } catch (e) {
+    error.value = errText(e)
+  } finally {
+    loading.value = false
+  }
+}
+
+function onTab() {
+  pageNo.value = 1
+  void reload()
+}
+function onStatus() {
+  pageNo.value = 1
+  void reload()
+}
+function goPage(p: number) {
+  pageNo.value = p
+  void reload()
+}
+async function confirmHeader(row: FinanceRow) {
+  try {
+    await confirmRepaymentApi({ id: n(row, 'id') })
+    ElMessage({ type: 'success', message: '已确认到账。' })
+    await reload()
+  } catch (e) {
+    ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+async function objectHeader(row: FinanceRow) {
+  try {
+    const { value } = await ElMessageBox.prompt('请填写异议原因', '提出异议', { inputPlaceholder: '原因' })
+    await objectRepaymentApi({ id: n(row, 'id'), reason: value })
+    ElMessage({ type: 'success', message: '已提出异议，待财务核对。' })
+    await reload()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+async function withdrawHeader(row: FinanceRow) {
+  try {
+    await withdrawRepaymentApi({ id: n(row, 'id') })
+    ElMessage({ type: 'success', message: '异议已撤回。' })
+    await reload()
+  } catch (e) {
+    ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+
+async function cancelPurchase(row: FinanceRow) {
+  try {
+    await ElMessageBox.confirm(
+      '取消采购批次不改变实际支付；如实际付款需退款请走退款流程；错误支付由财务冲销。',
+      '取消采购批次',
+      { type: 'warning', confirmButtonText: '确认取消', cancelButtonText: '再想想' },
+    )
+    const { value } = await ElMessageBox.prompt('取消原因（必填）', '取消采购批次', { inputPlaceholder: '原因' })
+    await cancelPurchaseApi({ purchaseId: n(row, 'purchaseId'), reason: value })
+    ElMessage({ type: 'success', message: '采购批次已取消（不释放额度、不生成退款）。' })
+    await reload()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+
+async function registerRepayment(row: FinanceRow) {
+  try {
+    const { value } = await ElMessageBox.prompt('本次归还金额（不超过待归还金额）', '登记归还', {
+      inputPlaceholder: `可用 ${s(row, 'outstandingAmount')}`,
+    })
+    const amt = Number(value)
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('金额不合法')
+    await createRepaymentApi({
+      payerUserId: n(row, 'payerUserId'),
+      repaymentDate: new Date().toISOString().slice(0, 10),
+      totalAmount: amt,
+      items: [{ paymentId: n(row, 'paymentId'), amount: amt }],
+    })
+    ElMessage({ type: 'success', message: '已登记，待付款人确认到账。' })
+    await reload()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+
+async function refund(row: FinanceRow) {
+  try {
+    const { value: amountText } = await ElMessageBox.prompt('退款金额（不超过可退净额）', '登记退款', {
+      inputPlaceholder: `净额 ${s(row, 'netAmount')}`,
+    })
+    const amount = Number(amountText)
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('金额不合法')
+    const { value: reason } = await ElMessageBox.prompt('退款原因（必填）', '登记退款', { inputPlaceholder: '原因' })
+    await createRefundApi({
+      applicationId: n(row, 'applicationId'),
+      refundDate: new Date().toISOString().slice(0, 10),
+      totalAmount: amount,
+      reason,
+      allocations: [{ paymentId: n(row, 'paymentId'), amount, sourceType: s(row, 'sourceType') }],
+    })
+    ElMessage({ type: 'success', message: '退款已登记，应收/冲突已按规则重算。' })
+    await reload()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+
+async function resolveRec(row: FinanceRow, action: 'CONFIRM' | 'CANCEL') {
+  try {
+    const { value } = await ElMessageBox.prompt('处理说明（必填）', action === 'CONFIRM' ? '确认对账' : '取消对账', {
+      inputPlaceholder: '原因/说明',
+    })
+    await resolveReconcileApi({ id: n(row, 'id'), action, reason: value })
+    ElMessage({ type: 'success', message: '对账项已处理。' })
+    await reload()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+
+function openReturn(row: FinanceRow) {
+  returnDetailId.value = n(row, 'id')
+  returnDetail.value = null
+  void getReceivableReturnApi(n(row, 'id')).then((v) => { returnDetail.value = v }).catch((e) => ElMessage({ type: 'error', message: errText(e) }))
+}
+async function confirmReturn(row: FinanceRow) {
+  try {
+    await confirmReceivableReturnApi({ returnId: n(row, 'id') })
+    ElMessage({ type: 'success', message: '已确认实际归还，应收减少。' })
+    returnDetailId.value = n(row, 'id')
+    await reload()
+  } catch (e) {
+    ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+async function voidReturn(row: FinanceRow) {
+  try {
+    const { value } = await ElMessageBox.prompt('作废原因（必填）', '作废返还', { inputPlaceholder: '原因' })
+    await voidReceivableReturnApi({ returnId: n(row, 'id'), reason: value })
+    ElMessage({ type: 'success', message: '返还单已作废。' })
+    await reload()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+function openReturnCreate(row: FinanceRow) {
+  returnTarget.value = row
+  returnAmount.value = s(row, 'receivableAmount')
+  returnRemark.value = ''
+  returnFile.value = null
+  returnDialogOpen.value = true
+}
+function onReturnFile(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  returnFile.value = input.files && input.files[0] ? input.files[0] : null
+}
+async function submitReturnCreate() {
+  const row = returnTarget.value
+  if (!row) return
+  try {
+    const amount = Number(returnAmount.value)
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('金额不合法')
+    if (!returnFile.value) throw new Error('请上传凭证文件')
+    const v = await uploadFinanceAttachmentApi(n(row, 'applicationId'), 'RECEIVABLE_RETURN', returnFile.value)
+    const fileId = Number(v.fileId)
+    await createReceivableReturnApi({
+      payerUserId: n(row, 'payerUserId'),
+      returnDate: new Date().toISOString().slice(0, 10),
+      totalAmount: amount,
+      items: [{ paymentId: n(row, 'paymentId'), amount }],
+      voucherFileIds: [fileId],
+      remark: returnRemark.value || undefined,
+    })
+    ElMessage({ type: 'success', message: '已登记实际归还，待财务确认（登记不减应收）。' })
+    returnDialogOpen.value = false
+    await reload()
+  } catch (e) {
+    ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+
+async function exportCsv(kind: 'my' | 'all' | 'stats') {
+  try {
+    const blob = kind === 'my'
+      ? await getMyAdvanceExportApi({})
+      : kind === 'all'
+        ? await getAdvanceExportApi({})
+        : await getStatsExportApi({})
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = kind === 'stats' ? 'finance-stats.csv' : kind === 'my' ? 'advance-my.csv' : 'advances.csv'
+    a.click()
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+
+watch(
+  () => route.query,
+  () => {
+    readRoute()
+    void reload()
+  },
+  { immediate: true },
+)
+
+readRoute()
+void reload()
+
+defineExpose({ reload, exportCsv })
+async function loadDesignation() {
+  if (!designationAppId.value) {
+    ElMessage({ type: 'warning', message: '请输入采购申请 ID。' })
+    return
+  }
+  designationError.value = ''
+  designationLoaded.value = false
+  try {
+    const r = await getPurchaserDesignationListApi(designationAppId.value)
+    designationCurrent.value = (r.current as FinanceRow | null) ?? null
+    designationRows.value = (r.history as FinanceRow[]) ?? []
+    designationLoaded.value = true
+  } catch (e) {
+    designationError.value = errText(e)
+  }
+}
+async function designate() {
+  if (!designationAppId.value || !designationUserId.value) {
+    ElMessage({ type: 'warning', message: '请填写申请 ID 与被指定人 ID。' })
+    return
+  }
+  try {
+    await designatePurchaserApi({
+      applicationId: designationAppId.value,
+      purchaserUserId: designationUserId.value,
+      reason: designationReason.value || undefined,
+    })
+    ElMessage({ type: 'success', message: '已保存采购人指定。' })
+    await loadDesignation()
+  } catch (e) {
+    ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+async function revokeDesignation(row: FinanceRow) {
+  if (!designationAppId.value) return
+  let value: string
+  try {
+    value = (await ElMessageBox.prompt('撤销原因必填。', '撤销采购人指定', {
+      inputPattern: /^[\s\S]{1,200}$/,
+      inputErrorMessage: '请填写撤销原因（1–200 字）。',
+    })).value
+  } catch { return }
+  try {
+    await revokePurchaserDesignationApi({
+      applicationId: designationAppId.value,
+      id: n(row, 'id'),
+      reason: value,
+    })
+    ElMessage({ type: 'success', message: '已撤销采购人指定。' })
+    await loadDesignation()
+  } catch (e) {
+    ElMessage({ type: 'error', message: errText(e), duration: 4000 })
+  }
+}
+
+</script>
+
+<template>
+  <div class="finance">
+    <div class="finance__bar">
+      <DsSegmentedControl v-model="tab" :options="tabOptions" aria-label="资金视图" @update:model-value="onTab" />
+      <span class="muted">{{ loading ? '加载中…' : `${total} 条` }}</span>
+    </div>
+
+    <div v-if="error" class="err" role="alert">
+      <span>没取到：{{ error }}</span>
+      <el-button size="small" @click="reload">重试</el-button>
+    </div>
+
+    <template v-if="tab === 'advances'">
+      <ul v-if="summary" class="cards" aria-label="我的垫付概览">
+        <li><span class="label">待归还</span><b>{{ formatAmount(summary.pendingReturnAmount) }}</b><span class="hint">未结 {{ summary.unsettledCount }} 笔</span></li>
+        <li><span class="label">待确认到账</span><b>{{ formatAmount(summary.pendingConfirmAmount) }}</b><span class="hint">{{ summary.pendingConfirmCount }} 笔（异议项另见 objected）</span></li>
+        <li><span class="label">已确认归还</span><b>{{ formatAmount(summary.confirmedReturnedAmount) }}</b><span class="hint">净垫付 {{ formatAmount(summary.netAdvance) }}</span></li>
+        <li><span class="label">异议冻结</span><b>{{ formatAmount(summary.disputedAmount) }}</b><span class="hint">退款 {{ formatAmount(summary.refundTotal) }}</span></li>
+      </ul>
+
+      <div class="toolbar">
+        <DsSegmentedControl v-model="status" :options="STATUS_FILTERS" aria-label="垫付状态" @update:model-value="onStatus" />
+        <el-button size="small" @click="exportCsv('my')">导出我的垫付</el-button>
+      </div>
+
+      <section v-if="isRepaymentList" class="panel">
+        <el-table :data="repayments" size="small" empty-text="没有待确认/异议的归还单">
+          <el-table-column label="归还单号" min-width="150"><template #default="{ row }">{{ s(row, 'repaymentNo') }}</template></el-table-column>
+          <el-table-column label="金额" min-width="110"><template #default="{ row }">{{ formatAmount(s(row, 'totalAmount')) }}</template></el-table-column>
+          <el-table-column label="状态" min-width="110"><template #default="{ row }">{{ statusLabel(row.status) }}</template></el-table-column>
+          <el-table-column label="操作" min-width="200">
+            <template #default="{ row }">
+              <el-button v-if="s(row, 'status') === 'PENDING_CONFIRM' || s(row, 'status') === 'PARTIAL_CONFIRM'" size="small" type="primary" @click="confirmHeader(row)">确认到账</el-button>
+              <el-button v-if="s(row, 'status') !== 'OBJECTED'" size="small" @click="objectHeader(row)">有异议</el-button>
+              <el-button v-if="s(row, 'status') === 'OBJECTED'" size="small" @click="withdrawHeader(row)">撤回异议</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+
+      <section v-else class="panel">
+        <el-table :data="rows" size="small" empty-text="没有符合条件的垫付支付">
+          <el-table-column label="支付/采购" min-width="150"><template #default="{ row }">{{ s(row, 'purchaseNo') || s(row, 'paymentId') }}</template></el-table-column>
+          <el-table-column label="材料" min-width="140"><template #default="{ row }">{{ s(row, 'materialSummary') }}</template></el-table-column>
+          <el-table-column label="原支付" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'originalAmount')) }}</template></el-table-column>
+          <el-table-column label="净额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'netAmount')) }}</template></el-table-column>
+          <el-table-column label="已确认" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'confirmedReturnedAmount')) }}</template></el-table-column>
+          <el-table-column label="待归还" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'outstandingAmount')) }}</template></el-table-column>
+          <el-table-column label="应退" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'receivableAmount')) }}</template></el-table-column>
+          <el-table-column label="状态" min-width="100"><template #default="{ row }">{{ statusLabel(row.status) }}</template></el-table-column>
+          <el-table-column label="操作" min-width="130">
+            <template #default="{ row }">
+              <el-button v-if="n(row, 'receivableAmount') > 0 && (can('foray:procurement:receivable:return:create') || n(row, 'payerUserId') === (userStore.user?.id ?? 0))" size="small" type="primary" @click="openReturnCreate(row)">登记应退返还</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+
+      <div v-if="!isRepaymentList && total > pageSize" class="pager">
+        <el-pagination background layout="prev, pager, next" :total="total" :page-size="pageSize" :current-page="pageNo" @current-change="goPage" />
+      </div>
+
+      <section class="panel">
+        <h3>应退返还</h3>
+        <el-table :data="returns" size="small" empty-text="没有应退返还单">
+          <el-table-column label="返还单号" min-width="160"><template #default="{ row }">{{ s(row, 'returnNo') }}</template></el-table-column>
+          <el-table-column label="金额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'totalAmount')) }}</template></el-table-column>
+          <el-table-column label="状态" min-width="120"><template #default="{ row }">{{ statusLabel(row.status) }}</template></el-table-column>
+          <el-table-column label="操作" min-width="160">
+            <template #default="{ row }">
+              <el-button size="small" @click="openReturn(row)">详情</el-button>
+              <el-button v-if="can('foray:procurement:receivable:return:confirm')" size="small" type="primary" @click="confirmReturn(row)">确认归还</el-button>
+              <el-button v-if="can('foray:procurement:receivable:return:void')" size="small" @click="voidReturn(row)">作废</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="returnDetail" class="detail">
+          <h4>返还详情：{{ s(returnDetail, 'returnNo') }}（{{ statusLabel(returnDetail.status) }}）</h4>
+          <p>登记不减应收；财务确认实际归还后才减少应收，冲销后恢复。金额：{{ formatAmount(s(returnDetail, 'totalAmount')) }}</p>
+        </div>
+      </section>
+    </template>
+
+    <template v-else-if="tab === 'finance'">
+      <div class="toolbar">
+        <DsSegmentedControl v-model="status" :options="STATUS_FILTERS" aria-label="全队垫付状态" @update:model-value="onStatus" />
+        <el-button size="small" @click="exportCsv('all')">导出全队垫付</el-button>
+      </div>
+      <section class="panel">
+        <el-table :data="rows" size="small" empty-text="没有符合条件的全队支付">
+          <el-table-column label="支付人" min-width="110"><template #default="{ row }">{{ s(row, 'payerName') }}</template></el-table-column>
+          <el-table-column label="采购批次" min-width="140"><template #default="{ row }">{{ s(row, 'purchaseNo') }}</template></el-table-column>
+          <el-table-column label="净额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'netAmount')) }}</template></el-table-column>
+          <el-table-column label="待归还" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'outstandingAmount')) }}</template></el-table-column>
+          <el-table-column label="状态" min-width="110"><template #default="{ row }">{{ statusLabel(row.status) }}</template></el-table-column>
+          <el-table-column label="操作" min-width="240">
+            <template #default="{ row }">
+              <el-button v-if="n(row, 'outstandingAmount') > 0 && can('foray:procurement:repayment:create')" size="small" type="primary" @click="registerRepayment(row)">登记归还</el-button>
+              <el-button v-if="n(row, 'netAmount') > 0 && can('foray:procurement:refund:create')" size="small" @click="refund(row)">退款登记</el-button>
+              <el-button v-if="s(row, 'purchaseId') && s(row, 'purchaseStatus') !== 'CANCELLED' && can('foray:procurement:purchase:cancel')" size="small" @click="cancelPurchase(row)">取消采购批次</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+
+      <section class="panel">
+        <h3>采购人指定</h3>
+        <p class="muted">仅申请人本人或持 25753 的财务可指定/撤销；被指定人须启用、同租户且持 25730 权限（否则提示 180）。撤销后旧指定即时失效，历史不推断未来资格。</p>
+        <div class="toolbar">
+          <el-input v-model.number="designationAppId" placeholder="采购申请 ID" style="width: 140px" />
+          <el-button size="small" @click="loadDesignation">查询指定</el-button>
+          <el-input v-model.number="designationUserId" placeholder="被指定人用户 ID" style="width: 150px" />
+          <el-input v-model="designationReason" placeholder="变更原因（可选）" style="width: 180px" />
+          <el-button v-if="can('foray:procurement:purchaser:designate') || designationLoaded" size="small" type="primary" @click="designate">指定采购人</el-button>
+        </div>
+        <p v-if="designationError" class="err" role="alert">指定信息没取到：{{ designationError }}</p>
+        <p v-if="designationLoaded" class="muted">当前有效指定：{{ designationCurrent ? `${s(designationCurrent, 'purchaserName')}（用户 ${s(designationCurrent, 'purchaserUserId')}）` : '无' }}</p>
+        <el-table v-if="designationRows.length" :data="designationRows" size="small" empty-text="暂无指定历史">
+          <el-table-column label="被指定人" min-width="120"><template #default="{ row }">{{ s(row, 'purchaserName') }}（{{ s(row, 'purchaserUserId') }}）</template></el-table-column>
+          <el-table-column label="状态" min-width="90"><template #default="{ row }">{{ s(row, 'status') }}</template></el-table-column>
+          <el-table-column label="原因" min-width="140"><template #default="{ row }">{{ s(row, 'reason') || '—' }}</template></el-table-column>
+          <el-table-column label="操作" min-width="90">
+            <template #default="{ row }">
+              <el-button v-if="s(row, 'status') === 'ACTIVE'" size="small" @click="revokeDesignation(row)">撤销</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+
+      <section class="panel">
+        <h3>待处理对账</h3>
+        <el-table :data="reconciles" size="small" empty-text="没有待处理对账">
+          <el-table-column label="类型" min-width="140"><template #default="{ row }">{{ s(row, 'type') }}</template></el-table-column>
+          <el-table-column label="金额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'amount')) }}</template></el-table-column>
+          <el-table-column label="原因" min-width="180"><template #default="{ row }">{{ s(row, 'reason') }}</template></el-table-column>
+          <el-table-column label="操作" min-width="180">
+            <template #default="{ row }">
+              <el-button v-if="can('foray:procurement:reconcile:resolve')" size="small" type="primary" @click="resolveRec(row, 'CONFIRM')">确认</el-button>
+              <el-button v-if="can('foray:procurement:reconcile:resolve')" size="small" @click="resolveRec(row, 'CANCEL')">取消</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+    </template>
+
+    <template v-else>
+      <div class="toolbar">
+        <el-button size="small" @click="exportCsv('stats')">导出统计</el-button>
+      </div>
+      <ul v-if="stats" class="cards">
+        <li><span class="label">采购支付</span><b>{{ formatAmount(s(stats, 'purchasePaidTotal')) }}</b></li>
+        <li><span class="label">退款</span><b>{{ formatAmount(s(stats, 'refundTotal')) }}</b></li>
+        <li><span class="label">净支出</span><b>{{ formatAmount(s(stats, 'netSpendTotal')) }}</b></li>
+        <li><span class="label">待归还</span><b>{{ formatAmount(s(stats, 'teamOutstandingTotal')) }}</b></li>
+        <li><span class="label">应收</span><b>{{ formatAmount(s(stats, 'teamReceivableTotal')) }}</b></li>
+        <li><span class="label">未结笔数</span><b>{{ s(stats, 'unsettledAdvanceCount') || '0' }}</b></li>
+        <li><span class="label">未结人数</span><b>{{ s(stats, 'unsettledMemberCount') || '0' }}</b></li>
+      </ul>
+      <section class="panel">
+        <h3>趋势</h3>
+        <el-table :data="trend" size="small" empty-text="无趋势数据">
+          <el-table-column label="期间" min-width="110"><template #default="{ row }">{{ s(row, 'period') }}</template></el-table-column>
+          <el-table-column label="支付" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'purchasePaid')) }}</template></el-table-column>
+          <el-table-column label="退款" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'refund')) }}</template></el-table-column>
+          <el-table-column label="待归还" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'outstandingEnd')) }}</template></el-table-column>
+        </el-table>
+      </section>
+      <section class="panel">
+        <h3>分类构成</h3>
+        <el-table :data="breakdown" size="small" empty-text="无分类数据">
+          <el-table-column label="分类" min-width="140"><template #default="{ row }">{{ s(row, 'label') || s(row, 'key') }}</template></el-table-column>
+          <el-table-column label="金额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'amount')) }}</template></el-table-column>
+          <el-table-column label="笔数" min-width="80"><template #default="{ row }">{{ s(row, 'count') }}</template></el-table-column>
+          <el-table-column label="未结金额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'outstandingAmount')) }}</template></el-table-column>
+        </el-table>
+      </section>
+      <section class="panel">
+        <h3>账龄</h3>
+        <el-table :data="aging" size="small" empty-text="无账龄数据">
+          <el-table-column label="区间" min-width="140"><template #default="{ row }">{{ s(row, 'label') || s(row, 'bucket') }}</template></el-table-column>
+          <el-table-column label="金额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'amount')) }}</template></el-table-column>
+          <el-table-column label="笔数" min-width="80"><template #default="{ row }">{{ s(row, 'count') }}</template></el-table-column>
+        </el-table>
+      </section>
+    </template>
+
+    <section v-if="repaymentDetailError" class="err" role="alert">
+      <span>归还详情没取到：{{ repaymentDetailError }}</span>
+      <el-button size="small" @click="reload">重试</el-button>
+    </section>
+
+    <el-dialog v-model="repaymentDetailOpen" title="归还详情" width="460px">
+      <template v-if="repaymentDetail">
+        <p class="muted">归还单号 {{ s(repaymentDetail, 'repaymentNo') }}，状态 {{ statusLabel(repaymentDetail.status) }}</p>
+        <p>金额：{{ formatAmount(s(repaymentDetail, 'totalAmount')) }}；待确认：{{ formatAmount(s(repaymentDetail, 'pendingAmount')) }}</p>
+        <p v-if="s(repaymentDetail, 'status') === 'OBJECTED'" class="muted">已提出异议，等待核对。</p>
+        <div class="toolbar">
+          <el-button v-if="s(repaymentDetail, 'status') === 'OBJECTED'" size="small" @click="withdrawHeader(repaymentDetail)">撤回异议</el-button>
+          <el-button v-if="s(repaymentDetail, 'status') === 'PENDING_CONFIRM' || s(repaymentDetail, 'status') === 'PARTIAL_CONFIRM'" size="small" type="primary" @click="confirmHeader(repaymentDetail)">确认到账</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="returnDialogOpen" title="登记应退返还" width="420px">
+      <p class="muted">登记后为待财务确认，不减应收；确认实际归还后才减少。</p>
+      <label class="field">金额 <el-input v-model="returnAmount" placeholder="不超过可返还金额" /></label>
+      <label class="field">凭证文件 <input ref="upload" type="file" accept=".pdf,.jpg,.jpeg,.png" @change="onReturnFile" /></label>
+      <label class="field">备注 <el-input v-model="returnRemark" /></label>
+      <template #footer>
+        <el-button @click="returnDialogOpen = false">取消</el-button>
+        <el-button type="primary" @click="submitReturnCreate">提交</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped lang="scss">
+.finance { display: flex; flex-direction: column; gap: var(--space-3, 12px); min-width: 0; }
+.finance__bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.cards li { display: flex; flex-direction: column; gap: 2px; padding: 12px; border: 1px solid var(--el-border-color-lighter, #ebeef5); border-radius: 8px; }
+.cards b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.label { font-size: 12px; color: var(--el-text-color-secondary); }
+.hint { font-size: 12px; color: var(--el-text-color-secondary); }
+.muted { color: var(--el-text-color-secondary); font-size: 12px; }
+.err { display: flex; align-items: center; gap: 8px; color: var(--el-color-danger); }
+.panel { min-width: 0; overflow-x: auto; }
+.panel h3 { margin: 8px 0; font-size: 14px; }
+.pager { display: flex; justify-content: flex-end; }
+.detail { padding: 8px 0; }
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; font-size: 13px; }
+@media (max-width: 767px) { .cards { grid-template-columns: 1fr; } }
+</style>

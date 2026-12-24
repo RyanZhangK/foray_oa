@@ -11,6 +11,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -28,6 +30,12 @@ import java.util.stream.Collectors;
  */
 @Mapper
 public interface ProcurementApplicationMapper extends BaseMapperX<ProcurementApplicationDO> {
+    /**
+     * 行锁读取申请（资金登记/指定/还款锁序首位）。
+     */
+    @Select("SELECT * FROM foray_procurement_application WHERE id = #{id} AND deleted = 0 FOR UPDATE")
+    ProcurementApplicationDO selectByIdForUpdate(@Param("id") Long id);
+
 
     default ProcurementApplicationDO selectByApplicationNo(String applicationNo) {
         return selectOne(ProcurementApplicationDO::getApplicationNo, applicationNo);

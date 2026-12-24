@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.system.api.permission;
 
 import cn.iocoder.yudao.framework.common.biz.system.permission.PermissionCommonApi;
+import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.module.system.enums.ApiConstants;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -27,5 +28,12 @@ public interface PermissionApi extends PermissionCommonApi {
     @GetMapping(PREFIX + "/enabled-user-role-code-list")
     @Operation(summary = "获得用户开启的角色标识集合")
     CommonResult<Set<String>> getEnabledUserRoleCodeList(@RequestParam("userId") Long userId);
+
+    @GetMapping(PREFIX + "/get-dept-data-permission-by-permission")
+    @Operation(summary = "获得用户指定权限的数据范围")
+    @Parameter(name = "userId", description = "用户编号", required = true, example = "1024")
+    @Parameter(name = "permission", description = "权限标识", required = true, example = "foray:attendance:week:team:query")
+    CommonResult<DeptDataPermissionRespDTO> getDeptDataPermissionByPermission(@RequestParam("userId") Long userId,
+                                                                               @RequestParam("permission") String permission);
 
 }

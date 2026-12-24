@@ -25,9 +25,9 @@ jobs:
       ENV_FILE: ${{ github.workspace }}/.env.verify
       COMPOSE_PROJECT_NAME: foray-verify-${{ github.run_id }}-${{ github.run_attempt }}
       EVIDENCE_DIR: ${{ github.workspace }}/artifacts
-      # t31：真实上一版本回滚对象。previous 由基线提交 96b24d8 在 Actions 隔离环境构建，
-      # new 为当前提交；两者 revision 标签与 SHA 必须分别一致且镜像 ID 不同。
-      BASELINE_SHA: 96b24d8655ebcdd5a039d83f57371135ba94c23d
+      # t33：Issue 7 的上一版本回滚对象为 #6 发布基线 bc0a7ed；previous 由基线提交
+      # 在 Actions 隔离环境构建，new 为当前提交；两者 revision 标签与 SHA 必须分别一致且镜像 ID 不同。
+      BASELINE_SHA: bc0a7edbf59844dcb1781e8bf564694d18695193
       CURRENT_SHA: ${{ github.sha }}
       PREVIOUS_IMAGE_TAG: foray-oa-server:verify-previous
 
@@ -90,7 +90,7 @@ jobs:
           set -o pipefail
           mkdir -p artifacts
           {
-            for f in foray_attendance.sql foray_procurement.sql foray_schedule_menu.sql \
+            for f in foray_attendance.sql foray_procurement_finance.sql foray_procurement.sql foray_schedule_menu.sql \
                      foray_schedule_notify.sql foray_schedule.sql foray_single_tenant_cleanup.sql; do
               if cmp -s "docker/mysql/init/$f" "sql/mysql/$f"; then
                 echo "SAME $f"
@@ -102,23 +102,92 @@ jobs:
             done
             grep -q "foray:procurement:reconcile" sql/mysql/foray_procurement.sql
             grep -q "25710" sql/mysql/foray_procurement.sql
+            grep -q "foray:attendance:week:team:query" sql/mysql/foray_attendance.sql
+            grep -q "(3043, '全队周结算查看/成员考勤查看', 'foray:attendance:week:team:query'" sql/mysql/foray_attendance.sql
+            if grep -q "'foray:attendance:week:team:query'" sql/mysql/foray_attendance.sql && \
+               grep -q "INSERT INTO \`system_role_menu\`" sql/mysql/foray_attendance.sql; then
+              echo "FAIL 3043 不得自动授予任何角色"; exit 1
+            fi
+            grep -q "foray:procurement:payment:register" sql/mysql/foray_procurement_finance.sql
+            grep -q "25748" sql/mysql/foray_procurement_finance.sql
+            grep -q "25753" sql/mysql/foray_procurement_finance.sql
             if grep -q 'm.`id` IN (25700, 25701, 25702, 25703, 25704, 25705, 25706' sql/mysql/foray_procurement.sql; then
               echo "FAIL 维护员角色种子仍含被收回的业务写权限(25706-25709)"
               exit 1
             fi
-            echo "PASS 六个 foray_*.sql 副本逐字一致；权限种子含 25710/foray:procurement:reconcile；维护员未持有 submit/cancel/purchase/close"
+            echo "PASS 七个 foray_*.sql 副本逐字一致；SQL 含 3043/25710/资金权限种子；3043 无自动角色授权；维护员未持有 submit/cancel/purchase/close"
           } | tee artifacts/sql-cmp.log
 
-      - name: 后端测试 + 打包（全 reactor，含 #6 新增 system/bpm/infra 用例）
+      - name: 启动独立资金 IT MySQL 8 专用实例（临时随机口令）
+        run: |
+          set -euo pipefail
+          NAME="foray-it-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          DB="f6_it_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          DB_USER="f6it_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          ROOT_PW="$(openssl rand -hex 24)"
+          DB_PASS="$(openssl rand -hex 24)"
+          docker run -d --name "$NAME" \
+            -e MYSQL_ROOT_PASSWORD="$ROOT_PW" \
+            -p 33306:3306 \
+            mysql:8.0 \
+            --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/dev/null
+          READY=0
+          for i in $(seq 1 90); do
+            if docker exec -e MYSQL_PWD="$ROOT_PW" "$NAME" mysqladmin ping -uroot --silent >/dev/null 2>&1; then READY=1; break; fi
+            sleep 2
+          done
+          if [ "$READY" != 1 ]; then docker logs "$NAME" | tail -n 80; exit 1; fi
+          docker exec -e MYSQL_PWD="$ROOT_PW" "$NAME" mysql -uroot -e \
+            "CREATE DATABASE \`$DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '$DB_USER'@'127.0.0.1' IDENTIFIED BY '$DB_PASS'; GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, CREATE TEMPORARY TABLES, LOCK TABLES ON \`$DB\`.* TO '$DB_USER'@'127.0.0.1'; FLUSH PRIVILEGES;"
+          CNF="$RUNNER_TEMP/fund-it-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.cnf"
+          (
+            umask 077
+            printf 'user=%s\npassword=%s\nhost=%s\nport=%s\n' "$DB_USER" "$DB_PASS" "127.0.0.1" "33306" > "$CNF"
+          )
+          chmod 600 "$CNF"
+          {
+            echo "FORAY_FUND_IT_DB=$DB"
+            echo "FORAY_FUND_IT_CNF=$CNF"
+            echo "FORAY_IT_MYSQL_NAME=$NAME"
+          } >> "$GITHUB_ENV"
+          echo "资金 IT 专用库 $DB 已创建（临时实例 $NAME:33306；凭据仅写入 runner 临时 CNF，不输出）"
+
+      - name: 后端测试 + 打包（显式含 attendance-server / procurement-server，全 reactor）
         run: |
           set -o pipefail
-          # t5-f3：不再只过滤 foray 包，完整运行 foray-server 反应堆测试并保留 surefire 逐类统计
-          mvn -B -ntp -pl foray-server -am clean test 2>&1 | tee artifacts/backend-test.log
+          # t33：显式列出两个业务 server 模块，不依赖聚合 pom 的隐式覆盖；-am 同时带入 foray-server 与 4 个 yudao.server 测试类
+          mvn -B -ntp -pl foray-server,yudao-module-foray-attendance/yudao-module-foray-attendance-server,yudao-module-foray-procurement/yudao-module-foray-procurement-server -am clean test 2>&1 | tee artifacts/backend-test.log
           mkdir -p artifacts/surefire
           while IFS= read -r f; do
             cp "$f" "artifacts/surefire/$(echo "$f" | tr '/' '_')"
-          done < <(find . -path '*/target/surefire-reports/*.txt' -type f)
+          done < <(find . -path '*/target/surefire-reports/*' \( -name '*.txt' -o -name '*.xml' \) -type f)
           mvn -B -ntp -pl foray-server -am -DskipTests package 2>&1 | tee artifacts/backend-package.log
+
+      - name: 校验资金 IT/Guard 全执行（29 IT + 4 Guard，0 skipped）
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee artifacts/fund-it-counts.log
+          import glob, sys, xml.etree.ElementTree as ET
+          expected = {"FundMysqlConcurrencyTest": 29, "FundItGuardTest": 4}
+          found = {}
+          for path in glob.glob("**/target/surefire-reports/TEST-*.xml", recursive=True):
+              root = ET.parse(path).getroot()
+              name = root.attrib.get("name", "").split(".")[-1]
+              if name in expected:
+                  found[name] = (path, int(root.attrib.get("tests", 0)), int(root.attrib.get("skipped", 0)),
+                                 int(root.attrib.get("failures", 0)), int(root.attrib.get("errors", 0)))
+          ok = True
+          for name, count in expected.items():
+              if name not in found:
+                  print("MISSING " + name); ok = False; continue
+              path, tests, skipped, failures, errors = found[name]
+              print(f"{name}: tests={tests} skipped={skipped} failures={failures} errors={errors} report={path}")
+              if tests != count or skipped != 0 or failures != 0 or errors != 0:
+                  ok = False
+          if not ok:
+              sys.exit(1)
+          print("PASS 资金 IT/Guard 报告完整且 0 skipped")
+          PY
 
       - name: 前端 ci / typecheck / lint / build
         working-directory: foray-ui
@@ -141,7 +210,7 @@ jobs:
           docker build --build-arg BUILD_REVISION="${GITHUB_SHA}" --build-arg BUILD_TIME="${BUILD_TIME}" \
             -t foray-oa-server:local . 2>&1 | tee artifacts/docker-build-server-versioned.log
 
-      - name: 构建上一版本（基线 96b24d8）server 镜像（真实回滚对象）
+      - name: 构建上一版本（基线 bc0a7ed）server 镜像（真实回滚对象）
         run: |
           set -eo pipefail
           BASELINE_DIR="$RUNNER_TEMP/foray-baseline-src"
@@ -341,5 +410,7 @@ jobs:
             docker compose -p "$PROJECT" --env-file "$ENV_FILE" down -v --remove-orphans || true
           fi
           rm -f "$ENV_FILE"
+          if [ -n "${FORAY_IT_MYSQL_NAME:-}" ]; then docker rm -f "$FORAY_IT_MYSQL_NAME" >/dev/null 2>&1 || true; fi
+          if [ -n "${FORAY_FUND_IT_CNF:-}" ]; then rm -f "$FORAY_FUND_IT_CNF" || true; fi
           rm -rf "${RUNNER_TEMP:?}/foray-baseline-src" "$RUNNER_TEMP/Bcrypt.java"
           git worktree prune || true

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { toUserMessage } from '@/utils/error'
 /**
  * 看板视图 —— 按优先级四列（紧急 / 高 / 普通 / 低）
  *
@@ -151,7 +152,7 @@ async function moveTo(id: number, priority: SchedulePriority): Promise<boolean> 
     focusCard(id)
     return true
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '优先级没改成，稍后再试。')
+    ElMessage.error(toUserMessage(error, '优先级没改成，稍后再试。'))
     return false
   } finally {
     savingId.value = null

@@ -1,11 +1,12 @@
 name: Issue 5 QA 隔离验证
 
-# 仅 verify/issue-5 和 verify/issue-6-* push 触发；复用 release-verify 的临时 Compose 约定：
+# verify/issue-5、verify/issue-6-*、verify/issue-7-* push 或手动触发；复用 release-verify 的临时 Compose 约定：
 # ubuntu runner、独立 project/卷/容器名前缀、仅合成随机口令、无 secrets、不部署、不接触生产。
 # 只读权限；证据只上传白名单脱敏文件；job 结束清理容器/卷/网络/镜像/临时 env。
 on:
   push:
-    branches: ["verify/issue-5", "verify/issue-6-*"]
+    branches: ["verify/issue-5", "verify/issue-6-*", "verify/issue-7-*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -101,6 +102,13 @@ jobs:
           docker --version
           docker compose version
 
+      - name: 前端交互测试（既有 14 例 + 新增，真实 Chrome）
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/qa/phase3/unit
+          npm --prefix foray-ui ci --no-audit --no-fund 2>&1 | tee artifacts/qa/phase3/unit/npm-ci.log
+          npm --prefix foray-ui run test 2>&1 | tee artifacts/qa/phase3/unit/interaction-test.log
+
       - name: 后端打包（QA 业务验证镜像）
         run: |
           set -o pipefail
@@ -147,9 +155,15 @@ jobs:
           set -o pipefail
           docker compose -p "$PROJECT" --env-file "$ENV_FILE" up -d --no-build --wait --wait-timeout 600 2>&1 | tail -n 80
 
-      - name: 运行 QA（等待 healthy/BPM 后依次 API/DB、浏览器验收）
+      - name: 运行 QA（等待 healthy/BPM 后依次 API/DB、浏览器验收、Phase3）
         run: |
           set -o pipefail
+          export OA_QA=false
+          export QA_PHASE3=false
+          if [[ "${GITHUB_REF_NAME:-}" == verify/issue-7-* ]]; then
+            export OA_QA=true
+            export QA_PHASE3=true
+          fi
           bash docker/verify/qa/run.sh
 
       - name: 采集栈状态（失败也采集，仅脱敏元数据）
@@ -182,6 +196,14 @@ jobs:
             artifacts/qa/browser/screenshots/*.png
             artifacts/qa/migration.log
             artifacts/qa/recovery.log
+            artifacts/qa/phase3/*.json
+            artifacts/qa/phase3/*.log
+            artifacts/qa/phase3/*.md
+            artifacts/qa/phase3/**/*.json
+            artifacts/qa/phase3/**/*.log
+            artifacts/qa/phase3/**/*.md
+            artifacts/qa/phase3/**/*.png
+            artifacts/qa/phase3/**/*.pdf
           retention-days: 30
           if-no-files-found: warn
 

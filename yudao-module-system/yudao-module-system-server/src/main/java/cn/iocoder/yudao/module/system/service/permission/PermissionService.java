@@ -153,4 +153,16 @@ public interface PermissionService {
      */
     DeptDataPermissionRespDTO getDeptDataPermission(Long userId);
 
+    /**
+     * 获得用户「指定权限」的数据范围：只有授予该权限（或超管）的角色参与计算。
+     *
+     * <p>与 {@link #getDeptDataPermission(Long)} 的区别：后者对所有启用角色的数据范围取并集，
+     * 会把他域角色的范围带进本域。本方法用于「按业务能力过滤」的数据范围判断。</p>
+     *
+     * @param userId     用户编号
+     * @param permission 权限标识
+     * @return 数据范围
+     */
+    DeptDataPermissionRespDTO getDeptDataPermissionByPermission(Long userId, String permission);
+
 }

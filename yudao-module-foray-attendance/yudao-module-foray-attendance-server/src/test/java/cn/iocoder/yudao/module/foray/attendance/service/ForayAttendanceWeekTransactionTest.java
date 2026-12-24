@@ -27,12 +27,14 @@ import cn.iocoder.yudao.module.foray.attendance.service.duty.ForayAttendanceDuty
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleResolution;
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleService;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceSettlementSourceEnum;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceSessionLoader;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekService;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekServiceImpl;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
@@ -112,6 +114,9 @@ class ForayAttendanceWeekTransactionTest {
         ctx.registerBean(ForayAttendanceSettlementLogMapper.class, () -> settlementLogMapper);
         ctx.registerBean(ForayAttendanceRuleService.class, () -> ruleService);
         ctx.registerBean(ForayAttendanceDutyService.class, () -> dutyService);
+        ForayAttendanceSessionLoader sessionLoader = new ForayAttendanceSessionLoader();
+        ReflectionTestUtils.setField(sessionLoader, "punchMapper", punchMapper);
+        ctx.registerBean(ForayAttendanceSessionLoader.class, () -> sessionLoader);
         ctx.registerBean("txConfig", TxConfig.class);
         ctx.register(ForayAttendanceWeekServiceImpl.class);
         ctx.refresh();

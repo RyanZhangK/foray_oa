@@ -21,6 +21,10 @@ export const STORAGE_KEYS = {
   refreshToken: 'refreshToken',
   /** 当前登录用户 */
   user: 'user',
+  /** 主题偏好：dark | light | system（默认 dark） */
+  theme: 'theme',
+  /** 跨标签数据刷新信号（只存触发信号，不存业务数据） */
+  dataChanged: 'data-changed',
 } as const
 
 function fullKey(key: string): string {
@@ -55,13 +59,13 @@ export function storageRemove(key: string): void {
   localStorage.removeItem(fullKey(key))
 }
 
-/** 清掉本应用写过的全部键（退出登录时调用，不碰同域其它应用） */
+/** 清掉本应用写过的会话/数据键（退出登录时调用，不碰同域其它应用；主题偏好保留） */
 export function storageClearApp(): void {
   if (typeof localStorage === 'undefined') return
   const keys: string[] = []
   for (let i = 0; i < localStorage.length; i += 1) {
     const k = localStorage.key(i)
-    if (k && k.startsWith(PREFIX)) keys.push(k)
+    if (k && k.startsWith(PREFIX) && k !== PREFIX + STORAGE_KEYS.theme) keys.push(k)
   }
   keys.forEach((k) => localStorage.removeItem(k))
 }

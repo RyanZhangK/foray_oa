@@ -1,0 +1,305 @@
+{
+  "version": "1.0",
+  "baseUrlEnv": "FORAY_UI_URL",
+  "viewports": [
+    {
+      "key": "360",
+      "width": 360,
+      "height": 800
+    },
+    {
+      "key": "390",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "key": "430",
+      "width": 430,
+      "height": 932
+    },
+    {
+      "key": "768",
+      "width": 768,
+      "height": 1024
+    },
+    {
+      "key": "1366",
+      "width": 1366,
+      "height": 768
+    },
+    {
+      "key": "1440",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "key": "1920",
+      "width": 1920,
+      "height": 1080
+    }
+  ],
+  "supplementaryBreakpoints": [
+    {
+      "key": "1280",
+      "width": 1280,
+      "height": 800
+    }
+  ],
+  "core1280": [
+    "overview",
+    "attendance-heatmap",
+    "procurement-list",
+    "fund-stats",
+    "my-advances",
+    "finance-returns",
+    "approvals",
+    "notices"
+  ],
+  "core390Dark": [
+    "overview",
+    "attendance-heatmap",
+    "procurement-list",
+    "procurement-register",
+    "payment-multi-payer",
+    "fund-stats",
+    "finance-returns",
+    "approvals"
+  ],
+  "statesPages": [
+    "overview",
+    "procurement-list",
+    "my-advances",
+    "finance-returns",
+    "fund-stats",
+    "approvals",
+    "notices",
+    "members",
+    "attendance-heatmap"
+  ],
+  "pages": [
+    {
+      "key": "login",
+      "title": "登录",
+      "route": "/login",
+      "role": "anon",
+      "requiresAuth": false,
+      "printTarget": false,
+      "states": []
+    },
+    {
+      "key": "overview",
+      "title": "个人工作台",
+      "route": "/overview",
+      "role": "qa9102",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": [
+        "loading",
+        "empty",
+        "error"
+      ]
+    },
+    {
+      "key": "schedule",
+      "title": "日程",
+      "route": "/schedule",
+      "role": "qa9102",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": []
+    },
+    {
+      "key": "attendance-today",
+      "title": "今日考勤",
+      "route": "/attendance",
+      "role": "qa9102",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": []
+    },
+    {
+      "key": "attendance-heatmap",
+      "title": "出勤热力图",
+      "route": "/attendance?view=heatmap",
+      "role": "qa9102",
+      "requiresAuth": true,
+      "printTarget": true,
+      "states": [
+        "loading",
+        "error"
+      ]
+    },
+    {
+      "key": "attendance-day",
+      "title": "每日考勤详情",
+      "route": "/attendance?view=heatmap&date={leave_day}",
+      "role": "qa9102",
+      "requiresAuth": true,
+      "panel": true,
+      "printTarget": false,
+      "states": []
+    },
+    {
+      "key": "requests",
+      "title": "请假及补卡",
+      "route": "/requests",
+      "role": "qa9102",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": []
+    },
+    {
+      "key": "procurement-list",
+      "title": "采购列表",
+      "route": "/procurement",
+      "role": "qa9102",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": [
+        "loading",
+        "empty",
+        "error"
+      ]
+    },
+    {
+      "key": "procurement-register",
+      "title": "采购登记",
+      "route": "/procurement?tab=finance",
+      "role": "qa9101",
+      "actionText": "登记采购",
+      "requiresAuth": true,
+      "printTarget": true,
+      "states": []
+    },
+    {
+      "key": "payment-multi-payer",
+      "title": "多人垫付表单",
+      "route": "/procurement?tab=finance",
+      "role": "qa9104",
+      "actionText": "登记支付",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": []
+    },
+    {
+      "key": "my-advances",
+      "title": "我的垫付",
+      "route": "/procurement?tab=advances",
+      "role": "qa9102",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": [
+        "loading",
+        "empty",
+        "error"
+      ]
+    },
+    {
+      "key": "finance-returns",
+      "title": "财务归还",
+      "route": "/procurement?tab=advances",
+      "role": "qa9104",
+      "actionText": "登记归还",
+      "requiresAuth": true,
+      "printTarget": true,
+      "states": [
+        "loading",
+        "empty",
+        "error"
+      ]
+    },
+    {
+      "key": "fund-stats",
+      "title": "资金统计",
+      "route": "/procurement?tab=stats",
+      "role": "qa9104",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": [
+        "loading",
+        "empty",
+        "error"
+      ]
+    },
+    {
+      "key": "approvals",
+      "title": "待办及审批",
+      "route": "/approvals",
+      "role": "qa9103",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": [
+        "loading",
+        "empty",
+        "error"
+      ]
+    },
+    {
+      "key": "notices",
+      "title": "公告",
+      "route": "/notices",
+      "role": "admin",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": [
+        "loading",
+        "empty",
+        "error"
+      ]
+    },
+    {
+      "key": "members",
+      "title": "组织管理",
+      "route": "/members",
+      "role": "admin",
+      "requiresAuth": true,
+      "printTarget": false,
+      "states": [
+        "loading",
+        "empty",
+        "error"
+      ]
+    }
+  ],
+  "printTargets": [
+    {
+      "key": "procurement-application",
+      "page": "procurement-register",
+      "label": "采购申请单",
+      "trigger": "打印"
+    },
+    {
+      "key": "procurement-finance",
+      "page": "fund-stats",
+      "label": "采购及资金明细",
+      "trigger": "打印"
+    },
+    {
+      "key": "attendance-report",
+      "page": "attendance-heatmap",
+      "label": "个人考勤报表",
+      "trigger": "打印"
+    }
+  ],
+  "forbiddenCopy": [
+    "todo-page",
+    "flow-page",
+    "page-kit",
+    "oa-todo",
+    "undefined",
+    "NaN",
+    "{{",
+    "admin-api",
+    "/foray/"
+  ],
+  "internalScrollSelectors": [
+    ".table-scroll",
+    ".heatmap-scroll",
+    ".el-scrollbar__wrap",
+    ".el-table__body-wrapper",
+    ".el-table__header-wrapper",
+    "pre",
+    "code"
+  ],
+  "notes": "路由以实现为准；data-page 缺失时按 route + 标题文本回退并记录；考勤日详情为抽屉/面板（panel=true），通过 date 深链打开。"
+}

@@ -48,4 +48,9 @@ public class PermissionApiImpl implements PermissionApi {
         return success(permissionService.getDeptDataPermission(userId));
     }
 
+    @Override
+    public CommonResult<DeptDataPermissionRespDTO> getDeptDataPermissionByPermission(Long userId, String permission) {
+        return success(permissionService.getDeptDataPermissionByPermission(userId, permission));
+    }
+
 }

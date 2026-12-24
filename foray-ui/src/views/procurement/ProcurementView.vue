@@ -36,7 +36,6 @@ import {
   getProcurementApi,
   getProcurementPageApi,
   getProcurementStatisticsApi,
-  purchaseProcurementApi,
   submitProcurementApi,
   updateProcurementApi,
   type ProcurementApplicationSaveVO,
@@ -49,10 +48,12 @@ import { getTodoTaskPageApi } from '@/api/bpm'
 import { getUserSimpleListApi } from '@/api/user'
 import { nextSeqFrom } from '@/api/procurement-rules'
 import { formatAmount } from '@/utils/format'
+import { VIEWPORT } from '@/utils/responsive'
 import ProcurementList from './ProcurementList.vue'
 import ProcurementBoard from './ProcurementBoard.vue'
 import ProcurementDetail from './ProcurementDetail.vue'
 import ProcurementCreate from './ProcurementCreate.vue'
+import ProcurementFinance from './ProcurementFinance.vue'
 import {
   STATUS_FILTERS,
   actionsOf,
@@ -77,7 +78,7 @@ function onResize() {
 const route = useRoute()
 const router = useRouter()
 
-const view = ref<'list' | 'board'>('list')
+const view = ref<'list' | 'board' | 'finance'>('list')
 /**
  * 状态筛选。这是**服务端过滤**：值直接进 `application/page?businessStatus=X`，
  * 列表内容与「N 张」计数都来自同一个查询的 total，和首页「审批在途 N 张」同口径。
@@ -99,11 +100,13 @@ const actionBusy = ref(false)
 const viewOptions: SegmentOption[] = [
   { label: '列表', value: 'list' },
   { label: '看板', value: 'board' },
+  { label: '资金', value: 'finance' },
 ]
 
 const layout = computed(() => {
   const width = viewportWidth.value
-  return { compact: width < 768, narrow: width < 1280 }
+  // 公共断点（A3 §3.3）：手机 <768 收紧触控，桌面 1024–1439 为窄栏，宽屏 ≥1440 才启用宽屏布局。
+  return { compact: width < VIEWPORT.tabletMin, narrow: width < VIEWPORT.wideMin }
 })
 
 const filteredRows = computed(() => records.value)
@@ -383,6 +386,11 @@ onMounted(async () => {
  */
 async function applyRouteQuery() {
   const query = route.query
+  const rawTab = query.tab
+  const tabValue = Array.isArray(rawTab) ? rawTab[0] : rawTab
+  if (tabValue === 'advances' || tabValue === 'finance' || tabValue === 'stats') {
+    view.value = 'finance'
+  }
   const rawStatus = query.businessStatus
   const statusValue = Array.isArray(rawStatus) ? rawStatus[0] : rawStatus
   if (statusValue !== undefined && statusValue !== '') {
@@ -518,10 +526,6 @@ async function runAction(key: ProcurementActionKey) {
         await cancelProcurementApi(request)
         ElMessage({ type: 'success', message: `${record.applicationNo} 已撤回。`, duration: 2400 })
         break
-      case 'purchase':
-        await purchaseProcurementApi(request)
-        ElMessage({ type: 'success', message: `${record.applicationNo} 已登记采购。`, duration: 2400 })
-        break
       case 'close':
         await closeProcurementApi(request)
         ElMessage({ type: 'success', message: `${record.applicationNo} 已关闭。`, duration: 2400 })
@@ -647,7 +651,7 @@ function onFilter(value: string | number) {
         </li>
       </ul>
 
-      <div class="toolbar">
+      <div v-if="view !== 'finance'" class="toolbar">
         <DsSegmentedControl
           :model-value="filter"
           :options="STATUS_FILTERS"
@@ -690,13 +694,15 @@ function onFilter(value: string | number) {
         />
       </section>
 
-      <section v-else class="panel panel--board" aria-label="单据看板">
+      <section v-else-if="view === 'board'" class="panel panel--board" aria-label="单据看板">
         <ProcurementBoard :records="records" :nickname="nickname" @open="openDetail" />
       </section>
 
+      <ProcurementFinance v-else />
+
       <!-- 服务端分页：当前筛选 + 当前页；列表与看板共用（看板只展示当前页记录） -->
       <el-pagination
-        v-if="!loadError && filterTotal > 0"
+        v-if="view !== 'finance' && !loadError && filterTotal > 0"
         class="pager"
         background
         layout="total, prev, pager, next"
@@ -798,6 +804,16 @@ function onFilter(value: string | number) {
   gap: var(--space-3);
   flex-wrap: wrap;
   min-width: 0;
+}
+
+/*
+ * 手机：状态筛选共 10 项，横排 min-content 约 544px，会把 390 视口页面撑到 561px。
+ * compact 下让细分段在自身范围内换行（不横向滚动页面、不删选项），保证 A3 §6 全页无横向溢出。
+ */
+.procurement.is-compact .toolbar :deep(.seg) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  border-radius: var(--radius-md);
 }
 
 .toolbar__count {

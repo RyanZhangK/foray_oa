@@ -13,9 +13,9 @@
 2. `01-yudao-bpm-schema.sql` —— Foray 采购审批所需的最小 BPM 兼容表（流程定义/实例、任务、表单、
    监听器、用户组、分类、OA 请假）。**不是完整 BPM 模块**；需要完整 BPM 能力时改用上游官方建表脚本。
    `bpm_process_definition_info.form_fields` / `simple_model` 使用 `text` 而非 `varchar(5000/10000)`：utf8mb4 下整行字节超过 MySQL 65535 限制会导致初始化在 `ERROR 1118` 中止，后续 `foray_*.sql` 不会执行。
-3. `foray_attendance.sql` → `foray_procurement.sql` → `foray_schedule.sql`
+3. `foray_attendance.sql` → `foray_procurement.sql` → `foray_procurement_finance.sql` → `foray_schedule.sql`
    → `foray_schedule_menu.sql` → `foray_schedule_notify.sql` → `foray_single_tenant_cleanup.sql`
-   —— 本仓库三个业务域的建表与种子。
+   —— 本仓库三个业务域的建表与种子（`foray_procurement_finance.sql` 必须在 `foray_procurement.sql` 之后，后者会清理并重建 25700–25799 菜单）。
 
 顺序是安全的：BPM 与菜单/角色种子引用的平台表由第 1 步先建好；`foray_*` 基础建表脚本
 `CREATE TABLE IF NOT EXISTS` / `INSERT IGNORE`，可重复执行，不会覆盖已有业务数据。
@@ -43,7 +43,7 @@ sed '/^-- DOWN/,$d' sql/mysql/foray_attendance_rule_grades.sql | \
 
 ## 与 sql/mysql/ 的关系
 
-本目录中的 6 个 `foray_*.sql` 是 `sql/mysql/` 同名脚本的**逐字副本**，供 `docker compose` 一键起库使用；
+本目录中的 7 个 `foray_*.sql` 是 `sql/mysql/` 同名脚本的**逐字副本**，供 `docker compose` 一键起库使用；
 交付前用 `cmp` 比对一致。`01-yudao-bpm-schema.sql` 与 `00-yudao-schema.sql` 是 Docker 初始化的补充，
 不放 `sql/mysql/`。脚本的约定（必备字段、索引命名、可重复执行、增量迁移写法）见
 [`sql/mysql/README.md`](../../../sql/mysql/README.md)；修改表结构时两个目录要同步，避免

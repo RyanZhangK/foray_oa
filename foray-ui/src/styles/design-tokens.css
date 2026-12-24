@@ -8,38 +8,45 @@
  *   3. 动效只改颜色，200ms ease-out；禁止位移/缩放（组件库动画在 element-theme.css 里做了"仅颜色"降级）。
  *   4. 4px 栅格；compact 行高 44px；字级只取 11/12/13/15/17 五档（契约不设展示级字号）。
  *   5. 衬线数字 + 系统色状态词 + 门槛条的组合只在首页"工时"格出现一次，数字 17px；其它地方回到正文级。
+ *
+ * 主题：`:root` 是亮色基线，`html.dark` 覆盖暗色（品牌暗色仍是默认偏好，由 index.html 首帧脚本写入）。
  */
 
 :root {
-  /* ── color  基底（合同值 #1c1c1e / #2c2c2e / #3a3a3c） ───────────────── */
-  --color-bg: #1c1c1e;              /* 页面底 */
-  --color-surface: #2c2c2e;         /* 卡片：不透明，毛玻璃不用于卡片 */
-  --color-surface-raised: #3a3a3c;  /* 分组/悬浮块/日期格、选中态底色 */
-  --color-surface-sunken: #171719;  /* 表格斑马行、代码块；比 bg 低一档而不是高一档 */
-  --color-hover: rgba(255, 255, 255, 0.06);   /* 行/格 hover 叠加层 */
-  --color-active: rgba(255, 255, 255, 0.10);  /* 按下态叠加层 */
-  --color-selected: #3a3a3c;                  /* 选中项底色（不用蓝条） */
+  color-scheme: light;
+
+  /* ── color  基底（亮色） ─────────────────────────────────────────────── */
+  --color-bg: #f2f2f7;              /* 页面底 */
+  --color-surface: #ffffff;         /* 卡片：不透明，毛玻璃不用于卡片 */
+  --color-surface-raised: #f4f4f8;  /* 分组/悬浮块/日期格、选中态底色 */
+  --color-surface-sunken: #e9e9ee;  /* 表格斑马行、代码块；比 bg 低一档而不是高一档 */
+  --color-hover: rgba(0, 0, 0, 0.04);   /* 行/格 hover 叠加层 */
+  --color-active: rgba(0, 0, 0, 0.07);  /* 按下态叠加层 */
+  --color-selected: #e8e8ed;            /* 选中项底色（不用蓝条） */
   /* 导航指示条色量：色相永远是状态色（蓝=进行中），只用"面积"表达"这是我"，不是彩条底板（R3） */
   --size-nav-indicator: 2px;
 
-  /* ── color  文字（白的不同浓度；实值见对比度表） ─────────────────────── */
-  --color-fg: rgba(255, 255, 255, 0.92);          /* 正文 ≈ #ededed，底色上 14.5:1 */
-  --color-fg-secondary: rgba(255, 255, 255, 0.66); /* 次要说明 ≈ #b7b7b8，卡片上 6.96:1 */
-  /* 弱说明（时间戳、单位、表头、页脚这类 11–12px 的辅助信息）：0.42 时在卡片上只有 3.76:1，
-     不满足正文 4.5:1，提到 0.52（≈4.9:1）。真正的禁用态另用 --color-fg-muted（WCAG 明确豁免）。 */
-  --color-fg-disabled: rgba(255, 255, 255, 0.52);
-  --color-fg-muted: rgba(255, 255, 255, 0.36);     /* 仅用于不可删除的占位说明 */
-  --color-fg-disabled-strong: rgba(255, 255, 255, 0.6); /* 禁用按钮上的字：raised 上 5.24:1，过 AA */
+  /* ── color  文字（黑的不同浓度；占位用 ≥4.5:1 的值） ───────────────────── */
+  --color-fg: rgba(0, 0, 0, 0.88);          /* 正文 ≈ #1c1c1e */
+  --color-fg-secondary: rgba(0, 0, 0, 0.62); /* 次要说明 ≥5.5:1 */
+  --color-fg-disabled: rgba(0, 0, 0, 0.45);
+  --color-fg-muted: rgba(0, 0, 0, 0.32);     /* 仅用于不可删除的占位说明 */
+  --color-fg-disabled-strong: rgba(0, 0, 0, 0.52); /* 禁用按钮上的字 */
+  --color-fg-strong: #000000;                /* 最强前景，用于信号按钮 hover */
+  --color-signal-surface: var(--color-fg);
+  --color-signal-surface-hover: var(--color-fg-strong);
+  --color-signal-surface-active: var(--color-fg-secondary);
+  --color-signal-on: var(--color-bg);
 
-  /* ── color  线（合同值：1px 白色 8%–12%） ─────────────────────────────── */
-  --color-line: rgba(255, 255, 255, 0.08);        /* 卡片轮廓 / 表格行线 */
-  --color-line-strong: rgba(255, 255, 255, 0.12); /* 输入框、分区标题下划线、焦点容器 */
+  /* ── color  线 ───────────────────────────────────────────────────────── */
+  --color-line: rgba(0, 0, 0, 0.08);        /* 卡片轮廓 / 表格行线 */
+  --color-line-strong: rgba(0, 0, 0, 0.14); /* 输入框、分区标题下划线、焦点容器 */
 
-  /* ── color  系统色（合同值，只做状态，不做装饰） ──────────────────────── */
-  --color-blue: #0a84ff;
-  --color-green: #30d158;
-  --color-orange: #ff9f0a;
-  --color-red: #ff453a;
+  /* ── color  系统色（亮色可辨识信号，只做状态，不做装饰） ─────────────── */
+  --color-blue: #007aff;
+  --color-green: #34c759;
+  --color-orange: #ff9500;
+  --color-red: #ff3b30;
 
   /* 状态别名：组件只准用这组，不直接写色相名 */
   --color-state-progress: var(--color-blue);   /* 进行中 / 已批准 */
@@ -47,29 +54,28 @@
   --color-state-attention: var(--color-orange);/* 将到期 / 待处理 / 欠工时 */
   --color-state-fault: var(--color-red);       /* 失败 / 驳回 / 超期 */
 
-  /* 系统色作小号文字时的可读版本（合同色在 #2c2c2e 上 <4.5:1 时的替身） */
-  --color-on-surface-progress: #4da3ff;        /* ≈ 5.31:1 */
-  --color-on-surface-ok: var(--color-green);   /* 6.89:1，无需替身 */
-  --color-on-surface-attention: var(--color-orange); /* 6.78:1 */
-  --color-on-surface-fault: #ff6b62;           /* ≈ 5.00:1 */
+  /* 系统色作小号文字时的可读版本（亮色 on-surface 深色替身） */
+  --color-on-surface-progress: #0055b3;
+  --color-on-surface-ok: #1f7a36;
+  --color-on-surface-attention: #a35200;
+  --color-on-surface-fault: #c41e14;
 
-  /* 系统色作 底 上的文字（徽章）时统一用深墨，不用白 */
+  /* 系统色作底上的文字（徽章）时统一用深墨，不用白 */
   --color-on-signal: #1c1c1e;
 
   /* 状态点尺寸、焦点、选区 */
   --size-status-dot: 6px;
-  --color-focus-ring: #0a84ff;                 /* 仅作 2px 外轮廓，不进布局 */
-  --color-selection-bg: rgba(10, 132, 255, 0.30);
+  --color-focus-ring: #0066cc;                 /* 仅作 2px 外轮廓，不进布局 */
+  --color-selection-bg: rgba(0, 122, 255, 0.22);
 
   /* ── 毛玻璃（只允许：侧边栏、浮层） ─────────────────────────────────────── */
-  --color-glass: rgba(28, 28, 30, 0.8);
-  --color-glass-raise: rgba(44, 44, 46, 0.82);
+  --color-glass: rgba(255, 255, 255, 0.78);
+  --color-glass-raise: rgba(255, 255, 255, 0.86);
   --blur-glass: blur(40px);     /* 合同值：只配 --color-glass 用在侧栏/浮层 */
   --blur-glass-raise: blur(40px);
   --backdrop-glass: saturate(180%) var(--blur-glass); /* 可选饱和补偿，默认不叠暗色遮罩 */
-  /* 移动端抽屉：侧栏底在 8% 白分隔线上"横向"分层（顶缘一线 + 下滑柔影指向它覆盖的内容），
-     与浮层同一种"窗口光"语言（--elevation-float），不是黑阴影装饰。只在 <768px 的抽屉上使用。 */
-  --elevation-sheet: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+  --elevation-sheet: 0 1px 0 rgba(255, 255, 255, 0.6) inset, 0 12px 32px -12px rgba(0, 0, 0, 0.18);
+  --elevation-float: 0 1px 0 rgba(255, 255, 255, 0.7) inset;
 
   /* ── font  族（标题衬线：Noto Serif SC / Georgia；正文：SF Pro Text） ─── */
   --font-serif: Georgia, 'Noto Serif SC', 'Songti SC', 'STSong', serif;
@@ -129,10 +135,10 @@
   --layout-bento-columns: 12;
   --layout-bento-min-cell: 240px;
   --layout-bento-compact-breakpoint: 1024px; /* 日程页周视图用：< 1024 两天一列（§12 未覆盖此页） */
-  /* 首页 Bento 三档（design-brief §12.1）：≥1280 四列 / 768–1279 两列 / <768 单列 */
+  /* 首页 Bento 三档（design-brief §12.1）：≥1440 四列 / 768–1439 两列 / <768 单列 */
   --layout-bento-columns-wide: 4;
   --layout-bento-columns-mid: 2;
-  --layout-bento-breakpoint-wide: 1280px;
+  --layout-bento-breakpoint-wide: 1440px;
   --layout-bento-breakpoint-mid: 768px;
 
   /* ── duration  200ms ease-out，仅颜色 ─────────────────────────────────── */
@@ -152,16 +158,58 @@
   --z-dialog: 300;
   --z-toast: 400;
 
-  /* ── elevation：暗色下用"更亮一层"表达浮起，不用黑阴影 ─────────────────── */
+  /* ── elevation：亮色用极浅边缘 + 柔影 ───────────────────────────────────── */
   --elevation-flat: none;
-  --elevation-float: 0 1px 0 rgba(255, 255, 255, 0.06) inset; /* 浮层上缘一线白，模拟窗口光 */
+}
+
+html.dark {
+  color-scheme: dark;
+
+  /* ── color  基底（暗色，品牌基线） ─────────────────────────────────────── */
+  --color-bg: #1c1c1e;
+  --color-surface: #2c2c2e;
+  --color-surface-raised: #3a3a3c;
+  --color-surface-sunken: #171719;
+  --color-hover: rgba(255, 255, 255, 0.06);
+  --color-active: rgba(255, 255, 255, 0.10);
+  --color-selected: #3a3a3c;
+
+  --color-fg: rgba(255, 255, 255, 0.92);          /* 正文 ≈ #ededed，底色上 14.5:1 */
+  --color-fg-secondary: rgba(255, 255, 255, 0.66); /* 次要说明 ≈ #b7b7b8，卡片上 6.96:1 */
+  --color-fg-disabled: rgba(255, 255, 255, 0.52);
+  --color-fg-muted: rgba(255, 255, 255, 0.36);
+  --color-fg-disabled-strong: rgba(255, 255, 255, 0.6);
+  --color-fg-strong: #ffffff;
+  --color-signal-surface: var(--color-fg);
+  --color-signal-surface-hover: var(--color-fg-strong);
+  --color-signal-surface-active: var(--color-fg-secondary);
+  --color-signal-on: var(--color-bg);
+
+  --color-line: rgba(255, 255, 255, 0.08);
+  --color-line-strong: rgba(255, 255, 255, 0.12);
+
+  --color-blue: #0a84ff;
+  --color-green: #30d158;
+  --color-orange: #ff9f0a;
+  --color-red: #ff453a;
+
+  --color-on-surface-progress: #4da3ff;        /* ≈ 5.31:1 */
+  --color-on-surface-ok: var(--color-green);   /* 6.89:1，无需替身 */
+  --color-on-surface-attention: var(--color-orange); /* 6.78:1 */
+  --color-on-surface-fault: #ff6b62;           /* ≈ 5.00:1 */
+
+  --color-on-signal: #1c1c1e;
+
+  --color-focus-ring: #0a84ff;
+  --color-selection-bg: rgba(10, 132, 255, 0.30);
+
+  --color-glass: rgba(28, 28, 30, 0.8);
+  --color-glass-raise: rgba(44, 44, 46, 0.82);
+  --elevation-sheet: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+  --elevation-float: 0 1px 0 rgba(255, 255, 255, 0.06) inset;
 }
 
 /* ── 基础层（只做 token 落地，不含业务组件样式） ───────────────────────────── */
-:root {
-  color-scheme: dark;
-}
-
 html {
   background: var(--color-bg);
   color: var(--color-fg);

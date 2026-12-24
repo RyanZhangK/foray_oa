@@ -13,6 +13,7 @@
 import { computed, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
+import { toUserMessage } from '@/utils/error'
 
 const router = useRouter()
 const route = useRoute()
@@ -39,11 +40,9 @@ async function onSubmit() {
     await userStore.login(form.username.trim(), form.password)
     await router.replace(redirect.value)
   } catch (error) {
-    // 不论哪类失败都只如实显示：后端 msg（账号密码错、5xx 包装）或网络层文案。
+    // 失败文案统一归一化（A3 §7.2）：不把 HTTP/堆栈/技术文案带上屏。
     // 不写 token、不 enableMock、不跳转 —— 失败就停在登录页。
-    const message = error instanceof Error ? error.message : String(error)
-    // 后端 msg 已自带「登录失败，账号密码不正确」这类前缀，不再重复加「登录失败：」
-    errorMessage.value = message || '请检查账号或密码。'
+    errorMessage.value = toUserMessage(error, '请检查账号或密码。')
   } finally {
     submitting.value = false
   }

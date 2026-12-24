@@ -81,6 +81,9 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
     private ForayAttendancePunchMapper punchMapper;
 
     @Resource
+    private ForayAttendanceSessionLoader sessionLoader;
+
+    @Resource
     private ForayAttendanceLeaveMapper leaveMapper;
 
     @Resource
@@ -116,10 +119,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         // 1) 档位：阈值来自「按人解析出的档位」，纯函数只接收参数（不在代码里写死 30 小时）
         ForayAttendanceRuleResolution resolution = ruleService.resolveForUser(userId);
         int baseRequiredMinutes = resolution.minutes();
-        // 2) 打卡与请假：本周的全部事实
-        List<ForayAttendancePunchDO> punches = punchMapper.selectListByUserIdAndTimeRange(userId,
-                ForayAttendanceCalculator.pairWindowBegin(start),
-                ForayAttendanceCalculator.weekEndExclusive(start));
+        // 2) 请假：本周的全部事实（打卡走统一会话加载器，跨周连续配对）
         List<LocalDate> leaveDates = new ArrayList<>();
         List<ForayAttendanceLeaveDO> leaves = leaveMapper.selectListByUserIdAndDateRange(userId,
                 start, start.plusDays(ForayAttendanceCalculator.WEEK_DAYS - 1L));
@@ -130,13 +130,8 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         //    而 Calculator 是纯函数，只认传进来的 requiredMinutes（规格 §5：不在纯函数里查规则）
         int requiredMinutes = effectiveMinutesOf(baseRequiredMinutes, leaveDates, start);
         // 4) 纯函数：把事实换算成结论（可复现，无 IO）
-        List<ForayAttendancePunchEvent> events = new ArrayList<>(punches.size());
-        for (ForayAttendancePunchDO punch : punches) {
-            events.add(ForayAttendancePunchEvent.of(punch.getId(), punch.getPunchTime(), punch.getPunchType()));
-        }
-        List<ForayAttendancePunchRow> sessions = ForayAttendanceCalculator.pairPunches(events,
-                ForayAttendanceCalculator.pairWindowBegin(start),
-                ForayAttendanceCalculator.weekEndExclusive(start));
+        List<ForayAttendancePunchRow> sessions = sessionLoader.loadSessions(userId, start,
+                start.plusDays(ForayAttendanceCalculator.WEEK_DAYS - 1L));
         ForayAttendanceWeekSummary summary = ForayAttendanceCalculator.calcWeek(sessions, leaveDates, start,
                 requiredMinutes, BigDecimal.ZERO, BigDecimal.ZERO);
         String fingerprint = ForayAttendanceCalculator.fingerprint(sessions, leaveDates);
@@ -703,7 +698,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
             if (previewLatest && dayRows.isEmpty()) {
                 // 与 buildWeekView 的「未结算 → 只读预览」分支一致：settled=false，数字现算且不落库
                 ForayAttendanceWeekRespVO preview = ForayAttendanceConvertSupport.preview(summary.getUserId(), start,
-                        punchMapper, leaveMapper, ruleService);
+                        sessionLoader, leaveMapper, ruleService);
                 preview.setDutyUserIds(dutyUserIds);
                 result.add(preview);
                 continue;
@@ -820,7 +815,7 @@ public class ForayAttendanceWeekServiceImpl implements ForayAttendanceWeekServic
         ForayAttendanceWeeklySummaryDO summary = summaryMapper.selectLatestByUserIdAndWeekStart(userId, start);
         ForayAttendanceWeekRespVO respVO;
         if (summary == null) {
-            respVO = ForayAttendanceConvertSupport.preview(userId, start, punchMapper, leaveMapper, ruleService);
+            respVO = ForayAttendanceConvertSupport.preview(userId, start, sessionLoader, leaveMapper, ruleService);
         } else {
             respVO = BeanUtils.toBean(summary, ForayAttendanceWeekRespVO.class);
             respVO.setSummaryId(summary.getId());

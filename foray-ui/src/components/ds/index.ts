@@ -14,6 +14,8 @@
  *   DsEmptyState       空态（给方向）
  *   DsSegmentedControl 分段控件
  *   DsStatusDot / DsStatusTag  状态点 / 状态标签（系统色语义映射见 status.ts）
+ *   DsStateBlock       统一异步状态块（loading / refreshing / error / empty，A3 §5.3）
+ *   DsThemeSwitch      主题切换（深色 / 浅色 / 跟随系统，A3 §3.1）
  *
  * 迁移说明（t3 交付）：值统一在本文件用 defineAsyncComponent 转成组件再导出。
  * 直接 re-export 其它 SFC 时，只要本文件与那些 SFC 互相引用（组件 ↔ status.ts 的变体），
@@ -32,6 +34,8 @@ export const DsEmptyState: Component = defineAsyncComponent(() => import('./DsEm
 export const DsSegmentedControl: Component = defineAsyncComponent(() => import('./DsSegmentedControl.vue'))
 export const DsStatusDot: Component = defineAsyncComponent(() => import('./DsStatusDot.vue'))
 export const DsStatusTag: Component = defineAsyncComponent(() => import('./DsStatusTag.vue'))
+export const DsStateBlock: Component = defineAsyncComponent(() => import('./DsStateBlock.vue'))
+export const DsThemeSwitch: Component = defineAsyncComponent(() => import('./DsThemeSwitch.vue'))
 
 export type { DsGridColumn } from './DsDataGrid.vue'
 export type { StatSegment } from './DsStatBlock.vue'

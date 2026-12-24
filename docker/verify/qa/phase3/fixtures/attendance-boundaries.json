@@ -1,0 +1,19 @@
+{
+  "seed": "qa7-seed-v1",
+  "users": {"heat": 9102, "team_b": 9107, "leader_a": 9103, "leader_b": 9110, "finance": 9104, "finance_read": 9105, "handler": 9106, "member": 9101, "member_leave": 9109},
+  "weeks": {
+    "W-4": {"monday": -4, "expected": {"mon": 1, "tue": 119, "wed": 120, "thu": 239, "fri": 240}},
+    "W-3": {"monday": -3, "expected": {"mon": 359, "tue": 360, "wed": 479, "thu": 480, "fri": 1}},
+    "W-2": {"monday": -2, "expected": {"tue": 540}, "versions": [1, 2]},
+    "W-9": {"monday": -9, "expected": {"thu_leave_no_punch": 0, "fri_leave_with_punch": 480}}
+  },
+  "cross_day": {
+    "D7-a": {"start": "W-6 Fri 23:00", "end": "W-5 Mon 01:00", "expected": {"prev_week_seconds": 176400, "next_week_seconds": 3600, "total_seconds": 180000}},
+    "D7-b": {"start": "W-8 Sun 23:00", "end": "W-7 Mon 01:00", "expected": {"sun_minutes": 60, "mon_minutes": 60, "exception": false}},
+    "cross_year": {"start": "2025-12-31 23:30", "end": "2026-01-01 00:30", "expected": {"dec31_minutes": 30, "jan01_minutes": 30}},
+    "leap_day": {"date": "2024-02-29", "minutes": 60, "level": 1}
+  },
+  "levels": {"0": 0, "1": [1, 119], "2": [120, 239], "3": [240, 359], "4": ">=360"},
+  "empty_status": ["FUTURE", "NOT_JOINED", "LEFT"],
+  "masked_fields": {"effectiveMinutes": 0, "dataSource": "NONE", "settled": false, "reconciled": null}
+}

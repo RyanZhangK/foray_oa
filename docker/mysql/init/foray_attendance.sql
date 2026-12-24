@@ -182,7 +182,7 @@ CREATE TABLE IF NOT EXISTS `foray_attendance_leave`
     `id`         bigint       NOT NULL AUTO_INCREMENT COMMENT '编号',
     `user_id`    bigint       NOT NULL COMMENT '用户编号（只来自登录态）',
     `leave_date` date         NOT NULL COMMENT '请假日期（一天一行）',
-    `leave_kind` tinyint      NOT NULL DEFAULT 1 COMMENT '请假类型：1-事假 2-病假 3-公假 4-其他',
+    `leave_kind` tinyint      NOT NULL DEFAULT 1 COMMENT '请假类型：1-事假 2-病假 3-公出 4-其他',
     `reason`     varchar(255)          DEFAULT NULL COMMENT '请假事由',
     `creator`    varchar(64)           DEFAULT '' COMMENT '创建者',
     `create_time` datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -321,6 +321,7 @@ VALUES (3000, '考勤管理', '', 1, 60, 0, 'foray-attendance', 'ep:calendar', N
        (3040, '周结算查询（本人）', 'foray:attendance:week:query', 3, 1, 3004, '', '', NULL, NULL, 0, b'1', b'1', b'1', 'system', 'system', b'0'),
        (3041, '周结算管理', 'foray:attendance:week:manage', 3, 2, 3004, '', '', NULL, NULL, 0, b'1', b'1', b'1', 'system', 'system', b'0'),
        (3042, '触发结算', 'foray:attendance:week:settle', 3, 3, 3004, '', '', NULL, NULL, 0, b'1', b'1', b'1', 'system', 'system', b'0'),
+       (3043, '全队周结算查看/成员考勤查看', 'foray:attendance:week:team:query', 3, 4, 3004, '', '', NULL, NULL, 0, b'1', b'1', b'1', 'system', 'system', b'0'),
        (3005, '考勤规则', '', 2, 5, 3000, 'rule', 'ep:setting', 'foray/attendance/rule/index', 'ForayAttendanceRule', 0, b'1', b'1', b'1', 'system', 'system', b'0'),
        (3050, '规则查询', 'foray:attendance:rule:query', 3, 1, 3005, '', '', NULL, NULL, 0, b'1', b'1', b'1', 'system', 'system', b'0'),
        (3051, '规则修改', 'foray:attendance:rule:update', 3, 2, 3005, '', '', NULL, NULL, 0, b'1', b'1', b'1', 'system', 'system', b'0');

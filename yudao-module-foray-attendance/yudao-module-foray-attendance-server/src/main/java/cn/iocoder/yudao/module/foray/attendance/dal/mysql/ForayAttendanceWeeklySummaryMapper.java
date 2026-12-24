@@ -48,6 +48,19 @@ public interface ForayAttendanceWeeklySummaryMapper extends BaseMapperX<ForayAtt
     }
 
     /**
+     * 取某用户某个周区间内的<b>全部</b>历史版本（不按版本过滤；服务层按周选最大版本）。
+     *
+     * <p>用于热力图/日详情等批量读取：一次查询覆盖整个周桶，避免按周循环查最新版本。
+     */
+    default List<ForayAttendanceWeeklySummaryDO> selectListByUserIdAndWeekStartBetween(Long userId,
+                                                                                       LocalDate fromWeekStart,
+                                                                                       LocalDate toWeekStart) {
+        return selectList(new LambdaQueryWrapperX<ForayAttendanceWeeklySummaryDO>()
+                .eq(ForayAttendanceWeeklySummaryDO::getUserId, userId)
+                .between(ForayAttendanceWeeklySummaryDO::getWeekStartDate, fromWeekStart, toWeekStart));
+    }
+
+    /**
      * 幂等判据：<b>最新版本</b>的「指纹 + 档位」是否与本次结算完全一致；一致就复用，不一致就追加版本。
      *
      * <h3>为什么只比最新版本，而不是「历史上是否出现过这个指纹」（audit-flow.md P0-1）</h3>

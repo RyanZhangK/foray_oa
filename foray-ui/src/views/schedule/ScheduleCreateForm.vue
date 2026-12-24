@@ -33,6 +33,7 @@ import {
 import { getUserSimpleListApi, type UserSimpleVO } from '@/api/user'
 import { useUserStore } from '@/stores/user'
 import { toISODate, toLocalDateTime } from '@/utils/format'
+import { toUserMessage } from '@/utils/error'
 import { resolveScheduleMoment } from '@/utils/schedule-time'
 
 const props = defineProps<{
@@ -123,7 +124,7 @@ async function loadUsers() {
     users.value = await getUserSimpleListApi()
   } catch (error) {
     // 参与人取不到不阻塞新建：负责人仍有默认值，界面上会说明「名单没取到」
-    ElMessage.error(error instanceof Error ? error.message : '用户名单没取到，参与人暂时选不了。')
+    ElMessage.error(toUserMessage(error, '用户名单没取到，参与人暂时选不了。'))
   } finally {
     usersLoading.value = false
   }
@@ -273,7 +274,7 @@ async function submit() {
     open.value = false
     emit('saved', id)
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '没保存成功，稍后再试。')
+    ElMessage.error(toUserMessage(error, '没保存成功，稍后再试。'))
   } finally {
     submitting.value = false
   }

@@ -18,7 +18,16 @@ import { storageGet, storageRemove, storageSet } from '@/utils/storage'
 export const OVERVIEW_LAYOUT_KEY = 'overview.layout'
 export const OVERVIEW_LAYOUT_VERSION = 2
 
-export type OverviewCardKey = 'hours' | 'todo' | 'procurement' | 'duty' | 'reminder' | 'announcement'
+export type OverviewCardKey =
+  | 'todayAttendance'
+  | 'hours'
+  | 'advance'
+  | 'heatmap'
+  | 'todo'
+  | 'procurement'
+  | 'duty'
+  | 'reminder'
+  | 'announcement'
 
 export interface OverviewCard {
   key: OverviewCardKey
@@ -30,18 +39,30 @@ export interface OverviewCard {
   locked?: boolean
 }
 
-/** 卡片清单（顺序即默认摆放顺序） */
+/**
+ * 卡片清单（顺序即默认摆放顺序，A3 §5.3）：
+ *   第一带 今日考勤 1 + 本周工时 2 + 我的待归还 1
+ *   第二带 个人出勤热力图 2 + 本周待办 1 + 今日值日 1
+ *   第三带 最近提醒 1 + 战队动态 2 + 采购在途 1
+ * 三带统一 5 行高，4 列栅格下严丝合缝，不会因行跨度错位留下空洞。
+ */
 export const CARD_META: readonly OverviewCard[] = [
+  { key: 'todayAttendance', span: 1, rowSpan: 5 },
   { key: 'hours', span: 2, rowSpan: 5, locked: true },
+  { key: 'advance', span: 1, rowSpan: 5 },
+  { key: 'heatmap', span: 2, rowSpan: 5 },
   { key: 'todo', span: 1, rowSpan: 5 },
+  { key: 'duty', span: 1, rowSpan: 5 },
+  { key: 'reminder', span: 1, rowSpan: 5 },
+  { key: 'announcement', span: 2, rowSpan: 5 },
   { key: 'procurement', span: 1, rowSpan: 5 },
-  { key: 'duty', span: 1, rowSpan: 4 },
-  { key: 'reminder', span: 1, rowSpan: 4 },
-  { key: 'announcement', span: 2, rowSpan: 4 },
 ]
 
 export const CARD_TITLE: Record<OverviewCardKey, string> = {
+  todayAttendance: '今日考勤',
   hours: '本周工时',
+  advance: '我的待归还',
+  heatmap: '个人出勤热力图',
   todo: '本周待办',
   procurement: '采购在途',
   duty: '今日值日',
@@ -63,12 +84,28 @@ export const DEFAULT_ORDER: OverviewCardKey[] = [...ALL_KEYS]
  * 单列档只用这一份顺序，拖拽在单列档禁用。
  */
 export const STACKED_ORDER: OverviewCardKey[] = [
+  'todayAttendance',
   'hours',
+  'advance',
+  'heatmap',
   'todo',
   'duty',
   'reminder',
   'announcement',
   'procurement',
+]
+
+/**
+ * t9 之前的默认顺序（旧 6 卡）。只有「完全等于这份默认顺序」的旧存档才会被整体
+ * 迁移到新默认序；任何用户自定义过的旧顺序都保持旧卡相对次序不变（见 sanitizeLayout）。
+ */
+const LEGACY_DEFAULT_ORDER: OverviewCardKey[] = [
+  'hours',
+  'todo',
+  'procurement',
+  'duty',
+  'reminder',
+  'announcement',
 ]
 
 export interface OverviewLayout {
@@ -93,16 +130,33 @@ export function sanitizeLayout(raw: unknown): OverviewLayout {
   for (const item of record.order) {
     if (isCardKey(item) && !order.includes(item)) order.push(item)
   }
-  // 旧存档缺新卡片：按默认顺序补到末尾，用户原有的相对顺序保持不变
-  for (const key of DEFAULT_ORDER) {
-    if (!order.includes(key)) order.push(key)
-  }
 
   const hiddenRaw = Array.isArray(record.hidden) ? record.hidden : []
   const hidden = hiddenRaw.filter((item): item is OverviewCardKey => {
     if (!isCardKey(item)) return false
     return !CARD_META.find((card) => card.key === item)?.locked
   })
+
+  // 旧存档缺新卡片：按默认顺序逐个插入到「第一个排在它后面的已存卡片」之前，
+  // 找不到就追加到末尾 —— 老卡片的相对次序、隐藏状态和用户自定义摆放都保持不变。
+  // 唯一例外：完全没动过的旧默认序整体升级到新默认序（t9 前所有用户都用这一序）。
+  const isLegacyDefault =
+    order.length === LEGACY_DEFAULT_ORDER.length &&
+    LEGACY_DEFAULT_ORDER.every((key, index) => order[index] === key)
+  if (isLegacyDefault) {
+    return {
+      version: OVERVIEW_LAYOUT_VERSION,
+      order: [...DEFAULT_ORDER],
+      hidden: [...new Set(hidden)],
+    }
+  }
+  for (const key of DEFAULT_ORDER) {
+    if (order.includes(key)) continue
+    const rank = DEFAULT_ORDER.indexOf(key)
+    const insertAt = order.findIndex((existing) => DEFAULT_ORDER.indexOf(existing) > rank)
+    if (insertAt < 0) order.push(key)
+    else order.splice(insertAt, 0, key)
+  }
 
   return { version: OVERVIEW_LAYOUT_VERSION, order, hidden: [...new Set(hidden)] }
 }

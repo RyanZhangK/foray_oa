@@ -11,7 +11,7 @@
  *   - 行高 44px、栅格 4px（月历格、周历每小时 44px、看板列最小高 264px = 6 行）；
  *   - 视口相关的列数由 JS 算好传下去（SFC 里的媒体查询不稳，t4 踩过）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -33,6 +33,8 @@ import {
   toISODate,
 } from '@/utils/format'
 import { resolveScheduleMoment } from '@/utils/schedule-time'
+import { useViewportWidth, VIEWPORT } from '@/utils/responsive'
+import { toUserMessage } from '@/utils/error'
 import { mockSchedules } from '@/mock'
 import { useMockMode } from '@/mock/mode'
 import ScheduleMonth from './ScheduleMonth.vue'
@@ -68,16 +70,13 @@ const nearby = ref<{ past: ScheduleVO[]; next: ScheduleVO[] }>({ past: [], next:
 const createVisible = ref(false)
 const { mockMode } = useMockMode()
 
-/** 视口宽度只在这里量一次，往下传的是算好的数字 */
-const viewportWidth = ref(typeof window === 'undefined' ? 1440 : window.innerWidth)
-function onResize() {
-  viewportWidth.value = window.innerWidth
-}
-onMounted(() => window.addEventListener('resize', onResize, { passive: true }))
-onBeforeUnmount(() => window.removeEventListener('resize', onResize))
+/** 视口宽度来自共享响应式工具，往下传的是算好的数字（A3 §3.3） */
+const viewportWidth = useViewportWidth()
 
-const compact = computed(() => viewportWidth.value < 1280)
-const boardColumns = computed(() => (viewportWidth.value >= 1280 ? 4 : viewportWidth.value >= 768 ? 2 : 1))
+const compact = computed(() => viewportWidth.value < VIEWPORT.desktopMin)
+const boardColumns = computed(() =>
+  viewportWidth.value >= VIEWPORT.desktopMin ? 4 : viewportWidth.value >= VIEWPORT.tabletMin ? 2 : 1,
+)
 
 /** 月历覆盖 6 行 42 天：前一个月末的几天也在网格里，取整月前后放宽即可 */
 const monthRange = computed(() => {
@@ -145,8 +144,7 @@ async function load() {
   } else {
     // 失败必须是可见的：toast + 页面内联错误条一起给，空态文案也换成「没取到」而不是「这周没有日程」
     schedules.value = []
-    loadError.value =
-      listResult.reason instanceof Error ? listResult.reason.message : '日程没取到，稍后再试。'
+    loadError.value = toUserMessage(listResult.reason, '日程没取到，稍后再试。')
     ElMessage.error(loadError.value)
   }
   summaryData.value = summaryResult.status === 'fulfilled' ? summaryResult.value : null
@@ -296,7 +294,7 @@ const emptyCopy = computed(() => {
   if (loadError.value) {
     return {
       title: '这一段的日程没取到。',
-      description: `后端返回：${loadError.value}。修好后点「重试」，页面不会自动降级或顶替数据。`,
+      description: `${loadError.value}。修好后点「重试」，页面不会自动降级或顶替数据。`,
     }
   }
   if (view.value === 'week') {

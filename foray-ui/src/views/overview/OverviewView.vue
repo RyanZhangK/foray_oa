@@ -14,6 +14,8 @@
  *   - 隐藏/显示：卡片右上角「⋯」或页头「布局」；顺序与隐藏都持久化；「重置布局」需点两次确认。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useViewportWidth, VIEWPORT } from '@/utils/responsive'
+import { toUserMessage } from '@/utils/error'
 import TodayActions from './TodayActions.vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -44,7 +46,15 @@ import {
   type SystemNoticeVO,
 } from '@/api/overview'
 import { getProcurementStatisticsApi, type ProcurementStatisticsVO } from '@/api/procurement'
-import type { AttendanceWeekVO } from '@/api/attendance'
+import { getMyAdvanceSummaryApi, type MyAdvanceSummary } from '@/api/finance'
+import {
+  getMyHeatmapApi,
+  type AttendanceWeekVO,
+  type HeatmapDayItem,
+  type HeatmapRespVO,
+  type HeatmapStatus,
+} from '@/api/attendance'
+import { notifyDataChanged, subscribeRefresh } from '@/utils/refreshBus'
 import { useUserStore } from '@/stores/user'
 import { dayMinutes, weekProgress } from '@/views/attendance/helpers'
 import {
@@ -57,6 +67,7 @@ import {
   isoWeekNumber,
   startOfDay,
   startOfWeek,
+  toDate,
   toISODate,
   toLocalDateTime,
 } from '@/utils/format'
@@ -64,6 +75,7 @@ import { normalizeDateTime, userPlaceholder } from '@/utils/normalize-time'
 import OverviewMenu from './OverviewMenu.vue'
 import {
   CARD_META,
+  CARD_TITLE,
   STACKED_ORDER,
   clearLayout,
   defaultLayout,
@@ -130,15 +142,6 @@ function resetLayout() {
 }
 
 /* ── 拖拽（HTML5 DnD；只从手柄发起） ──────────────────────────────────── */
-const CARD_TITLE: Record<OverviewCardKey, string> = {
-  hours: '本周工时',
-  todo: '本周待办',
-  procurement: '采购在途',
-  duty: '今日值日',
-  reminder: '最近提醒',
-  announcement: '战队动态',
-}
-
 const draggingKey = ref<OverviewCardKey | null>(null)
 const dropTargetKey = ref<OverviewCardKey | null>(null)
 /** 键盘“抓住后移动”的启动位置，Esc 放回用 */
@@ -274,17 +277,11 @@ function moveByKey(key: OverviewCardKey, direction: 'up' | 'down' | 'left' | 'ri
 
 /**
  * 当前栅格列数：与 CSS 断点同源（design-tokens.css 的
- * --layout-bento-breakpoint-wide 1280px / -mid 768px）。改断点只改 token 与这里两处。
+ * --layout-bento-breakpoint-wide 1440px / -mid 768px，A3 §3.3）。改断点只改 token 与共享常量。
  */
-const BP_WIDE = 1280
-const BP_MID = 768
-const viewportWidth = ref(typeof window === 'undefined' ? BP_WIDE : window.innerWidth)
-function onResize() {
-  viewportWidth.value = window.innerWidth
-}
-// 监听要随组件卸载撤掉：挂在模块作用域里，路由来回切几次就会叠出好几份
-onMounted(() => window.addEventListener('resize', onResize))
-onBeforeUnmount(() => window.removeEventListener('resize', onResize))
+const BP_WIDE = VIEWPORT.wideMin
+const BP_MID = VIEWPORT.tabletMin
+const viewportWidth = useViewportWidth()
 const gridColumns = computed(() =>
   viewportWidth.value >= BP_WIDE ? 4 : viewportWidth.value >= BP_MID ? 2 : 1,
 )
@@ -388,10 +385,20 @@ function goApprovalCenter() {
   void router.push({ path: '/procurement', query: { businessStatus: '1,2' } })
 }
 
-const now = new Date(new Date().toLocaleString('sv-SE', {timeZone:'Asia/Shanghai'}).replace(' ', 'T'))
-const todayIso = toISODate(now)
-const weekStart = startOfWeek(now)
-const weekEnd = addDays(weekStart, 6)
+/**
+ * 上海时钟：刷新协调器（显式事件 / 可见 / 周期 / 午夜）触发时推进一次。
+ * 日期与周窗口都从它派生，跨午夜后「今日考勤」和热力图 13 周窗口自动跟着换日期。
+ */
+function shanghaiNow(): Date {
+  return new Date(
+    new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).replace(' ', 'T'),
+  )
+}
+const clock = ref(shanghaiNow())
+const now = computed(() => clock.value)
+const todayIso = computed(() => toISODate(now.value))
+const weekStart = computed(() => startOfWeek(now.value))
+const weekEnd = computed(() => addDays(weekStart.value, 6))
 
 /* ── 真实数据加载 ─────────────────────────────────────────────────────── */
 /*
@@ -430,8 +437,17 @@ const loading = ref({ week: true, procurement: true, announcement: true, approva
 const scheduleLoading = ref({ week: true, today: true, reminder: true })
 
 const scheduleError = ref({ week: '', today: '', reminder: '' })
+const weekError = ref('')
 const procurementError = ref('')
 const statsError = ref('')
+
+/* 新增三卡：我的待归还（仅本人） / 13 周热力图 + 今日考勤（同一次 /heatmap/my） */
+const advance = ref<MyAdvanceSummary | null>(null)
+const advanceError = ref('')
+const advanceLoading = ref(true)
+const heatmap = ref<HeatmapRespVO | null>(null)
+const heatmapError = ref('')
+const heatmapLoading = ref(true)
 
 const requestSeq = {
   week: 0,
@@ -443,6 +459,8 @@ const requestSeq = {
   todo: 0,
   announcement: 0,
   names: 0,
+  advance: 0,
+  heatmap: 0,
 }
 
 function begin(key: keyof typeof requestSeq): number {
@@ -451,7 +469,7 @@ function begin(key: keyof typeof requestSeq): number {
 }
 
 function errorText(reason: unknown): string {
-  return reason instanceof Error && reason.message ? reason.message : '网络不通'
+  return toUserMessage(reason, '网络异常，请检查网络后重试')
 }
 
 function failed(what: string, reason: unknown) {
@@ -474,14 +492,16 @@ const accountName = computed(() => {
 async function loadWeek() {
   const token = begin('week')
   loading.value.week = true
+  weekError.value = ''
   try {
-    const data = await getOverviewWeekApi(toISODate(weekStart))
+    const data = await getOverviewWeekApi(toISODate(weekStart.value))
     if (token !== requestSeq.week) return
     week.value = data
   } catch (reason) {
     if (token !== requestSeq.week) return
-    week.value = null
-    failed('本周工时', reason)
+    // 失败保留旧值（顶部失败条 + 重试）；只有首次就失败才弹提示，避免每次刷新都吵
+    weekError.value = errorText(reason)
+    if (week.value === null) failed('本周工时', reason)
   } finally {
     if (token === requestSeq.week) loading.value.week = false
   }
@@ -508,8 +528,8 @@ async function loadScheduleBlock(block: ScheduleBlock) {
         rangeEnd: REMINDER_RANGE_END,
       })
     } else {
-      const winStart = block === 'week' ? weekStart : startOfDay(now)
-      const winEnd = block === 'week' ? addDays(weekStart, 7) : addDays(startOfDay(now), 1)
+      const winStart = block === 'week' ? weekStart.value : startOfDay(now.value)
+      const winEnd = block === 'week' ? addDays(weekStart.value, 7) : addDays(startOfDay(now.value), 1)
       data = await getOverviewSchedulesApi({
         rangeStart: toLocalDateTime(winStart),
         rangeEnd: toLocalDateTime(winEnd),
@@ -519,7 +539,7 @@ async function loadScheduleBlock(block: ScheduleBlock) {
     target.value = data
   } catch (reason) {
     if (token !== requestSeq[seqKey]) return
-    target.value = []
+    // 保留上一次成功的数据；空态文案由 scheduleError 决定（没取到不等于没有）
     scheduleError.value[block] = errorText(reason)
   } finally {
     if (token === requestSeq[seqKey]) scheduleLoading.value[block] = false
@@ -536,7 +556,6 @@ async function loadProcurements() {
     procurements.value = data
   } catch (reason) {
     if (token !== requestSeq.procurement) return
-    procurements.value = []
     procurementError.value = errorText(reason)
   } finally {
     if (token === requestSeq.procurement) loading.value.procurement = false
@@ -553,7 +572,6 @@ async function loadProcurementStats() {
     procurementStats.value = data
   } catch (reason) {
     if (token !== requestSeq.stats) return
-    procurementStats.value = null
     statsError.value = errorText(reason)
   } finally {
     if (token === requestSeq.stats) loading.value.approval = false
@@ -570,7 +588,7 @@ async function loadProcurementTodo() {
     procurementTodoCount.value = count
   } catch (reason) {
     if (token !== requestSeq.todo) return
-    procurementTodoCount.value = null
+    // 保留上一次的计数（顶部失败条提示是旧值）；没取到不等于 0
     procurementTodoError.value = errorText(reason)
   } finally {
     if (token === requestSeq.todo) loading.value.todo = false
@@ -589,8 +607,7 @@ async function loadAnnouncements() {
   } catch (reason) {
     if (token !== requestSeq.announcement) return
     newsError.value = true
-    announcements.value = []
-    failed('战队动态', reason)
+    if (!announcements.value.length) failed('战队动态', reason)
   } finally {
     if (token === requestSeq.announcement) loading.value.announcement = false
   }
@@ -609,6 +626,48 @@ async function loadUserNames() {
   }
 }
 
+/** 我的待归还（A3 §5.3）：所有登录用户仅本人，不传 userId，不做权限门控 */
+async function loadAdvance() {
+  const token = begin('advance')
+  advanceLoading.value = true
+  advanceError.value = ''
+  try {
+    const data = await getMyAdvanceSummaryApi()
+    if (token !== requestSeq.advance) return
+    advance.value = data
+  } catch (reason) {
+    if (token !== requestSeq.advance) return
+    advanceError.value = errorText(reason)
+    if (advance.value === null) failed('我的待归还', reason)
+  } finally {
+    if (token === requestSeq.advance) advanceLoading.value = false
+  }
+}
+
+/** 近 13 周热力图窗口：今天-84 天 ~ 今天（按上海日期，随午夜重算） */
+const heatmapRange = computed(() => ({
+  startDate: toISODate(addDays(toDate(todayIso.value), -84)),
+  endDate: todayIso.value,
+}))
+
+/** 本人热力图（工作台只调 getMyHeatmapApi，不传 userId）；今日考勤卡复用同一次响应 */
+async function loadHeatmap() {
+  const token = begin('heatmap')
+  heatmapLoading.value = true
+  heatmapError.value = ''
+  try {
+    const data = await getMyHeatmapApi(heatmapRange.value)
+    if (token !== requestSeq.heatmap) return
+    heatmap.value = data
+  } catch (reason) {
+    if (token !== requestSeq.heatmap) return
+    heatmapError.value = errorText(reason)
+    if (heatmap.value === null) failed('出勤热力图', reason)
+  } finally {
+    if (token === requestSeq.heatmap) heatmapLoading.value = false
+  }
+}
+
 async function loadOverview() {
   await Promise.allSettled([
     loadWeek(),
@@ -620,6 +679,8 @@ async function loadOverview() {
     loadProcurementTodo(),
     loadAnnouncements(),
     loadUserNames(),
+    loadAdvance(),
+    loadHeatmap(),
   ])
 }
 
@@ -628,8 +689,61 @@ function retryProcurementBlock() {
   void Promise.allSettled([loadProcurements(), loadProcurementStats(), loadProcurementTodo()])
 }
 
+/** 签到/签退成功后派发数据变更事件：工作台统一协调器立即重取（请求中则标 dirty 补取） */
+function onPunched() {
+  notifyDataChanged('attendance', { reason: 'mutation', source: 'overview' })
+}
+
+/* ── 统一刷新协调器（A3 §5.4） ────────────────────────────────────────── */
+/*
+ * 首屏、显式数据变更事件（同页 CustomEvent + 跨标签 storage）、可见/聚焦（≥30s 被动节流）、
+ * 可见期 60s 周期、上海午夜，都归口到这里 → 整页 9 卡一起重取。
+ * - 请求在途又收到触发：只标 dirty，本次结束后补取一次（不并发、不丢事件）；
+ * - 重取期间保留旧值，页头显示「更新中…」；每张卡失败各自保留旧值并由顶部失败条统一提示；
+ * - 每块仍有递增序号，晚到的旧响应不会覆盖新响应。
+ */
+const overviewRefreshing = ref(false)
+const overviewLoaded = ref(false)
+let overviewInFlight = false
+let overviewDirty = false
+
+async function refreshOverview() {
+  if (overviewInFlight) {
+    overviewDirty = true
+    return
+  }
+  overviewInFlight = true
+  if (overviewLoaded.value) overviewRefreshing.value = true
+  try {
+    await loadOverview()
+    overviewLoaded.value = true
+  } finally {
+    overviewInFlight = false
+    overviewRefreshing.value = false
+    if (overviewDirty) {
+      overviewDirty = false
+      void refreshOverview()
+    }
+  }
+}
+
+let unsubscribeRefresh: (() => void) | null = null
+
 onMounted(() => {
-  void loadOverview()
+  unsubscribeRefresh = subscribeRefresh({
+    domain: 'all',
+    onRefresh: () => {
+      // 每次总线触发（含上海午夜）都重算一次日期；今日考勤/热力图窗口随之更新
+      clock.value = shanghaiNow()
+      void refreshOverview()
+    },
+  })
+  void refreshOverview()
+})
+
+onBeforeUnmount(() => {
+  unsubscribeRefresh?.()
+  unsubscribeRefresh = null
 })
 
 /* ── 本周工时（唯一亮点所在的卡） ─────────────────────────────────────── */
@@ -667,7 +781,7 @@ const weekDaysRaw = computed(() => week.value?.days ?? [])
 /** 打卡异常天数（请假不算异常，异常是 anomalySessions > 0） */
 const anomalyDayCount = computed(() => weekDaysRaw.value.filter((d) => (d.anomalySessions ?? 0) > 0).length)
 const todayMinutes = computed(() => {
-  const today = weekDaysRaw.value.find((d) => d.workDate === todayIso)
+  const today = weekDaysRaw.value.find((d) => d.workDate === todayIso.value)
   return today ? dayMinutes(today) : 0
 })
 
@@ -677,7 +791,7 @@ const weekTone = computed<StatusTone>(() => {
   return week.value?.settled ? 'fault' : 'attention'
 })
 
-const weekDayGaps = computed(() => Math.max(7 - (now.getDay() || 7), 0))
+const weekDayGaps = computed(() => Math.max(7 - (now.value.getDay() || 7), 0))
 
 const weekStatusLabel = computed(() => {
   if (!hasWeek.value) return loading.value.week ? '加载中' : '未取到'
@@ -686,20 +800,20 @@ const weekStatusLabel = computed(() => {
   return `还差 ${formatSpan(remainingMinutes.value)}`
 })
 
-const weekHint = computed(() => `核账日 ${formatWeekday(weekEnd)} 23:59`)
+const weekHint = computed(() => `核账日 ${formatWeekday(weekEnd.value)} 23:59`)
 const weekStatusText = computed(() => {
   if (week.value?.metRequired) return weekStatusLabel.value
   return week.value?.settled ? `${weekStatusLabel.value}，已核账` : weekStatusLabel.value
 })
 
-/** ≥1280 断点：卡里排得下完整的状态行，窄屏只留状态词（行内折行，不省略） */
+/** ≥1440 断点：卡里排得下完整的状态行，窄屏只留状态词（行内折行，不省略） */
 const isWide = computed(() => viewportWidth.value >= BP_WIDE)
 const heroHint = computed(() => (isWide.value ? weekHint.value : ''))
 const heroStatus = computed(() => (isWide.value ? weekStatusText.value : weekStatusLabel.value))
 
 /** 「第 N 周，还剩 X 天补齐 3h30m」——数字走衬线 tabular，单位 12px 次白 */
 const headline = computed(() => {
-  const weekNo = String(isoWeekNumber(now))
+  const weekNo = String(isoWeekNumber(now.value))
   const [gapH, gapM] = hoursMinutesParts(remainingMinutes.value)
   // 本周接口没拉到时只说这一句，不编数字
   if (!hasWeek.value) return [{ text: `第 ${weekNo} 周，本周工时暂未取到` }]
@@ -745,8 +859,8 @@ const weekDays = computed(() =>
     iso: day.workDate,
     label: formatWeekday(day.workDate).replace('周', ''),
     minutes: dayMinutes(day),
-    today: day.workDate === todayIso,
-    future: day.workDate > todayIso,
+    today: day.workDate === todayIso.value,
+    future: day.workDate > todayIso.value,
   })),
 )
 
@@ -810,11 +924,14 @@ function overlaps(item: OverviewSchedule, winStart: number, winEnd: number): boo
   return item.startMs !== null && item.endMs !== null && item.startMs < winEnd && item.endMs >= winStart
 }
 
-const weekWindow = { start: weekStart.getTime(), end: addDays(weekStart, 7).getTime() }
-const todayWindow = (() => {
-  const start = startOfDay(now)
+const weekWindow = computed(() => ({
+  start: weekStart.value.getTime(),
+  end: addDays(weekStart.value, 7).getTime(),
+}))
+const todayWindow = computed(() => {
+  const start = startOfDay(now.value)
   return { start: start.getTime(), end: addDays(start, 1).getTime() }
-})()
+})
 
 const scheduleById = computed(() => {
   const map = new Map<string, OverviewSchedule>()
@@ -829,7 +946,7 @@ const weekItems = computed(() =>
       (s) =>
         s.status !== 2 &&
         !isFinished(s) &&
-        overlaps(s, weekWindow.start, weekWindow.end),
+        overlaps(s, weekWindow.value.start, weekWindow.value.end),
     )
     .sort((a, b) => sortAtMs(a) - sortAtMs(b)),
 )
@@ -841,7 +958,7 @@ const todayItems = computed(() =>
       (s) =>
         s.status !== 2 &&
         !isFinished(s) &&
-        overlaps(s, todayWindow.start, todayWindow.end),
+        overlaps(s, todayWindow.value.start, todayWindow.value.end),
     )
     .sort((a, b) => sortAtMs(a) - sortAtMs(b)),
 )
@@ -885,8 +1002,7 @@ const todoEmptyDescription = computed(() =>
 
 /** 失败 = 未知（不是 0、也不是「没有待办」），给原因和重试；重试开始即清错（契约 §6.1/§6.4） */
 const todoMetaText = computed(() => {
-  if (todoErrorText.value) return '— 个未完成'
-  if (todoLoadingNow.value && !todoItems.value.length) return '— 个未完成'
+  if (!todoItems.value.length && (todoErrorText.value || todoLoadingNow.value)) return '— 个未完成'
   return `${todoItems.value.length} 个未完成`
 })
 const todoEmptyTitleText = computed(() => {
@@ -914,14 +1030,15 @@ const hiddenTodoCount = computed(() => Math.max(0, todoItems.value.length - todo
 const PENDING_STATUS = [1, 2]
 const procurementInFlight = computed(() => procurements.value.filter((p) => PENDING_STATUS.includes(p.businessStatus)))
 /** 采购卡只有 5 行高（168px 内容区）：meta 一行 + 4 条紧凑行，再多就顶穿卡底 */
-const procurementLimit = window.innerWidth < 1280 ? 3 : 4
+const procurementLimit = computed(() => (viewportWidth.value < BP_WIDE ? 3 : 4))
 
 /** 卡片 meta 用服务端统计（一次聚合，契约 §6.3）：条数/金额都是「已审批及以后 3/6/7」口径 */
 const procurementMeta = computed(() => {
-  if (procurementError.value) return '采购在途暂未取到'
-  if (statsError.value) return '采购概览暂未取到'
   const stats = procurementStats.value
-  if (!stats) return loading.value.approval ? '读取采购概览中…' : '采购概览暂未取到'
+  if (!stats) {
+    if (procurementError.value || statsError.value) return '采购在途暂未取到'
+    return loading.value.approval ? '读取采购概览中…' : '采购概览暂未取到'
+  }
   return `在途 ${stats.inFlightCount} 张 · 已审批及以后 ${stats.approvedCount} 张 · 合计 ${formatAmount(stats.approvedAmount)}`
 })
 
@@ -929,11 +1046,11 @@ const procurementMeta = computed(() => {
 const hiddenProcurementCount = computed(() => {
   const stats = procurementStats.value
   if (!stats) return 0
-  return Math.max(0, stats.inFlightCount - Math.min(procurementInFlight.value.length, procurementLimit))
+  return Math.max(0, stats.inFlightCount - Math.min(procurementInFlight.value.length, procurementLimit.value))
 })
 
 const procurementEmpty = computed(() => {
-  if (procurementError.value) {
+  if (procurementError.value && !procurementInFlight.value.length) {
     return {
       title: '采购在途暂未取到。',
       description: `${procurementError.value}（没取到不等于没有在途单据）`,
@@ -1027,6 +1144,164 @@ const newsItems = computed(() =>
   })),
 )
 
+/* ── 今日考勤 / 我的待归还 / 个人出勤热力图（A3 §5.3，A1 v3.4 / A2 v1.5） ── */
+const TODAY_STATUS: Record<HeatmapStatus, { tone: StatusTone; label: string }> = {
+  PRESENT: { tone: 'ok', label: '已签到' },
+  LEAVE: { tone: 'progress', label: '请假' },
+  EXCEPTION: { tone: 'attention', label: '打卡异常' },
+  REST_DAY: { tone: 'neutral', label: '休息日' },
+  NO_DATA: { tone: 'neutral', label: '未签到' },
+  NOT_JOINED: { tone: 'neutral', label: '未加入' },
+  LEFT: { tone: 'neutral', label: '已离队' },
+  FUTURE: { tone: 'neutral', label: '未到日期' },
+}
+
+/** 今日考勤：数据取本人热力图（/heatmap/my）里的今日日项，不单独发请求 */
+const todayDay = computed<HeatmapDayItem | null>(() => {
+  const days = heatmap.value?.days ?? []
+  return days.find((d) => d.date === todayIso.value) ?? null
+})
+const todayAttendanceLabel = computed(() => {
+  const day = todayDay.value
+  if (!day) return '未签到'
+  if (day.status === 'PRESENT') return day.lastCheckOutAt ? '已签退' : '已签到'
+  return TODAY_STATUS[day.status]?.label ?? '未签到'
+})
+const todayAttendanceTone = computed<StatusTone>(() => {
+  const day = todayDay.value
+  return day ? (TODAY_STATUS[day.status]?.tone ?? 'neutral') : 'neutral'
+})
+const todayAttendanceMinutes = computed(() => {
+  const day = todayDay.value
+  if (!day) return ''
+  return `有效 ${formatSpan(day.effectiveMinutes)} · 实际 ${formatSpan(day.actualMinutes)}`
+})
+const todayAttendanceHint = computed(() => {
+  const day = todayDay.value
+  if (!day) return ''
+  if (day.firstCheckInAt) return `首次签到 ${day.firstCheckInAt.slice(11, 16)}`
+  return day.status === 'LEAVE' ? '今日已登记请假' : '还没有签到记录'
+})
+
+/* 我的待归还（advance 卡）：金额是服务端两位小数字符串，只展示不做浮点运算 */
+const ADVANCE_ZERO = /^0+(\.0+)?$/
+function advanceIsZero(amount: string | null | undefined): boolean {
+  return amount !== null && amount !== undefined && ADVANCE_ZERO.test(String(amount).trim())
+}
+const advanceHasPending = computed(() => {
+  const a = advance.value
+  if (!a) return false
+  return (
+    !advanceIsZero(a.pendingReturnAmount) ||
+    (a.unsettledCount ?? 0) > 0 ||
+    (a.pendingConfirmCount ?? 0) > 0 ||
+    !advanceIsZero(a.pendingConfirmAmount)
+  )
+})
+const advancePendingReturnLink = {
+  path: '/procurement',
+  query: { tab: 'advances', status: 'pending_return' },
+}
+const advancePendingConfirmLink = computed(() => {
+  const query: Record<string, string> = { tab: 'advances', status: 'pending_confirm' }
+  const returnId = advance.value?.pendingConfirmReturnId
+  if (returnId !== null && returnId !== undefined) query.returnId = String(returnId)
+  return { path: '/procurement', query }
+})
+/** 异议冻结计入 pendingConfirm 计数/金额；异议项单独给出 objected 筛选入口（A3 §5.2） */
+const advanceObjectedLink = {
+  path: '/procurement',
+  query: { tab: 'advances', status: 'objected' },
+}
+const advanceDisputedText = computed(() => {
+  const a = advance.value
+  if (!a || !a.disputedAmount || advanceIsZero(a.disputedAmount)) return ''
+  return formatAmount(a.disputedAmount)
+})
+
+/* 个人出勤热力图：近 13 周，周一~周日成列；level 0/1–119/120–239/240–359/≥360 分钟（A2 v1.5） */
+const HEATMAP_LEGEND: { level: 0 | 1 | 2 | 3 | 4; label: string }[] = [
+  { level: 0, label: '0' },
+  { level: 1, label: '1–119' },
+  { level: 2, label: '120–239' },
+  { level: 3, label: '240–359' },
+  { level: 4, label: '≥360' },
+]
+const heatmapNotJoined = computed(() => heatmap.value?.membership?.status === 'NOT_JOINED')
+const heatmapSummary = computed(() => {
+  const summary = heatmap.value?.summary
+  if (!summary) return null
+  if (
+    typeof summary.monthAttendanceDays !== 'number' ||
+    typeof summary.monthEffectiveMinutes !== 'number'
+  ) {
+    return null
+  }
+  return {
+    attendanceDays: summary.monthAttendanceDays,
+    effectiveHours: (summary.monthEffectiveMinutes / 60).toFixed(1),
+  }
+})
+const heatmapMetaText = computed(() => {
+  const summary = heatmapSummary.value
+  if (!summary) return ''
+  return `本月出勤 ${summary.attendanceDays} 天 · 有效工时 ${summary.effectiveHours}h`
+})
+
+interface HeatmapCell {
+  date: string
+  level?: 0 | 1 | 2 | 3 | 4
+  label?: string
+  today?: boolean
+  /** 在 13 周窗口内才给日期深链；窗口外的空白格只占位 */
+  linkable: boolean
+}
+const heatmapColumns = computed<HeatmapCell[][]>(() => {
+  const days = heatmap.value?.days ?? []
+  if (!days.length) return []
+  const byDate = new Map(days.map((d) => [d.date, d]))
+  const start = startOfWeek(toDate(days[0].date))
+  const cols: HeatmapCell[][] = []
+  for (let week = 0; week < 13; week += 1) {
+    const col: HeatmapCell[] = []
+    for (let weekday = 0; weekday < 7; weekday += 1) {
+      const date = toISODate(addDays(start, week * 7 + weekday))
+      const item = byDate.get(date)
+      const linkable = date <= todayIso.value && date >= days[0].date
+      const cellLabel = item
+        ? `${date} ${formatWeekday(date)} ${formatSpan(item.effectiveMinutes)}`
+        : linkable
+          ? `${date} 无出勤数据`
+          : undefined
+      col.push({
+        date,
+        level: item?.level ?? 0,
+        label: cellLabel,
+        today: date === todayIso.value,
+        linkable,
+      })
+    }
+    cols.push(col)
+  }
+  return cols
+})
+
+/* 刷新失败时仍保留旧值的卡片（顶部提示 + 重试；首次失败/无数据由各卡自己的空态负责） */
+const retainedFailures = computed(() => {
+  const out: string[] = []
+  if (weekError.value && week.value) out.push('本周工时')
+  if (scheduleError.value.week && weekSchedules.value.length) out.push('本周待办')
+  if (scheduleError.value.today && todaySchedules.value.length) out.push('今天待办')
+  if (scheduleError.value.reminder && reminderSchedules.value.length) out.push('最近提醒')
+  if (procurementError.value && procurements.value.length) out.push('采购在途')
+  if (statsError.value && procurementStats.value) out.push('采购概览')
+  if (procurementTodoError.value && procurementTodoCount.value !== null) out.push('采购待办')
+  if (newsError.value && announcements.value.length) out.push('战队动态')
+  if (advanceError.value && advance.value) out.push('我的待归还')
+  if (heatmapError.value && heatmap.value) out.push('今日考勤与热力图')
+  return out
+})
+
 /* ── 布局渲染辅助 ─────────────────────────────────────────────────────── */
 function cardMeta(key: OverviewCardKey) {
   return CARD_META.find((card) => card.key === key)
@@ -1074,22 +1349,82 @@ const gridStyle = computed(() => {
       :notice="`${accountName}的账号，${formatWeekday(weekStart)}到${formatWeekday(weekEnd)}`"
     >
       <template #actions>
-        <TodayActions :today="todayIso" @punched="loadWeek" />
+        <span v-if="overviewRefreshing" class="overview__refreshing" aria-hidden="true">更新中…</span>
+        <TodayActions :today="todayIso" @punched="onPunched" />
         <RouterLink :to="{path:'/attendance',query:{weekStart:toISODate(weekStart)}}" class="overview__link">看本周缺口</RouterLink>
         <RouterLink to="/procurement" class="overview__link">看采购</RouterLink>
         <OverviewMenu scope="page" :hidden="layout.hidden" @toggle="toggleCard" @reset="resetLayout" />
       </template>
     </DsPageHeader>
 
+    <p v-if="retainedFailures.length" class="overview__stale" role="status">
+      更新失败，当前显示的是上次数据（{{ retainedFailures.join('、') }}）。
+      <button type="button" class="overview__link overview__retry" @click="refreshOverview">重试</button>
+    </p>
+
     <div
       class="bento-grid"
       :style="gridStyle"
+      :aria-busy="overviewRefreshing"
       @dragover="onGridDragOver"
       @dragleave="onGridDragLeave"
       @drop="onGridDrop"
       @keydown.capture="onHandleKeydown"
     >
       <template v-for="key in visibleKeys" :key="key">
+        <!-- 今日考勤（本人）：取本人热力图的今日日项，整卡/标题去考勤 -->
+        <DsBentoCard
+          v-if="key === 'todayAttendance'"
+          card-key="todayAttendance"
+          :key="`todayAttendance-${gridColumns}`"
+          :span="cellSpan('todayAttendance')"
+          :row-span="gridColumns >= 4 ? cellRows('todayAttendance') : undefined"
+          :draggable="!stacked"
+          :dragging="draggingKey === 'todayAttendance'"
+          :drop-target="dropTargetKey === 'todayAttendance'"
+          :position-label="cardLabel('todayAttendance')"
+        >
+          <template #handle>
+            <span
+              draggable="true"
+              class="handle-wrap"
+              @dragstart="onDragStart('todayAttendance', $event)"
+              @dragend="onDragEnd"
+            >
+              <DsDragHandle
+                :ref="(el: unknown) => setHandleRef('todayAttendance', el)"
+                label="今日考勤"
+                :position="cardLabel('todayAttendance')"
+                :data-key="'todayAttendance'"
+                :active="Boolean(keyboardOrigin)"
+              />
+            </span>
+          </template>
+          <template #title>
+            <h2 class="bento__title">
+              <RouterLink to="/attendance" class="overview__title-link">今日考勤</RouterLink>
+            </h2>
+          </template>
+          <template #actions>
+            <RouterLink to="/attendance" class="overview__link">去考勤</RouterLink>
+          </template>
+
+          <div v-if="heatmapError && !heatmap" class="today-att">
+            <p class="today-att__state">{{ heatmapError }}</p>
+            <button type="button" class="overview__link overview__retry" @click="loadHeatmap">
+              重试
+            </button>
+          </div>
+          <p v-else-if="!heatmap" class="today-att__state">读取今日考勤中…</p>
+          <div v-else class="today-att">
+            <DsStatusTag :tone="todayAttendanceTone" :label="todayAttendanceLabel" />
+            <p v-if="todayAttendanceMinutes" class="today-att__minutes">
+              {{ todayAttendanceMinutes }}
+            </p>
+            <p v-if="todayAttendanceHint" class="today-att__hint">{{ todayAttendanceHint }}</p>
+          </div>
+        </DsBentoCard>
+
         <!-- 本周工时（唯一亮点）：跨 2 列 -->
         <DsBentoCard
           v-if="key === 'hours'"
@@ -1227,6 +1562,156 @@ const gridStyle = computed(() => {
           </div>
         </DsBentoCard>
 
+        <!-- 我的待归还（本人）：所有登录用户可用 -->
+        <DsBentoCard
+          v-else-if="key === 'advance'"
+          card-key="advance"
+          :key="`advance-${gridColumns}`"
+          :span="cellSpan('advance')"
+          :row-span="gridColumns >= 4 ? cellRows('advance') : undefined"
+          title="我的待归还"
+          :draggable="!stacked"
+          :dragging="draggingKey === 'advance'"
+          :drop-target="dropTargetKey === 'advance'"
+          :position-label="cardLabel('advance')"
+        >
+          <template #handle>
+            <span
+              class="handle-wrap"
+              draggable="true"
+              @dragstart="onDragStart('advance', $event)"
+              @dragend="onDragEnd"
+            >
+              <DsDragHandle
+                :ref="(el: unknown) => setHandleRef('advance', el)"
+                label="我的待归还"
+                :position="cardLabel('advance')"
+                :data-key="'advance'"
+                :active="Boolean(keyboardOrigin)"
+              />
+            </span>
+          </template>
+
+          <div v-if="advanceError && !advance" class="advance">
+            <p class="advance__state">{{ advanceError }}</p>
+            <button type="button" class="overview__link overview__retry" @click="loadAdvance">
+              重试
+            </button>
+          </div>
+          <p v-else-if="!advance" class="advance__state">读取我的待归还中…</p>
+          <div v-else-if="advanceHasPending" class="advance">
+            <p class="advance__label">待归还金额</p>
+            <RouterLink :to="advancePendingReturnLink" class="advance__amount">
+              {{ formatAmount(advance.pendingReturnAmount) }}
+            </RouterLink>
+            <p class="advance__line">
+              <RouterLink :to="advancePendingReturnLink" class="overview__link">
+                未结垫付 {{ advance.unsettledCount }} 笔
+              </RouterLink>
+            </p>
+            <p
+              v-if="advance.pendingConfirmCount > 0 || !advanceIsZero(advance.pendingConfirmAmount)"
+              class="advance__line"
+            >
+              <RouterLink :to="advancePendingConfirmLink" class="overview__link">
+                待确认到账 {{ advance.pendingConfirmCount }} 笔 · {{ formatAmount(advance.pendingConfirmAmount) }}
+              </RouterLink>
+            </p>
+          </div>
+          <div v-else class="advance">
+            <p class="advance__state">当前没有待归还。</p>
+            <p class="advance__line">
+              <RouterLink :to="advancePendingConfirmLink" class="overview__link">
+                待确认到账 0 笔 · ¥0.00
+              </RouterLink>
+            </p>
+          </div>
+          <p v-if="advance && advanceDisputedText" class="advance__line advance__objection">
+            <RouterLink :to="advanceObjectedLink" class="overview__link">
+              有异议金额 {{ advanceDisputedText }} · 异议项另见 objected 筛选
+            </RouterLink>
+          </p>
+        </DsBentoCard>
+
+        <!-- 个人出勤热力图（本人，近 13 周）：标题/完整统计去本人热力图 -->
+        <DsBentoCard
+          v-else-if="key === 'heatmap'"
+          card-key="heatmap"
+          :key="`heatmap-${gridColumns}`"
+          :span="cellSpan('heatmap')"
+          :row-span="gridColumns >= 4 ? cellRows('heatmap') : undefined"
+          :draggable="!stacked"
+          :dragging="draggingKey === 'heatmap'"
+          :drop-target="dropTargetKey === 'heatmap'"
+          :position-label="cardLabel('heatmap')"
+        >
+          <template #handle>
+            <span
+              class="handle-wrap"
+              draggable="true"
+              @dragstart="onDragStart('heatmap', $event)"
+              @dragend="onDragEnd"
+            >
+              <DsDragHandle
+                :ref="(el: unknown) => setHandleRef('heatmap', el)"
+                label="个人出勤热力图"
+                :position="cardLabel('heatmap')"
+                :data-key="'heatmap'"
+                :active="Boolean(keyboardOrigin)"
+              />
+            </span>
+          </template>
+          <template #title>
+            <h2 class="bento__title">
+              <RouterLink to="/attendance?view=heatmap" class="overview__title-link">
+                个人出勤热力图
+              </RouterLink>
+            </h2>
+          </template>
+          <template #meta>{{ heatmapMetaText }}</template>
+          <template #actions>
+            <RouterLink to="/attendance?view=heatmap" class="overview__link">
+              完整考勤统计
+            </RouterLink>
+          </template>
+
+          <div v-if="heatmapError && !heatmap" class="hm hm--state">
+            <p class="hm__state">{{ heatmapError }}</p>
+            <button type="button" class="overview__link overview__retry" @click="loadHeatmap">
+              重试
+            </button>
+          </div>
+          <p v-else-if="!heatmap" class="hm__state">读取热力图中…</p>
+          <p v-else-if="heatmapNotJoined" class="hm__state">
+            还没有加入考勤范围，加入后这里会出现每日出勤。
+          </p>
+          <p v-else-if="!heatmapColumns.length" class="hm__state">暂无出勤数据。</p>
+          <div v-else class="hm">
+            <div class="hm__chart" role="group" aria-label="近 13 周每日有效工时">
+              <div v-for="(col, ci) in heatmapColumns" :key="ci" class="hm__col">
+                <template v-for="cell in col" :key="cell.date">
+                  <RouterLink
+                    v-if="cell.linkable"
+                    :to="{ path: '/attendance', query: { view: 'heatmap', date: cell.date } }"
+                    class="hm__cell"
+                    :class="[`hm__cell--l${cell.level ?? 0}`, { 'is-today': cell.today }]"
+                    :title="cell.label"
+                    :aria-label="cell.label"
+                    :aria-current="cell.today ? 'date' : undefined"
+                  />
+                  <span v-else class="hm__cell hm__cell--blank" aria-hidden="true" />
+                </template>
+              </div>
+            </div>
+            <ul class="hm__legend" aria-label="图例：有效工时（分钟）">
+              <li v-for="item in HEATMAP_LEGEND" :key="item.level" class="hm__legend-item">
+                <span class="hm__cell" :class="`hm__cell--l${item.level}`" aria-hidden="true" />
+                <span>{{ item.label }}</span>
+              </li>
+            </ul>
+          </div>
+        </DsBentoCard>
+
         <!-- 本周待办 -->
         <DsBentoCard
           v-else-if="key === 'todo'"
@@ -1262,7 +1747,7 @@ const gridStyle = computed(() => {
           </template>
 
           <DsEmptyState
-            v-if="todoErrorText || !todoItems.length"
+            v-if="!todoItems.length"
             icon="calendar"
             :title="todoEmptyTitleText"
             :description="todoEmptyDescriptionText"
@@ -1324,7 +1809,7 @@ const gridStyle = computed(() => {
           </template>
 
           <DsEmptyState
-            v-if="procurementError || !procurementInFlight.length"
+            v-if="!procurementInFlight.length"
             icon="document"
             :title="procurementEmpty.title"
             :description="procurementEmpty.description"
@@ -1450,7 +1935,7 @@ const gridStyle = computed(() => {
             <RouterLink to="/schedule" class="overview__link">全部日程</RouterLink>
           </template>
           <DsEmptyState
-            v-if="reminderErrorText || !reminders.length"
+            v-if="!reminders.length"
             icon="clock"
             :title="reminderErrorText ? '最近提醒暂未取到。' : scheduleLoading.reminder ? '读取日程中…' : '这几天没有节点。'"
             :description="reminderErrorText ? `${reminderErrorText}（没取到不等于没有节点）` : '新节点会自动出现在这里。'"
@@ -1502,7 +1987,7 @@ const gridStyle = computed(() => {
               />
             </span>
           </template>
-          <el-button v-if="newsError" @click="loadAnnouncements">公告加载失败 · 重试</el-button>
+          <el-button v-if="newsError && !newsItems.length" @click="loadAnnouncements">公告加载失败 · 重试</el-button>
           <DsEmptyState
             v-else-if="!newsItems.length"
             icon="document"
@@ -1589,7 +2074,7 @@ const gridStyle = computed(() => {
  * 卡片里是三层，从上到下：三格指标 | 七天柱（同一行，顶边对齐）→ 异常提示 → 进度条。
  * 用 grid 两列而不是 flex + space-between：flex 在多行里会把各行拆开分布，
  * 结果日期栏和三格指标挤在一条线上、柱子飘在空白里（t10 返工修的就是这个）。
- * 行高留 1fr：宽卡（1280 以上）卡高 266 而内容只有 128，多出来的高度全给第一行，
+ * 行高留 1fr：宽卡（1440 以上）卡高 266 而内容只有 128，多出来的高度全给第一行，
  * 于是柱槽被拉长、日期行与异常提示各自贴住上下边——否则进度条贴着底、上方空出 60px（t12 M8）。
  * 1024 以下（卡宽不够并排）把七天柱和进度条并到第 1 列、落到第二行。
  */
@@ -2161,7 +2646,7 @@ const gridStyle = computed(() => {
   color: var(--color-fg);
 }
 
-@media (max-width: 1279px) {
+@media (max-width: 1439px) {
   .news {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2203,4 +2688,174 @@ const gridStyle = computed(() => {
   font: inherit;
   cursor: pointer;
 }
+/* ---------- C1 工作台联动（A3 §5.3/§5.4）：刷新状态、今日考勤、我的待归还、13 周热力图 ---------- */
+.overview__refreshing {
+  font-size: var(--font-size-12);
+  color: var(--color-fg-secondary);
+}
+
+.overview__stale {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-body);
+  color: var(--color-fg-secondary);
+}
+
+.overview__title-link {
+  color: inherit;
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+.today-att,
+.advance,
+.hm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.today-att__state,
+.advance__state,
+.hm__state {
+  margin: 0;
+  font-size: var(--font-size-13);
+  line-height: var(--line-height-body);
+  color: var(--color-fg-secondary);
+}
+
+.today-att__minutes {
+  margin: 0;
+  font-size: var(--font-size-13);
+  color: var(--color-fg);
+}
+
+.today-att__hint {
+  margin: 0;
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-body);
+  color: var(--color-fg-secondary);
+}
+
+.advance__label {
+  margin: 0;
+  font-size: var(--font-size-11);
+  line-height: var(--line-height-body);
+  color: var(--color-fg-secondary);
+}
+
+.advance__amount {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-17);
+  font-weight: 600;
+  letter-spacing: var(--letter-spacing-mono);
+  color: var(--color-fg);
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+.advance__line {
+  margin: 0;
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-body);
+  color: var(--color-fg-secondary);
+}
+
+.hm {
+  gap: var(--space-3);
+}
+
+.hm__chart {
+  display: flex;
+  gap: 3px;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 2px;
+}
+
+.hm__col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.hm__cell {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  background: var(--color-surface-raised);
+  text-decoration: none;
+}
+
+a.hm__cell:hover {
+  background: var(--color-fg-secondary);
+}
+
+.hm__cell--l0 {
+  background: var(--color-surface-raised);
+}
+
+.hm__cell--l1 {
+  background: var(--foray-fill-success-9);
+}
+
+.hm__cell--l2 {
+  background: var(--foray-fill-success-7);
+}
+
+.hm__cell--l3 {
+  background: var(--foray-fill-success-5);
+}
+
+.hm__cell--l4 {
+  background: var(--foray-fill-success-3);
+}
+
+.hm__cell.is-today {
+  box-shadow: 0 0 0 1px var(--color-fg);
+}
+
+.hm__cell--blank {
+  background: transparent;
+}
+
+.hm__legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-11);
+  line-height: var(--line-height-body);
+  color: var(--color-fg-secondary);
+}
+
+.hm__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.hm__legend-item .hm__cell {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
 </style>

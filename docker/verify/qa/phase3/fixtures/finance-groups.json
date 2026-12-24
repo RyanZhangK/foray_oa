@@ -1,0 +1,17 @@
+{
+  "seed": "qa7-seed-v1",
+  "id_segments": {"users": "9101-9199", "depts": "7101-7102", "applications": "61001-61099", "other": "auto-increment"},
+  "groups": {
+    "G1": {"app": 2000, "actual": 1380, "payments": [["PERSONAL", 9101, 800], ["PERSONAL", 9102, 380], ["PUBLIC", null, 200]], "approval_not_used": true},
+    "G2": {"repayment": 300, "confirmBy": 9101, "notConfirmedBy": 9104},
+    "G3": {"refund": 100, "payer": 9101},
+    "G4": {"settled_then_refund": 100, "overpay_rejected": true},
+    "G5": {"available": 100, "concurrent": [80, 80], "expect": "1 success, 1 business reject, no 500"},
+    "G6": {"idempotency_replay": true, "same_key_diff_body": 409},
+    "G7": {"stats": ["summary", "trend", "breakdown", "aging", "export"]},
+    "G8": {"leave_user": 9109, "advance": 600, "retain_history": true},
+    "G9": {"realFinance": 25701, "financeWrite": "25730 && realFinance", "allFinance_readonly": true, "9106_return_confirm": 403},
+    "G10": {"amounts": ["0.01", "0.01", "0.01"], "sum": "0.03"}
+  },
+  "permissions": {"realFinance": 25701, "allFinanceRead": 25702, "handler": 25703, "member": 25704}
+}

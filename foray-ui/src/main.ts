@@ -6,6 +6,7 @@ import App from './App.vue'
 import router from './router'
 import { setUnauthorizedHandler } from './api/request'
 import { useUserStore } from './stores/user'
+import { initTheme } from './utils/theme'
 
 /**
  * 样式引入顺序（element-theme.css 头部的约定，不要调换）：
@@ -21,11 +22,10 @@ import '@/styles/fonts.css'
 import '@/styles/design-tokens.css'
 import '@/styles/element-theme.css'
 import '@/styles/app.css'
+import '@/styles/print.css'
 
-// 暗色优先：index.html 的内联脚本已先写入，这里再确保一次（幂等）
-const root = document.documentElement
-root.classList.add('dark')
-root.style.colorScheme = 'dark'
+// 主题运行时：首帧由 index.html 内联脚本完成，这里启动监听并校正当前状态
+initTheme()
 
 const app = createApp(App)
 const pinia = createPinia()

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { get } from '@/api/request'
 import { useResource } from '@/utils/resource'
+import { DsEmptyState, DsStateBlock } from '@/components/ds'
 import { uniqueRows } from './rows'
 const props = defineProps<{
   path: string
@@ -18,7 +19,7 @@ watch(
   },
   { flush: 'sync' },
 )
-const { data, error, loading, retry } = useResource(
+const { data, error, loading, refreshing, retry } = useResource(
   async () => {
     const page = await get<{ list: T[]; total: number }>(props.path, {
       ...props.filters,
@@ -32,16 +33,33 @@ const { data, error, loading, retry } = useResource(
 )
 </script>
 <template>
-  <section aria-live="polite" v-loading="loading">
-    <el-alert v-if="error" type="error" :closable="false"
-      >
-{{ error }} <el-button @click="retry">重试</el-button>
-</el-alert
-    >
-    <template v-if="data">
-      <el-empty v-if="!data.list.length" description="暂无记录" />
+  <section aria-live="polite" class="work-page" :aria-busy="loading || refreshing || undefined">
+    <DsStateBlock v-if="loading && data === undefined" state="loading" aria-label="正在加载列表" />
+    <DsStateBlock
+      v-else-if="error && data === undefined"
+      state="error"
+      :title="error"
+      retry-text="重试"
+      @retry="retry"
+    />
+    <template v-else-if="data">
+      <DsStateBlock v-if="refreshing" state="refreshing" />
+      <el-alert v-if="error" type="warning" :closable="false" class="work-page__stale">
+        <span>更新失败，当前显示的是上次数据：{{ error }}</span>
+        <el-button link @click="retry">重试</el-button>
+      </el-alert>
+      <DsEmptyState
+        v-if="!data.list.length"
+        title="暂无记录"
+        description="调整筛选条件，或稍后再试。"
+      />
       <article v-for="row in data.list" :key="row.id"><slot :row="row" /></article>
-      <el-pagination v-model:current-page="pageNo" layout="prev,pager,next,total" :total="data.total" />
+      <el-pagination
+        v-if="data.list.length || data.total > 0"
+        v-model:current-page="pageNo"
+        layout="prev,pager,next,total"
+        :total="data.total"
+      />
     </template>
   </section>
 </template>
@@ -58,5 +76,8 @@ article {
 section {
   min-height: 90px;
   margin: 16px 0;
+}
+.work-page__stale {
+  margin-bottom: 8px;
 }
 </style>
