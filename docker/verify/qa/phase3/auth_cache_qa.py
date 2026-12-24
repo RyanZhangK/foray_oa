@@ -62,7 +62,7 @@ def main():
         # C1 cold cache: evict QA keys first, then permissions must come from DB.
         stage = "C1"
         ev = evict()
-        res.check("C1 精确失效 QA 权限缓存（未全局清空，哨兵保留）", ev["guardIntact"], 
+        res.check("C1 精确失效 QA 权限缓存（未全局清空，哨兵保留）", ev["guardIntact"],
                   "deleted=%d families=%s" % (ev["deleted"], {k: len(v) for k, v in ev["families"].items()}),
                   group="C1")
         r = api(t1, HEATMAP, HEAT_PARAMS)
