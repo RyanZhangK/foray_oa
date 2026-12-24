@@ -29,11 +29,15 @@
 
 ## 增量迁移不在这里
 
-`sql/mysql/foray_attendance_rule_grades.sql` 是**增量迁移**，文件末尾带 `-- DOWN` 回滚段。
-若把整个文件直接丢进初始化目录，DOWN 段会把 UP 段刚加的结构又撤掉。**不要**把它复制进本目录。
-新库的基础建表 `foray_attendance.sql` 已包含对应的三列与新表，需要示例档位时只执行 UP 段：
+`sql/mysql/foray_attendance_rule_grades.sql`、`sql/mysql/foray_attendance_week_team_menu.sql` 是**增量迁移**，文件末尾带 `-- DOWN` 回滚段。
+若把整个文件直接丢进初始化目录，DOWN 段会把 UP 段刚加的结构/菜单又撤掉。**不要**把它们复制进本目录。
+新库的基础建表 `foray_attendance.sql` 已包含对应的三列、新表与 3043 菜单（最终态）；旧库只需执行各迁移的 UP 段：
 
 ```bash
+# 旧库补 3043（foray:attendance:week:team:query），不授予任何角色
+sed '/^-- DOWN/,$d' sql/mysql/foray_attendance_week_team_menu.sql | \
+  docker compose exec -T mysql mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" foray_oa
+# 旧库补考勤阈值分级结构与示例档位
 sed '/^-- DOWN/,$d' sql/mysql/foray_attendance_rule_grades.sql | \
   docker compose exec -T mysql mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" foray_oa
 ```

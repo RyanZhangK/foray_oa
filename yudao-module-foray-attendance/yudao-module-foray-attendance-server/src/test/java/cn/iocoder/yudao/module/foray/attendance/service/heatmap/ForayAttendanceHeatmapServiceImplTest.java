@@ -336,6 +336,25 @@ class ForayAttendanceHeatmapServiceImplTest {
     }
 
     @Test
+    @DisplayName("AUD-13.2 组织不可用：沿用 membership.source=UNAVAILABLE 降级提示，本人本地数据不归零、不新增日级字段")
+    void membershipUnavailableKeepsLocalDataAndSourceFlag() {
+        LocalDate d = TODAY.minusDays(1);
+        when(orgMemberApi.getMemberStatus(anyLong())).thenThrow(new IllegalStateException("org down"));
+        when(sessionLoader.load(anyLong(), any(), any()))
+                .thenReturn(new ForayAttendanceSessionLoader.LoadResult(
+                        List.of(session(d, 9, 0, 17, 0)), List.of()));
+
+        ForayAttendanceHeatmapRespVO vo = service.getHeatmap(LOGIN, LOGIN, d, d);
+        assertEquals("UNAVAILABLE", vo.getMembership().getSource());
+        assertEquals(480, day(vo, d).getEffectiveMinutes());
+        assertEquals("PRESENT", day(vo, d).getStatus());
+
+        ForayAttendanceHeatmapDayRespVO detail = service.getHeatmapDay(LOGIN, LOGIN, d);
+        assertEquals(480, detail.getEffectiveMinutes());
+        assertEquals("PRESENT", detail.getStatus());
+    }
+
+    @Test
     @DisplayName("连续出勤/最长/平均：自然日口径，当前连续截止到最近出勤日且不要求是今天")
     void streakAndSummaryStats() {
         LocalDate d = TODAY.minusDays(6);
@@ -362,6 +381,44 @@ class ForayAttendanceHeatmapServiceImplTest {
         assertEquals(3, day(vo, TODAY.minusDays(2)).getLevel());
         assertEquals(3, day(vo, TODAY.minusDays(3)).getLevel());
         assertEquals(2, day(vo, TODAY.minusDays(4)).getLevel());
+    }
+
+    @Test
+    @DisplayName("AUD-13.1 日均只统计出勤日（满 1 分钟）的有效秒：不足 1 分钟的日子只进总量，不拉低日均")
+    void averageDailyExcludesSubMinuteDays() {
+        LocalDate d1 = TODAY.minusDays(3);
+        LocalDate d2 = TODAY.minusDays(2);
+        List<ForayAttendancePunchRow> sessions = new ArrayList<>();
+        sessions.add(session(d1, 9, 0, 17, 0)); // 480 分钟，出勤日
+        sessions.add(new ForayAttendancePunchRow(d2.atTime(9, 0), d2.atTime(9, 0).plusSeconds(30))); // 30 秒，不足 1 分钟
+        when(sessionLoader.load(anyLong(), any(), any()))
+                .thenReturn(new ForayAttendanceSessionLoader.LoadResult(sessions, List.of()));
+
+        ForayAttendanceHeatmapRespVO vo = service.getHeatmap(LOGIN, LOGIN, d1, d2);
+        ForayAttendanceHeatmapRespVO.Summary s = vo.getSummary();
+
+        assertEquals(1, s.getAttendanceDays());
+        assertEquals(28830L, s.getEffectiveSeconds()); // 总有效秒仍含 30 秒
+        assertEquals(480, s.getEffectiveMinutes());
+        // 旧口径 28830 / 2 / 60 = 240；新口径只除出勤日 = 480
+        assertEquals(480, s.getAverageDailyMinutes());
+    }
+
+    @Test
+    @DisplayName("AUD-13.3 与区间相交的已结束周按整周版本统计不裁剪；未结束周只计 unfinishedWeeks")
+    void partialWeekRangeCountsWholeSettledWeek() {
+        LocalDate ws = THIS_MONDAY.minusWeeks(1);
+        stubWeek(ws, 2, 480, BigDecimal.valueOf(8), true,
+                rowsFor(ws, new int[]{28800, 0, 0, 0, 0, 0, 0}, new int[]{0, 0, 0, 0, 0, 0, 0}, 102L));
+
+        // 只查上周二..本周一：上周只相交 6 天（缺周一），仍按整周快照计 settled/qualified
+        ForayAttendanceHeatmapRespVO vo = service.getHeatmap(LOGIN, LOGIN, ws.plusDays(1), THIS_MONDAY);
+        ForayAttendanceHeatmapRespVO.Summary s = vo.getSummary();
+
+        assertEquals(1, s.getSettledWeeks());
+        assertEquals(1, s.getQualifiedWeeks());
+        assertEquals(0, s.getUnsettledWeeks());
+        assertEquals(1, s.getUnfinishedWeeks());
     }
 
     @Test

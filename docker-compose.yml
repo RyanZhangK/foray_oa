@@ -89,6 +89,9 @@ services:
       FORAY_REDIS_PORT: 6379
       FORAY_REDIS_PASSWORD: ${FORAY_REDIS_PASSWORD:-}
       FORAY_REDIS_DATABASE: 0
+      # 加密字段密钥与 XXL-Job 通讯令牌只做环境透传；仓库和 compose 不内置默认值
+      FORAY_ENCRYPTOR_PASSWORD: ${FORAY_ENCRYPTOR_PASSWORD:-}
+      FORAY_XXL_JOB_ACCESS_TOKEN: ${FORAY_XXL_JOB_ACCESS_TOKEN:-}
       # 部署环境强制关闭 mock 登录；不通过环境变量开放，避免模板误配
       FORAY_SECURITY_MOCK_ENABLE: "false"
       FORAY_XXL_JOB_ENABLED: ${FORAY_XXL_JOB_ENABLED:-false}

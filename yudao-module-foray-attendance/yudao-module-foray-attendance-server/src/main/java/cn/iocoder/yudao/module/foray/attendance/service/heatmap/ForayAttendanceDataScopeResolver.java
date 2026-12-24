@@ -94,12 +94,12 @@ public class ForayAttendanceDataScopeResolver {
             return;
         }
         Scope scope = resolve(loginUserId);
-        if (scope.all()) {
-            return;
-        }
-        if (scope.deptIds().isEmpty()) {
+        if (!scope.all() && scope.deptIds().isEmpty()) {
             throw exception0(FORBIDDEN.getCode(), "无权查看该成员考勤");
         }
+        // 目标必须先落在当前租户的组织视图里（orgMemberApi 按当前租户过滤，跨租户/不存在时
+        // userStatus 为 null）；ALL 范围也不例外，避免跨租户或猜 id 读到他人数据。
+        // 组织服务异常同样按不可查看处理（fail-closed），不泄漏目标是否存在。
         OrgMemberStatusRespDTO status;
         try {
             status = orgMemberApi.getMemberStatus(targetUserId);
@@ -107,7 +107,13 @@ public class ForayAttendanceDataScopeResolver {
             log.warn("[checkUserAccess][目标({}) 查询组织状态异常，拒绝访问]", targetUserId, ex);
             throw exception0(FORBIDDEN.getCode(), "无权查看该成员考勤");
         }
-        if (status == null || status.getDeptId() == null || !scope.deptIds().contains(status.getDeptId())) {
+        if (status == null || status.getUserStatus() == null) {
+            throw exception0(FORBIDDEN.getCode(), "无权查看该成员考勤");
+        }
+        if (scope.all()) {
+            return;
+        }
+        if (status.getDeptId() == null || !scope.deptIds().contains(status.getDeptId())) {
             throw exception0(FORBIDDEN.getCode(), "无权查看该成员考勤");
         }
     }
