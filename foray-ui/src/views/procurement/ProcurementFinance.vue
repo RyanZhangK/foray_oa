@@ -771,15 +771,21 @@ async function revokeDesignation(row: FinanceRow) {
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; font-size: 13px; }
 @media (max-width: 767px) { .cards { grid-template-columns: 1fr; } }
 @media print {
-  /* 资金页嵌在采购页内：只打印当前资金视图，父级统计卡与页脚不进入打印稿。 */
-  :global(.procurement:has(.finance.print-area)) > .summary,
-  :global(.procurement:has(.finance.print-area)) > .procurement__foot {
-    display: none !important;
-  }
   .finance { gap: 10px; }
   .panel { overflow: visible; }
   .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .cards li { border-color: #ccc; break-inside: avoid; }
   .detail { break-inside: avoid; }
+}
+</style>
+
+<style lang="scss">
+/* 资金页嵌在采购页内：只隐藏采购页直属的统计卡与页脚，不能隐藏 .procurement 祖先本身，
+   否则整个资金台账在打印媒体下为空白。此规则需全局生效（父级不在本组件作用域内）。 */
+@media print {
+  .procurement:has(.finance.print-area) > .summary,
+  .procurement:has(.finance.print-area) > .procurement__foot {
+    display: none !important;
+  }
 }
 </style>

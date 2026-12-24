@@ -13,6 +13,7 @@
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { startHarness, openAs, assertNoPageErrors, todayShanghai, mondayOf } from './lib/harness.mjs'
+import { printPdf } from './lib/print.mjs'
 import { sleep } from './lib/mock.mjs'
 import {
   answerMessageBox,
@@ -1692,6 +1693,76 @@ test('A17 资金：错误文案不泄露技术细节可重试；写后事件触�
   assertNoPageErrors(page)
 })
 
+test('A17 资金打印：真实 Chrome PDF 含标题/日期/金额；只隐藏父级统计与页脚，保留 .procurement 祖先', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/advance/page', () => ({
+    data: {
+      list: [{
+        id: 1,
+        paymentId: 101,
+        purchaseNo: 'CG-2026-001',
+        payerName: '陈小北',
+        materialSummary: '打印纸',
+        originalAmount: '1234.56',
+        netAmount: '1234.56',
+        confirmedReturnedAmount: '1000.00',
+        outstandingAmount: '234.56',
+        receivableAmount: '0',
+        status: 'partial',
+        payerUserId: 7,
+      }],
+      total: 1,
+    },
+  }))
+  mock.on('GET', '/foray/procurement/reconciliation/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  await openAs(page, '/procurement?tab=finance')
+  await waitUntil(() => hasText(page, null, 'CG-2026-001'), { label: '资金台账数据' })
+
+  await page.eval(`window.__printCalled = false; window.print = () => { window.__printCalled = true }`)
+  await click(page, null, '打印明细')
+  await waitUntil(() => page.eval('window.__printCalled === true'), { label: '调用打印' })
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  const visibility = await page.eval(`(() => {
+    const pick = (s) => document.querySelector(s);
+    const display = (s) => { const el = pick(s); return el ? getComputedStyle(el).display : 'missing'; };
+    const chainVisible = (s) => {
+      let el = pick(s);
+      if (!el) return false;
+      while (el && el.nodeType === 1) {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        el = el.parentElement;
+      }
+      return true;
+    };
+    return {
+      procurement: display('.procurement'),
+      summary: display('.procurement > .summary'),
+      foot: display('.procurement > .procurement__foot'),
+      financeVisible: chainVisible('.finance.print-area'),
+      headVisible: chainVisible('.finance .print-only'),
+      headText: (pick('.finance .print-only')?.innerText || '').replace(/\\s+/g, ' '),
+    };
+  })()`)
+  assert.notEqual(visibility.procurement, 'none', '.procurement 祖先在打印媒体下不得隐藏')
+  assert.equal(visibility.summary, 'none', '只隐藏采购页统计卡')
+  assert.equal(visibility.foot, 'none', '只隐藏采购页页脚')
+  assert.equal(visibility.financeVisible, true, '资金台账打印区可见')
+  assert.equal(visibility.headVisible, true, '资金打印头可见')
+  assert.ok(visibility.headText.includes('资金台账'), '打印头标题')
+  assert.ok(visibility.headText.includes(todayShanghai()), '打印头日期')
+
+  const pdf = await printPdf(page, 'finance-ledger')
+  assert.ok(pdf.bytes > 1000, `PDF 有内容（${pdf.bytes} bytes）`)
+  assert.ok(pdf.text.includes('资金台账'), 'PDF 正文含标题')
+  assert.ok(pdf.text.includes(todayShanghai()), 'PDF 正文含打印日期')
+  assert.ok(pdf.text.includes('1,234.56'), 'PDF 正文含金额')
+  assert.ok(pdf.text.includes('CG-2026-001'), 'PDF 正文含台账明细')
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  assertNoPageErrors(page)
+})
+
 test('A17 采购：详情打印调用与打印态、错误文案归一化；主题切换持久化', async () => {
   const { mock, page } = h
   mock.on('GET', '/foray/procurement/application/page', () => ({
@@ -1752,6 +1823,87 @@ test('A17 采购：详情打印调用与打印态、错误文案归一化；主�
     assert.notEqual(themeResult.after, themeResult.before, '主题切换改变 data-theme')
     assert.ok(themeResult.stored, '主题写入本地存储')
   }
+  assertNoPageErrors(page)
+})
+
+test('A17 采购详情打印：真实 Chrome PDF 含标题/日期/金额/明细，祖先可见', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/application/page', () => ({
+    data: {
+      list: [{ id: 55, applicationNo: 'PO-001', totalAmount: 1234.56, businessStatus: 1, createTime: '2026-12-19 10:00:00' }],
+      total: 1,
+    },
+  }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 1, inFlightCount: 1, approvedCount: 0, approvedAmount: 0, statusCounts: [] },
+  }))
+  mock.on('GET', '/foray/procurement/application/get', () => ({
+    data: {
+      id: 55,
+      applicationNo: 'PO-001',
+      season: '2026',
+      category1: '',
+      businessStatus: 1,
+      totalAmount: 1234.56,
+      items: [{ id: 1, materialName: '打印纸', spec: 'A4 70g', quantity: 2, unit: '包', unitPrice: 617.28, amount: 1234.56 }],
+      invoices: [],
+      createTime: '2026-12-19 10:00:00',
+      startUserId: 7,
+      remark: '',
+    },
+  }))
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [{ id: 7, nickname: '陈小北' }] }))
+  await openAs(page, '/procurement?id=55')
+  await waitUntil(() => hasText(page, null, '打印纸'), { label: '采购详情打开' })
+
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  await page.eval(`window.__printCalled = false; window.print = () => {
+    window.__printCalled = true;
+    queueMicrotask(() => document.documentElement.classList.add('print-detail'));
+  }`)
+  await page.eval(`Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('打印申请单'))?.click()`)
+  await waitUntil(() => page.eval('window.__printCalled === true'), { label: '调用打印' })
+  assert.equal(await page.eval('window.__printCalled'), true, '点击调用了 window.print')
+  await waitUntil(() => page.eval(`document.documentElement.classList.contains('print-detail')`), { label: '打印态保持' })
+  await sleep(400)
+  const visibility = await page.eval(`(() => {
+    const pick = (s) => document.querySelector(s);
+    const display = (s) => { const el = pick(s); return el ? getComputedStyle(el).display : 'missing'; };
+    const chainVisible = (s) => {
+      let el = pick(s);
+      if (!el) return false;
+      while (el && el.nodeType === 1) {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        el = el.parentElement;
+      }
+      return true;
+    };
+    return {
+      shell: display('.shell'),
+      drawer: display('.el-drawer.pdetail'),
+      bodyVisible: chainVisible('.pdetail__body'),
+      headVisible: chainVisible('.pdetail .print-only'),
+      headText: (pick('.pdetail .print-only')?.innerText || '').replace(/\\s+/g, ' '),
+    };
+  })()`)
+  assert.equal(visibility.shell, 'none', '打印时隐藏应用壳层')
+  assert.notEqual(visibility.drawer, 'none', '详情抽屉打印时可见')
+  assert.equal(visibility.bodyVisible, true, '详情正文可见')
+  assert.equal(visibility.headVisible, true, '详情打印头可见')
+  const monthDay = `${Number(TODAY.slice(5, 7))}月${Number(TODAY.slice(8, 10))}日`
+  assert.ok(visibility.headText.includes('采购申请单'), '打印头标题')
+  assert.ok(visibility.headText.includes(monthDay), '打印头日期')
+
+  const pdf = await printPdf(page, 'procurement-detail')
+  assert.ok(pdf.bytes > 1000, `PDF 有内容（${pdf.bytes} bytes）`)
+  assert.ok(pdf.text.includes('采购申请单'), 'PDF 正文含标题')
+  assert.ok(pdf.text.includes(monthDay), 'PDF 正文含打印日期')
+  assert.ok(pdf.text.includes('1,234.56'), 'PDF 正文含金额')
+  assert.ok(pdf.text.includes('打印纸'), 'PDF 正文含明细')
+  await page.eval(`document.documentElement.classList.remove('print-detail')`)
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  await page.eval(`document.querySelector('.el-overlay')?.click()`)
   assertNoPageErrors(page)
 })
 
