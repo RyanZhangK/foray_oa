@@ -302,6 +302,45 @@ def redis_compose_cases():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def cache_key_cases():
+    """Targeted eviction matches tenant/prefix key shapes but never unrelated keys."""
+    import qa_api
+    ids = {"3040", "9151"}
+    matched = [
+        ("menu_role_ids", "menu_role_ids:3040"),
+        ("menu_role_ids", "menu_role_ids:1:3040"),
+        ("menu_role_ids", "menu_role_ids::3040"),
+        ("menu_role_ids", "menu_role_ids:3040:1"),
+        ("role", "role:9151"),
+        ("role", "role:1:9151"),
+        ("role", "prefix:role:9151"),
+    ]
+    for family, key in matched:
+        expect("cache key matched %s" % key, qa_api._cache_key_matches(key, family, ids), key)
+    rejected = [
+        ("menu_role_ids", "menu_role_ids:3041"),
+        ("menu_role_ids", "menu_role_ids:1:3041"),
+        ("role", "role:9999"),
+        ("menu_role_ids", "other:3040"),
+        ("menu_role_ids", "menu_role_ids:abc:3040"),
+        ("role", "menu_role_ids:3040"),
+    ]
+    for family, key in rejected:
+        expect("cache key rejected %s for %s" % (key, family), not qa_api._cache_key_matches(key, family, ids), key)
+
+
+def evidence_path_cases():
+    """Suite summaries must land where acceptance_index/README expect them."""
+    import qa_api
+    qa_api.EVIDENCE = tempfile.mkdtemp(prefix="qa7-results-")
+    for name in ("finance", "attendance", "auth"):
+        r = qa_api.Results(name)
+        r.check("pass", True)
+        expect("Results(%s) writes no failures" % name, r.summary() == 0, name)
+        p = os.path.join(qa_api.EVIDENCE, name, "results_%s.json" % name)
+        expect("Results(%s) writes suite subdir report" % name, os.path.isfile(p), p)
+
+
 def browser_cases():
     if not shutil.which("node"):
         print("SKIP browser gate self-test — node 不可用")
@@ -311,7 +350,7 @@ def browser_cases():
 
 
 def main():
-    for fn in (index_cases, junit_cases, redis_compose_cases, browser_cases):
+    for fn in (index_cases, junit_cases, redis_compose_cases, cache_key_cases, evidence_path_cases, browser_cases):
         fn()
     print("ALL GATE SELF-TESTS PASS")
     return 0

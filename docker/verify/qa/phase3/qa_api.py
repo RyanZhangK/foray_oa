@@ -158,16 +158,23 @@ def redis_scan(pattern):
 
 
 def _cache_key_matches(key, family, ids):
-    """Match `<[prefix:]family[:tenant]:<id>` without touching other keys."""
+    """Match `<family>[:<segment>...]:<id>[:<segment>...]` without touching other keys.
+
+    Spring Data Redis uses `<cache>:<key>` while the tenant-aware cache manager may
+    append `:<tenantId>` to the cache name; depending on the cache family/key
+    prefix the tenant segment can appear before or after the id. Only QA-owned ids
+    (and the QA-granted menu ids) are accepted, and every segment after the family
+    must be empty or numeric. Unrelated keys (other ids / other cache families)
+    never match.
+    """
     parts = key.split(":")
-    if len(parts) < 2 or parts[-1] not in ids:
+    if family not in parts:
         return False
-    body = parts[:-1]
-    if family not in body:
+    idx = len(parts) - 1 - parts[::-1].index(family)
+    rest = parts[idx + 1:]
+    if not any(part in ids for part in rest):
         return False
-    idx = len(body) - 1 - body[::-1].index(family)
-    middle = body[idx + 1:]
-    return len(middle) <= 1 and all(part.isdigit() for part in middle)
+    return all(part == "" or part.isdigit() for part in rest)
 
 
 def redis_evict_qa_permission_caches(user_ids=(), role_ids=(), menu_ids=(), dept_ids=()):
@@ -179,11 +186,14 @@ def redis_evict_qa_permission_caches(user_ids=(), role_ids=(), menu_ids=(), dept
              ("role", role_ids), ("dept_children_ids", dept_ids)]
     targets = set()
     families = {}
+    observed = {}
     for family, raw_ids in specs:
         ids = {str(i) for i in raw_ids}
         if not ids:
             continue
-        matched = [k for k in redis_scan("*%s*" % family) if _cache_key_matches(k, family, ids)]
+        scanned = redis_scan("*%s*" % family)
+        observed[family] = sorted(scanned)[:20]
+        matched = [k for k in scanned if _cache_key_matches(k, family, ids)]
         families[family] = sorted(matched)
         targets.update(matched)
     ordered = sorted(targets)
@@ -198,6 +208,7 @@ def redis_evict_qa_permission_caches(user_ids=(), role_ids=(), menu_ids=(), dept
         "deleted": len(ordered),
         "keys": ordered,
         "families": families,
+        "observed": observed,
     }
 
 
@@ -336,7 +347,11 @@ class Results:
             "total": len(self.items),
             "results": self.items,
         }
-        path = os.path.join(EVIDENCE, "results_%s.json" % self.name)
+        out_dir = EVIDENCE
+        if self.name in ("finance", "attendance", "auth"):
+            out_dir = os.path.join(EVIDENCE, self.name)
+            os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, "results_%s.json" % self.name)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(out, f, ensure_ascii=False, indent=1)
         print("SUMMARY %s: %d passed, %d failed -> %s" % (self.name, passed, failed, path), flush=True)
@@ -395,14 +410,19 @@ def create_and_approve_application(applicant, approver, key, amount_value, items
     r = call("POST", "/foray/procurement/application/create", token=at, body=body)
     if r.get("code") != 0:
         raise RuntimeError("create application failed: %s" % (r.get("msg"),))
-    app_id = (r.get("data") or {}).get("id") or r.get("data")
+    data = r.get("data")
+    app_id = data.get("id") if isinstance(data, dict) else data
     if isinstance(app_id, dict):
         app_id = app_id.get("id")
     r = call("POST", "/foray/procurement/application/submit", token=at,
              body={"id": app_id, "reason": "QA7 合成验收提交"})
     if r.get("code") != 0:
         raise RuntimeError("submit application %s failed: %s" % (app_id, r.get("msg")))
-    pid = (r.get("data") or {}).get("processInstanceId") if isinstance(r.get("data"), dict) else None
+    sdata = r.get("data")
+    if isinstance(sdata, dict):
+        pid = sdata.get("processInstanceId") or sdata.get("id")
+    else:
+        pid = sdata
     tid = None
     for _ in range(20):
         tid = task_id_for(ap, pid) if pid else None

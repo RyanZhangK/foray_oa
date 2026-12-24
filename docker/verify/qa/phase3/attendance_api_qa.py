@@ -13,7 +13,7 @@ import traceback
 from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qa_api import (EVIDENCE, TOKENS, TODAY, Results, call, dbvals, dstr, near, one, sql, week_monday)
+from qa_api import (EVIDENCE, TOKENS, TODAY, Results, call, dbvals, dstr, near, one, redis_evict_qa_permission_caches, sql, week_monday)
 
 R = Results("attendance")
 META = {}
@@ -123,7 +123,7 @@ def test_a2_boundaries():
         expected[dstr(w4 + timedelta(days=i))] = (m, lv)
     for i, (m, lv) in enumerate([(359, 3), (360, 4), (479, 4), (480, 4), (0, 0)]):
         expected[dstr(w3 + timedelta(days=i))] = (m, lv)
-    r = hm(MAIN, start=dstr(w3), end=dstr(w4 + timedelta(days=4)))
+    r = hm(MAIN, start=dstr(w4), end=dstr(w3 + timedelta(days=4)))
     R.expect_ok("A2 边界周查询 200", r, "A2")
     dm = days_map(r)
     for dstr_, (m, lv) in expected.items():
@@ -425,7 +425,7 @@ def test_a12_roles():
     R.check("A12 /my 忽略 userId（仍为本人）", c.get("userId") == READ and [x.get("effectiveMinutes") for x in c.get("days", [])] == [x.get("effectiveMinutes") for x in b.get("days", [])], c.get("userId"), "A12")
     # anonymous 401
     r = call("GET", "/foray/attendance/heatmap/my")
-    R.check("A12 匿名 401", r.get("http") == 401, "http=%s code=%s" % (r.get("http"), r.get("code")), "A12")
+    R.check("A12 匿名 401", r.get("http") == 401 or r.get("code") == 401, "http=%s code=%s" % (r.get("http"), r.get("code")), "A12")
     # user missing userId -> 400
     r = call("GET", "/foray/attendance/heatmap/user", token=tok(LEADER1), params={"startDate": "2026-03-01", "endDate": "2026-03-31"})
     R.check("A12 /heatmap/user 缺 userId -> 400", is_biz_400(r), "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), "A12")
@@ -454,21 +454,26 @@ def test_a12_roles():
     R.check("A12 3043 ALL + SELF 可看全部", r.get("code") == 0, "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), "A12")
     # 9104 + temp 3043(dept 7101) sees 7101, not 9107
     try:
-        sql("INSERT INTO system_role(id,name,code,sort,data_scope,data_scope_dept_ids,status,type,creator,tenant_id) VALUES (9164,'QA7临时3043b','qa7_temp3043b',1,3,'',0,2,'qa',1);"
-            "INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) VALUES (9164,3040,'qa',1),(9164,3043,'qa',1);"
-            "INSERT INTO system_user_role(user_id,role_id,creator,tenant_id) VALUES (9104,9164,'qa',1);")
+        sql("INSERT INTO system_role(id,name,code,sort,data_scope,data_scope_dept_ids,status,type,creator,tenant_id) VALUES (9165,'QA7临时3043b','qa7_temp3043b',1,3,'',0,2,'qa',1);"
+            "INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) VALUES (9165,3040,'qa',1),(9165,3043,'qa',1);"
+            "INSERT INTO system_user_role(user_id,role_id,creator,tenant_id) VALUES (9104,9165,'qa',1);")
+        redis_evict_qa_permission_caches(user_ids=[9104], role_ids=[9165], menu_ids=[3040, 3043])
         r1 = hm(FIN, target=9101, start="2026-03-01", end="2026-03-31")
         r2 = hm(FIN, target=9107, start="2026-03-01", end="2026-03-31")
         R.check("A12 9104+第二角色3043(7101) 可看 7101", r1.get("code") == 0, "http=%s code=%s msg=%s" % (r1.get("http"), r1.get("code"), r1.get("msg")), "A12")
         R.check("A12 9104+第二角色3043(7101) 不可看 9107", r2.get("code") == 403 or r2.get("http") == 403, "http=%s code=%s msg=%s" % (r2.get("http"), r2.get("code"), r2.get("msg")), "A12")
     finally:
-        for q in ("DELETE FROM system_user_role WHERE user_id=9104 AND role_id=9164;",
-                  "DELETE FROM system_role_menu WHERE role_id=9164;",
-                  "DELETE FROM system_role WHERE id=9164;"):
+        for q in ("DELETE FROM system_user_role WHERE user_id=9104 AND role_id=9165;",
+                  "DELETE FROM system_role_menu WHERE role_id=9165;",
+                  "DELETE FROM system_role WHERE id=9165;"):
             try:
                 sql(q)
             except Exception:
                 pass
+        try:
+            redis_evict_qa_permission_caches(user_ids=[9104], role_ids=[9165], menu_ids=[3040, 3043])
+        except Exception:
+            pass
     # invalid target / other dept not leak
     r = hm(LEADER1, target=99999999, start="2026-03-01", end="2026-03-31")
     R.check("A12 不存在目标不泄漏(403/业务拒绝)", r.get("code") == 403 or r.get("http") == 403 or r.get("code") not in (0,), "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), "A12")

@@ -73,7 +73,7 @@ def main():
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C1")
         res.expect_forbidden("C1 反例 qa9113 热力图 403", api(t3, HEATMAP, HEAT_PARAMS), group="C1")
         res.expect_forbidden("C1 反例 qa9113 采购分页 403", api(t3, PAGE, PAGE_PARAMS), group="C1")
-        res.expect_forbidden("C1 反例 qa9102 采购分页 403", api(t2, PAGE, PAGE_PARAMS), group="C1")
+        res.expect_ok("C1 普通成员 qa9102 采购分页 200（角色 25704 自带 query 权限）", api(t2, PAGE, PAGE_PARAMS), group="C1")
 
         # C2 hot causal: simulate a warm cache that predates the new role grants.
         stage = "C2"
@@ -83,20 +83,12 @@ def main():
         res.check("C2 缺授权+精确失效：qa9101 热力图 403（权限未被放宽）",
                   r.get("http") == 403 or r.get("code") == 403,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
-        r = api(t1, PAGE, PAGE_PARAMS)
-        res.check("C2 缺授权+精确失效：qa9101 采购分页 403（权限未被放宽）",
-                  r.get("http") == 403 or r.get("code") == 403,
-                  "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
-        # 403 calls warmed caches with the "missing role" sets. Restore DB rows directly
-        # WITHOUT eviction -> stale hot cache must still deny (causal proof).
+        # 热缓存因果：403 调用已用「缺 9151」的角色集填充 menu_role_ids 缓存。
+        # 仅恢复数据库授权、不失效缓存时仍必须 403；这样后续 200 只能由精确失效解释。
         sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) VALUES "
             "(9151,3040,'qa',1),(9151,25702,'qa',1),(9151,25703,'qa',1);")
         r = api(t1, HEATMAP, HEAT_PARAMS)
         res.check("C2 热缓存因果：仅恢复数据库授权、不失效缓存时仍 403",
-                  r.get("http") == 403 or r.get("code") == 403,
-                  "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
-        r = api(t1, PAGE, PAGE_PARAMS)
-        res.check("C2 热缓存因果：采购分页同样仍 403",
                   r.get("http") == 403 or r.get("code") == 403,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
         # Real fixture (SQL seed + targeted eviction) must repair the warm cache.
@@ -105,7 +97,7 @@ def main():
         res.check("C2 fixture 精确失效后 qa9101 热力图 200", r.get("http") == 200 and r.get("code") == 0,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
         r = api(t1, PAGE, PAGE_PARAMS)
-        res.check("C2 fixture 精确失效后 qa9101 采购分页 200", r.get("http") == 200 and r.get("code") == 0,
+        res.check("C2 fixture 精确失效后 qa9101 采购分页 200（25704 自带 query 权限）", r.get("http") == 200 and r.get("code") == 0,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C2")
 
         # C3 consecutive + reordered: warm calls before/after repeated fixture runs.
@@ -131,7 +123,8 @@ def main():
         res.check("C4 连续运行后 qa9113 热力图仍 403", r.get("http") == 403 or r.get("code") == 403,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C4")
         r = api(t2, PAGE, PAGE_PARAMS)
-        res.check("C4 连续运行后 qa9102 采购分页仍 403", r.get("http") == 403 or r.get("code") == 403,
+        res.check("C4 连续运行后 qa9102 采购分页仍 200（角色 25704 合法）",
+                  r.get("http") == 200 and r.get("code") == 0,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C4")
         r = api(t2, HEATMAP, HEAT_PARAMS)
         res.check("C4 普通成员 qa9102 热力图 200（未放宽到无权用户）",

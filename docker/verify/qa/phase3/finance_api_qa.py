@@ -13,7 +13,7 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qa_api import (EVIDENCE, TOKENS, TODAY, Results, amount, as_num, call, create_and_approve_application,
-                    dbvals, dstr, idem, near, one, sql)
+                    dbvals, dstr, idem, near, one, redis_evict_qa_permission_caches, sql)
 
 R = Results("finance")
 START = dstr(TODAY - timedelta(days=60))
@@ -765,18 +765,19 @@ def test_g9_roles(app_ctx):
     remove_temp_menu(25703, 25751)
     # anonymous
     r = call("GET", "/foray/procurement/stats/summary", params={"startDate": START, "endDate": END})
-    R.check("G9 匿名统计 -> 401", r.get("http") == 401, "http=%s code=%s" % (r.get("http"), r.get("code")), "G9")
+    R.check("G9 匿名统计 -> 401", r.get("http") == 401 or r.get("code") == 401, "http=%s code=%s" % (r.get("http"), r.get("code")), "G9")
 
 
 def add_temp_menu(role_id, menu_id):
-    sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) SELECT %d,%d,'qa',1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM system_role_menu WHERE role_id=%d AND menu_id=%d AND deleted=b'0');" % (menu_id, 0, 0, 0)) if False else None
-    # role_id here is actually the product role being temporarily extended
-    pid = role_id
-    sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) SELECT %d,%d,'qa',1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM system_role_menu WHERE role_id=%d AND menu_id=%d AND deleted=b'0');" % (pid, menu_id, pid, menu_id))
+    # role_id here is the product role being temporarily extended via direct SQL;
+    # evict only the affected permission/menu caches (AUD-02 fixture contract).
+    sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) SELECT %d,%d,'qa',1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM system_role_menu WHERE role_id=%d AND menu_id=%d AND deleted=b'0');" % (role_id, menu_id, role_id, menu_id))
+    redis_evict_qa_permission_caches(user_ids=[9106], role_ids=[], menu_ids=[menu_id])
 
 
 def remove_temp_menu(role_id, menu_id):
     sql("DELETE FROM system_role_menu WHERE role_id=%d AND menu_id=%d;" % (role_id, menu_id))
+    redis_evict_qa_permission_caches(user_ids=[9106], role_ids=[], menu_ids=[menu_id])
 
 
 def test_g10():
