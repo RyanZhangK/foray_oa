@@ -102,7 +102,7 @@ INSERT INTO system_users(id,username,password,nickname,dept_id,mobile,status,cre
     rm = []
     for rid, r in ROLES.items():
         for mid in r[3]:
-            rm.append(f"({rid},{mid})")
+            rm.append((rid, mid))
     sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) VALUES " +
         ",".join(f"({rid},{mid},'qa',1)" for rid, mid in rm) + ";")
     # Add approval process-instance query permissions for approver roles (same as existing fixture pattern).
@@ -120,7 +120,7 @@ INSERT INTO system_users(id,username,password,nickname,dept_id,mobile,status,cre
     ur = []
     for uid, rids in USER_ROLES.items():
         for rid in rids:
-            ur.append(f"({uid},{rid})")
+            ur.append((uid, rid))
     sql("INSERT INTO system_user_role(user_id,role_id,creator,tenant_id) VALUES " +
         ",".join(f"({uid},{rid},'qa',1)" for uid, rid in ur) + ";")
     missing = dbvals("SELECT id FROM system_menu WHERE id IN (3040,3043,179,180,25702,25703,25704,25706,25707) AND deleted=0 ORDER BY id")
