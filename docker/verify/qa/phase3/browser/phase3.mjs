@@ -54,7 +54,9 @@ function check(name, ok, detail) {
   return entry.ok
 }
 function note(name, detail) {
-  checks.push({ scenario: current.scenario, page: current.page || null, vp: current.vp || null, name, ok: true, skipped: true, detail })
+  // Informational note: intentionally not an executed assertion. The gate still
+  // fails any skipped entry that is NOT marked informational (required test skipped).
+  checks.push({ scenario: current.scenario, page: current.page || null, vp: current.vp || null, name, ok: true, skipped: true, informational: true, detail })
   log(`  - 跳过 ${name}：${detail}`)
 }
 function shot(name) {
@@ -456,6 +458,72 @@ const SCENARIOS = {
   print: runPrint, a11y: runA11y, refresh: runRefresh,
 }
 
+// Six required viewport widths for every manifest page in the matrix scenario.
+const GATE_SIX_VIEWPORTS = ['360', '390', '430', '768', '1366', '1920']
+
+/**
+ * Independent browser gate: returns a list of human-readable errors.
+ * Fails on zero execution, required skips, a selected scenario with no executed
+ * check, and missing six-viewport matrix evidence for any manifest page.
+ */
+export function evaluateBrowserGate(allChecks, selected, manifest) {
+  const errors = []
+  const executed = allChecks.filter((c) => c && c.ok === true && !c.skipped)
+  const requiredSkipped = allChecks.filter((c) => c && c.skipped && !c.informational)
+  if (!allChecks.length) errors.push('零执行：未采集到任何断言')
+  if (!executed.length) errors.push('零执行：无任何通过断言')
+  if (requiredSkipped.length) {
+    errors.push(`必测跳过 ${requiredSkipped.length} 项：` + requiredSkipped.slice(0, 3).map((c) => c.name).join('; '))
+  }
+  for (const s of selected) {
+    if (!allChecks.some((c) => c.scenario === s && !c.skipped)) errors.push(`场景 ${s} 零执行`)
+  }
+  if (selected.includes('matrix')) {
+    const pages = (manifest?.pages || []).map((p) => p.key)
+    const vps = (manifest?.viewports || []).map((v) => v.key)
+    if (!pages.length) errors.push('manifest.pages 为空')
+    for (const vp of GATE_SIX_VIEWPORTS) {
+      if (!vps.includes(vp)) errors.push(`manifest 缺少六尺寸视口 ${vp}`)
+    }
+    for (const pageKey of pages) {
+      for (const vp of GATE_SIX_VIEWPORTS) {
+        const ok = allChecks.some((c) => c.scenario === 'matrix' && c.page === pageKey && c.vp === vp &&
+          c.ok === true && !c.skipped)
+        if (!ok) errors.push(`六尺寸证据缺失 matrix/${pageKey}/${vp}`)
+      }
+    }
+  }
+  return errors
+}
+
+function gateSelfTest() {
+  const assert = (cond, msg) => { if (!cond) throw new Error('gate self-test: ' + msg) }
+  const manifest = {
+    pages: [{ key: 'p1' }, { key: 'p2' }],
+    viewports: ['360', '390', '430', '768', '1366', '1440', '1920'].map((key) => ({ key })),
+  }
+  const full = []
+  for (const p of manifest.pages) {
+    for (const vp of ['360', '390', '430', '768', '1366', '1920']) {
+      full.push({ scenario: 'matrix', page: p.key, vp, name: `m ${p.key} ${vp}`, ok: true })
+    }
+  }
+  assert(evaluateBrowserGate(full, ['matrix'], manifest).length === 0, 'complete matrix must pass')
+  let errs = evaluateBrowserGate([], ['matrix'], manifest)
+  assert(errs.some((e) => e.includes('零执行')), 'zero execution must fail')
+  errs = evaluateBrowserGate([{ scenario: 'matrix', page: 'p1', vp: '360', name: 'failed', ok: false }], ['matrix'], manifest)
+  assert(errs.some((e) => e.includes('无任何通过断言')) && errs.some((e) => e.includes('六尺寸证据缺失')), 'failed/unexecuted must fail')
+  errs = evaluateBrowserGate(full.filter((c) => !(c.page === 'p1' && c.vp === '360')), ['matrix'], manifest)
+  assert(errs.some((e) => e.includes('matrix/p1/360')), 'missing viewport evidence must fail')
+  errs = evaluateBrowserGate([...full, { scenario: 'matrix', page: 'p1', vp: '360', name: 'required', ok: true, skipped: true }], ['matrix'], manifest)
+  assert(errs.some((e) => e.includes('必测跳过')), 'required skip must fail')
+  errs = evaluateBrowserGate([...full, { scenario: 'matrix', page: 'p1', vp: '360', name: 'note', ok: true, skipped: true, informational: true }], ['matrix'], manifest)
+  assert(errs.length === 0, 'informational note must not fail')
+  errs = evaluateBrowserGate(full, ['matrix', 'states'], manifest)
+  assert(errs.some((e) => e.includes('场景 states 零执行')), 'selected scenario zero execution must fail')
+  console.log('browser gate self-test PASS')
+}
+
 async function main() {
   mkdirSync(SHOTS_DIR, { recursive: true })
   writeFileSync(join(EVIDENCE_DIR, 'console.log'), '')
@@ -484,6 +552,12 @@ async function main() {
   }
   try { net.clear() } catch { /* ignore */ }
   try { chrome.close() } catch { /* ignore */ }
+  const gateErrors = evaluateBrowserGate(checks, list, MANIFEST)
+  for (const message of gateErrors) {
+    const entry = { scenario: 'gate', page: null, vp: null, name: `gate: ${message}`, ok: false, detail: message }
+    checks.push(entry)
+    log(`  ✗ ${entry.name}`)
+  }
   const failed = checks.filter((c) => !c.ok && !c.skipped).length
   writeReports(failed ? 1 : 0)
   process.exit(failed ? 1 : 0)
@@ -497,6 +571,7 @@ function writeReports(code) {
     schema: 'phase3-browser/1.0', generatedAt: now, uiUrl: UI_URL, evidenceDir: EVIDENCE_DIR, exitCode: code,
     note: '7 个主视口 + 1280 补充断点均为 Chrome 模拟尺寸；不代表真机；加载/空/错态通过 CDP 拦截模拟。',
     summary: { total: checks.length, passed: checks.filter((c) => c.ok && !c.skipped).length, failed: failed.length, skipped: skipped.length, screenshots: shots.length, pages: MANIFEST.pages.length, viewports: viewports.map((v) => v.key) },
+    manifest: { pages: MANIFEST.pages.map((p) => p.key), viewports: viewports.map((v) => v.key), requiredMatrixViewports: GATE_SIX_VIEWPORTS },
     checks, skipped, shots, layouts, a11y: a11yRows, copyScan: copyRows,
   }
   try {
@@ -513,4 +588,8 @@ function writeReports(code) {
   log(`[phase3-browser] ${code === 0 ? 'PASS' : code === 1 ? 'FAIL' : 'ENV-ERROR'}：${checks.length - failed.length - skipped.length} 通过 / ${failed.length} 失败 / ${skipped.length} 跳过，截图 ${shots.length}`)
 }
 
+if (process.argv.includes('--gate-self-test')) {
+  try { gateSelfTest() } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) }
+  process.exit(0)
+}
 main().catch((e) => { console.error(e); try { writeReports(2) } catch { /* ignore */ } process.exit(2) })

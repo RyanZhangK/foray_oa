@@ -155,6 +155,12 @@ jobs:
           set -o pipefail
           docker compose -p "$PROJECT" --env-file "$ENV_FILE" up -d --no-build --wait --wait-timeout 600 2>&1 | tail -n 80
 
+      - name: QA/索引门禁失败注入自检（缺报告/零执行/必测跳过/六尺寸/重复报告）
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR/phase3"
+          python3 docker/verify/qa/phase3/selftest.py 2>&1 | tee "$EVIDENCE_DIR/phase3/gate-selftest.log"
+
       - name: 运行 QA（等待 healthy/BPM 后依次 API/DB、浏览器验收、Phase3）
         run: |
           set -o pipefail
