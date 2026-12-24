@@ -768,16 +768,52 @@ def test_g9_roles(app_ctx):
     R.check("G9 匿名统计 -> 401", r.get("http") == 401 or r.get("code") == 401, "http=%s code=%s" % (r.get("http"), r.get("code")), "G9")
 
 
+# G9 borrows product menu permissions without ever mutating product seed roles.
+# Each product role owner gets a dedicated QA-only temp role; the product role rows
+# stay read-only, so an abnormal exit/crash cannot over-grant a product role.
+# 25702 (9105) -> 9166, 25703 (9106) -> 9167.  prepare_fixture cleanup removes 9166/9167.
+TEMP_GRANT_ROLE = {25702: (9105, 9166), 25703: (9106, 9167)}
+
+
+def _ensure_temp_grant_role(user_id, temp_role):
+    sql("INSERT INTO system_role(id,name,code,sort,data_scope,data_scope_dept_ids,status,type,creator,tenant_id) "
+        "SELECT %d,'QA7临时授权角色','qa7_temp_grant_%d',1,1,'',0,2,'qa',1 FROM DUAL "
+        "WHERE NOT EXISTS (SELECT 1 FROM system_role WHERE id=%d);" % (temp_role, temp_role, temp_role))
+    sql("INSERT INTO system_user_role(user_id,role_id,creator,tenant_id) "
+        "SELECT %d,%d,'qa',1 FROM DUAL WHERE NOT EXISTS "
+        "(SELECT 1 FROM system_user_role WHERE user_id=%d AND role_id=%d AND deleted=b'0');" % (user_id, temp_role, user_id, temp_role))
+
+
 def add_temp_menu(role_id, menu_id):
-    # role_id here is the product role being temporarily extended via direct SQL;
-    # evict only the affected permission/menu caches (AUD-02 fixture contract).
-    sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) SELECT %d,%d,'qa',1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM system_role_menu WHERE role_id=%d AND menu_id=%d AND deleted=b'0');" % (role_id, menu_id, role_id, menu_id))
-    redis_evict_qa_permission_caches(user_ids=[9106], role_ids=[], menu_ids=[menu_id])
+    user_id, temp_role = TEMP_GRANT_ROLE[role_id]
+    _ensure_temp_grant_role(user_id, temp_role)
+    sql("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) "
+        "SELECT %d,%d,'qa',1 FROM DUAL WHERE NOT EXISTS "
+        "(SELECT 1 FROM system_role_menu WHERE role_id=%d AND menu_id=%d AND deleted=b'0');" % (temp_role, menu_id, temp_role, menu_id))
+    redis_evict_qa_permission_caches(user_ids=[user_id], role_ids=[temp_role], menu_ids=[menu_id])
 
 
 def remove_temp_menu(role_id, menu_id):
-    sql("DELETE FROM system_role_menu WHERE role_id=%d AND menu_id=%d;" % (role_id, menu_id))
-    redis_evict_qa_permission_caches(user_ids=[9106], role_ids=[], menu_ids=[menu_id])
+    user_id, temp_role = TEMP_GRANT_ROLE[role_id]
+    sql("DELETE FROM system_role_menu WHERE role_id=%d AND menu_id=%d;" % (temp_role, menu_id))
+    redis_evict_qa_permission_caches(user_ids=[user_id], role_ids=[temp_role], menu_ids=[menu_id])
+
+
+def cleanup_temp_grant_roles():
+    """Fail-safe: remove QA-only temp roles even after an exception/aborted G9."""
+    menu_ids = [25730, 25753, 25750, 25751]
+    for role_id, (user_id, temp_role) in TEMP_GRANT_ROLE.items():
+        for q in ("DELETE FROM system_user_role WHERE user_id=%d AND role_id=%d;" % (user_id, temp_role),
+                  "DELETE FROM system_role_menu WHERE role_id=%d;" % temp_role,
+                  "DELETE FROM system_role WHERE id=%d;" % temp_role):
+            try:
+                sql(q)
+            except Exception:
+                pass
+        try:
+            redis_evict_qa_permission_caches(user_ids=[user_id], role_ids=[temp_role], menu_ids=menu_ids)
+        except Exception:
+            pass
 
 
 def test_g10():
@@ -859,6 +895,8 @@ def main():
         test_misc(app_ctx)
     except Exception as e:
         R.check("SUITE 未捕获异常", False, "%s: %s | %s" % (type(e).__name__, e, traceback.format_exc()[-1200:]), "infra")
+    finally:
+        cleanup_temp_grant_roles()
     sys.exit(1 if R.summary() else 0)
 
 

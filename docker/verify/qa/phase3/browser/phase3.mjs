@@ -12,6 +12,7 @@
  * 退出码：0 通过；1 断言失败；2 环境未就绪。
  */
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { attachPage, findChrome, launchChrome } from '../../browser/lib/cdp.mjs'
 import { Page, redact, sleep } from '../../browser/lib/page.mjs'
@@ -147,13 +148,33 @@ const LAYOUT_EXPR = `(() => {
     }
     return false;
   };
+  // 被 overflow:hidden/clip 祖先裁掉的装饰元素不是页面级横向溢出；可操作元素仍单独检查越界。
+  const clipped = (el) => {
+    const r = el.getBoundingClientRect();
+    let p = el.parentElement;
+    while (p && p !== document.body) {
+      const cs = getComputedStyle(p);
+      const pr = p.getBoundingClientRect();
+      if ((cs.overflowX === 'hidden' || cs.overflowX === 'clip') && r.right > pr.right + 1) return true;
+      p = p.parentElement;
+    }
+    return false;
+  };
+  const actionable = (el) => el.matches('button, a[href], input, select, textarea, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])');
   const overflow = [];
+  const actionableOverflow = [];
+  let clippedDecorative = 0;
   for (const el of document.querySelectorAll('body *')) {
     const cs = getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden' || cs.position === 'fixed') continue;
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) continue;
-    if (r.right > window.innerWidth + 2 && !internal(el)) overflow.push({ tag: el.tagName, cls: String(el.className || '').slice(0, 80), right: Math.round(r.right) });
+    if (r.right <= window.innerWidth + 2) continue;
+    const isActionable = actionable(el);
+    if (isActionable && !internal(el)) actionableOverflow.push({ tag: el.tagName, cls: String(el.className || '').slice(0, 80), right: Math.round(r.right) });
+    if (internal(el)) continue;
+    if (clipped(el) && !isActionable) { clippedDecorative++; continue; }
+    overflow.push({ tag: el.tagName, cls: String(el.className || '').slice(0, 80), right: Math.round(r.right) });
   }
   const grids = Array.from(document.querySelectorAll('*')).filter((el) => getComputedStyle(el).display === 'grid').slice(0, 6)
     .map((el) => ({ cls: String(el.className || '').slice(0, 60), cols: getComputedStyle(el).gridTemplateColumns }));
@@ -163,14 +184,16 @@ const LAYOUT_EXPR = `(() => {
     docScrollWidth: de.scrollWidth, bodyScrollWidth: b ? b.scrollWidth : 0,
     docScrollHeight: de.scrollHeight, h1: Array.from(document.querySelectorAll('h1')).map((x) => (x.textContent || '').trim().slice(0, 80)),
     theme: de.getAttribute('data-theme'), themePref: de.getAttribute('data-theme-pref'), dark: de.classList.contains('dark'),
-    overflow: overflow.slice(0, 12), overflowCount: overflow.length, grids
+    overflow: overflow.slice(0, 12), overflowCount: overflow.length,
+    actionableOverflow: actionableOverflow.slice(0, 12), actionableOverflowCount: actionableOverflow.length,
+    clippedDecorative, grids
   };
 })()`
 
 async function assertLayout(def, vpKey, label) {
   const m = await page.eval(LAYOUT_EXPR)
   layouts.push({ scenario: current.scenario, page: def.key, vp: vpKey, ...m })
-  check(`${def.key} 无页面级横向溢出 (${vpKey})`, m.docScrollWidth <= m.innerWidth + 2 && m.overflowCount === 0, { innerWidth: m.innerWidth, docScrollWidth: m.docScrollWidth, overflow: m.overflow.slice(0, 5) })
+  check(`${def.key} 无页面级横向溢出 (${vpKey})`, m.docScrollWidth <= m.innerWidth + 2 && m.overflowCount === 0 && m.actionableOverflowCount === 0, { innerWidth: m.innerWidth, docScrollWidth: m.docScrollWidth, overflow: m.overflow.slice(0, 5), actionableOverflow: m.actionableOverflow.slice(0, 5), clippedDecorative: m.clippedDecorative })
   check(`${def.key} 位于预期路由 (${vpKey})`, m.path === resolveRoute(def.route) || m.path.startsWith(resolveRoute(def.route).split('?')[0]), m.path)
   check(`${def.key} 标题/lang 存在 (${vpKey})`, m.title && m.lang === 'zh-CN', { title: m.title, lang: m.lang })
   return m
@@ -283,6 +306,21 @@ async function runAttendanceUi() {
   }
 }
 
+/**
+ * 状态场景的网络钩子生命周期：ensureRole 前清空，无论 ensureRole/用例是否抛错都在 finally 清空。
+ * 防止登录请求被上一场景的失败钩子拦截，或失败后污染后续页面。
+ */
+export async function withCleanHooks({ clearHook, ensure, hook, action }) {
+  clearHook()
+  try {
+    await ensure()
+    if (hook) hook()
+    return await action()
+  } finally {
+    clearHook()
+  }
+}
+
 async function runStates() {
   current.scenario = 'states'
   for (const state of ['loading', 'empty', 'error']) {
@@ -292,31 +330,42 @@ async function runStates() {
       for (const vpKey of ['1366', '390']) {
         const vp = viewports.find((v) => v.key === vpKey)
         current.page = def.key; current.vp = vpKey
-        await ensureRole(def.role)
-        await setViewport(vp.width, vp.height)
-        await setTheme('light')
-        net.clear()
-        if (state === 'loading') net.hook((url, method) => method === 'GET' && url.includes('/admin-api/'), async () => ({ delay: 2500, then: 'continue' }))
-        if (state === 'error') net.hook((url, method) => method === 'GET' && url.includes('/admin-api/'), () => ({ fail: { status: 500, code: 500, msg: '模拟服务异常' } }))
-        if (state === 'empty') net.hook((url, method) => method === 'GET' && /\/admin-api\/.*\/(page|my-page)(\?|$)/.test(url), () => ({ body: { list: [], total: 0 } }))
-        await page.goto(resolveRoute(def.route))
-        await sleep(state === 'loading' ? 600 : 1400)
-        await page.screenshot(shot(`s-${def.key}-${state}-${vpKey}.png`), { fullPage: true }).catch(() => {})
-        const probe = await page.eval(`(() => {
-          const text = document.body ? document.body.innerText : '';
-          const sel = '[data-state],[class*="state"],[class*="skeleton"],[class*="empty"],[class*="error"],[aria-busy="true"]';
-          return { text: text.slice(0, 500), markers: Array.from(document.querySelectorAll(sel)).map((e) => ({ cls: String(e.className || '').slice(0, 80), state: e.getAttribute('data-state'), busy: e.getAttribute('aria-busy') })).slice(0, 8) };
-        })()`)
-        const t = probe.text
-        let ok = false
-        if (state === 'loading') ok = /加载中|请稍候|Loading|skeleton/i.test(t) || probe.markers.some((m) => m.busy === 'true' || /loading/.test(m.cls))
-        if (state === 'empty') ok = /暂无|没有数据|无数据|还没有|空空如也|暂无数据/.test(t) || probe.markers.some((m) => /empty/.test(m.state || '') || /empty/.test(m.cls))
-        if (state === 'error') ok = /失败|异常|错误|重试|稍后再试/.test(t) || probe.markers.some((m) => /error/.test(m.state || '') || /error/.test(m.cls))
-        check(`${def.key} ${state} 态可见 (${vpKey})`, ok, { text: t.slice(0, 200), markers: probe.markers.slice(0, 3) })
+        try {
+          await withCleanHooks({
+            clearHook: () => net.clear(),
+            ensure: async () => {
+              await ensureRole(def.role)
+              await setViewport(vp.width, vp.height)
+              await setTheme('light')
+            },
+            hook: () => {
+              if (state === 'loading') net.hook((url, method) => method === 'GET' && url.includes('/admin-api/'), async () => ({ delay: 2500, then: 'continue' }))
+              if (state === 'error') net.hook((url, method) => method === 'GET' && url.includes('/admin-api/'), () => ({ fail: { status: 500, code: 500, msg: '模拟服务异常' } }))
+              if (state === 'empty') net.hook((url, method) => method === 'GET' && /\/admin-api\/.*\/(page|my-page)(\?|$)/.test(url), () => ({ body: { list: [], total: 0 } }))
+            },
+            action: async () => {
+              await page.goto(resolveRoute(def.route))
+              await sleep(state === 'loading' ? 600 : 1400)
+              await page.screenshot(shot(`s-${def.key}-${state}-${vpKey}.png`), { fullPage: true }).catch(() => {})
+              const probe = await page.eval(`(() => {
+                const text = document.body ? document.body.innerText : '';
+                const sel = '[data-state],[class*="state"],[class*="skeleton"],[class*="empty"],[class*="error"],[aria-busy="true"]';
+                return { text: text.slice(0, 500), markers: Array.from(document.querySelectorAll(sel)).map((e) => ({ cls: String(e.className || '').slice(0, 80), state: e.getAttribute('data-state'), busy: e.getAttribute('aria-busy') })).slice(0, 8) };
+              })()`)
+              const t = probe.text
+              let ok = false
+              if (state === 'loading') ok = /加载中|请稍候|Loading|skeleton/i.test(t) || probe.markers.some((m) => m.busy === 'true' || /loading/.test(m.cls))
+              if (state === 'empty') ok = /暂无|没有数据|无数据|还没有|空空如也|暂无数据/.test(t) || probe.markers.some((m) => /empty/.test(m.state || '') || /empty/.test(m.cls))
+              if (state === 'error') ok = /失败|异常|错误|重试|稍后再试/.test(t) || probe.markers.some((m) => /error/.test(m.state || '') || /error/.test(m.cls))
+              check(`${def.key} ${state} 态可见 (${vpKey})`, ok, { text: t.slice(0, 200), markers: probe.markers.slice(0, 3) })
+            },
+          })
+        } catch (e) {
+          check(`${def.key} ${state} 态场景执行 (${vpKey})`, false, String(e).slice(0, 300))
+        }
       }
     }
   }
-  net.clear()
 }
 
 async function runA11y() {
@@ -374,39 +423,93 @@ async function runPrint() {
   for (const target of MANIFEST.printTargets) {
     const def = pagesByKey[target.page]
     current.page = target.page; current.vp = '1366'
-    await openPage(def, { theme: 'light', vp })
-    let clicked = false
     try {
-      clicked = await page.eval(`(() => {
-        const wanted = ${JSON.stringify(target.trigger)};
-        const el = Array.from(document.querySelectorAll('button, a')).find((e) => { const st = getComputedStyle(e); const r = e.getBoundingClientRect(); return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0 && (e.textContent || '').includes(wanted); });
-        if (!el) return false; el.scrollIntoView({ block: 'center' }); el.click(); return true;
+      await openPage(def, { theme: 'light', vp })
+      if (target.mode === 'detail') {
+        // 采购详情打印：先打开一条合成记录（资金套件已在独立栈创建），不能空列表直接打印。
+        const opened = await page.eval(`(() => {
+          const row = document.querySelector('.el-table__body-wrapper .el-table__row, .el-table__row');
+          if (!row) return false; row.scrollIntoView({ block: 'center' }); row.click(); return true;
+        })()`)
+        if (!opened) {
+          // 组合全量 QA 中资金套件先创建合成记录；仅无记录时标记信息项，不伪造通过也不阻断无资金数据的独立栈。
+          note(`${target.label} 打印`, '当前栈无合成申请单行，详情打印跳过（组合全量 QA 由资金套件创建记录后必测）')
+          continue
+        }
+        check(`${target.label} 合成记录列表有行可打开`, opened, '未找到可点击的合成申请单行，不能验证详情打印')
+        await page.waitFor(`!!document.querySelector('.pdetail__body')`, { timeout: 12000, label: `${target.label} 详情抽屉打开` }).catch(() => {})
+        await sleep(400)
+        try { await page.waitSettled({ quietMs: 400, timeout: 8000 }) } catch { /* ignore */ }
+      }
+      // 非阻塞钩子：真实点击打印入口，只覆盖 window.print，避免 Chrome 原生打印对话框锁住 CDP printToPDF。
+      await page.eval(`(() => {
+        window.__qaPrintCalls = 0; window.__qaPrintHtmlClass = '';
+        window.__qaOriginalPrint = window.print;
+        window.print = () => { window.__qaPrintCalls++; window.__qaPrintHtmlClass = document.documentElement.className || ''; };
       })()`)
-    } catch { clicked = false }
-    await sleep(1000)
-    if (clicked) { try { await page.waitSettled({ quietMs: 400, timeout: 8000 }) } catch { /* ignore */ } }
-    await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
-    await sleep(300)
-    const info = await page.eval(`(() => {
-      const area = document.querySelector('.print-area') || document.querySelector('.page') || document.body;
-      const cs = getComputedStyle(document.body);
-      const vis = Array.from(document.querySelectorAll('.no-print')).filter((e) => { const st = getComputedStyle(e); return st.display !== 'none' && st.visibility !== 'hidden'; }).length;
-      return { clicked: ${clicked}, hasPrintOnly: !!document.querySelector('.print-only'), hasPrintArea: !!document.querySelector('.print-area'), text: (area ? area.innerText : '').slice(0, 600), bg: cs.backgroundColor, visibleNoPrint: vis };
-    })()`)
-    const text = info.text || ''
-    check(`${target.label} 打印入口可触发`, clicked && (info.hasPrintArea || info.hasPrintOnly), { clicked, hasPrintArea: info.hasPrintArea, hasPrintOnly: info.hasPrintOnly })
-    check(`${target.label} 打印内容含标题/时间/单号/金额或明细`, /采购申请单|采购及资金明细|个人考勤报表|打印时间|单号|金额|明细/.test(text), text.slice(0, 160))
-    check(`${target.label} 打印隐藏 .no-print`, info.visibleNoPrint === 0, { visibleNoPrint: info.visibleNoPrint })
-    check(`${target.label} 打印白底`, /rgb\(255,\s*255,\s*255\)|rgba\(255,\s*255,\s*255/i.test(info.bg), info.bg)
-    const png = shot(`print-${target.key}.png`)
-    try { await page.screenshot(png, { fullPage: true }) } catch { /* ignore */ }
-    try {
-      const pdf = await page.conn.send('Page.printToPDF', { printBackground: true, preferCSSPageSize: true }, page.sessionId)
-      writeFileSync(join(SHOTS_DIR, `print-${target.key}.pdf`), Buffer.from(pdf.data, 'base64'))
-      shots.push(`print-${target.key}.pdf`)
-      check(`${target.label} 生成 PDF`, pdf.data.length > 1000, pdf.data.length)
-    } catch (e) { check(`${target.label} 生成 PDF`, false, String(e)) }
-    await page.conn.send('Emulation.setEmulatedMedia', { media: 'screen' }, page.sessionId)
+      let clicked = false
+      try {
+        clicked = await page.eval(`(() => {
+          const wanted = ${JSON.stringify(target.trigger)};
+          const el = Array.from(document.querySelectorAll('button, a')).find((e) => { const st = getComputedStyle(e); const r = e.getBoundingClientRect(); return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0 && (e.textContent || '').trim().includes(wanted); });
+          if (!el) return false; el.scrollIntoView({ block: 'center' }); el.click(); return true;
+        })()`)
+      } catch { clicked = false }
+      await sleep(1000)
+      if (clicked) { try { await page.waitSettled({ quietMs: 400, timeout: 8000 }) } catch { /* ignore */ } }
+      const printed = await page.eval(`({ calls: window.__qaPrintCalls || 0, htmlClass: window.__qaPrintHtmlClass || '' })`)
+      check(`${target.label} 打印入口可触发 window.print`, clicked && printed.calls > 0, { clicked, calls: printed.calls })
+      if (target.mode === 'detail') {
+        check(`${target.label} 打印时带 print-detail 标记`, /(^|\s)print-detail(\s|$)/.test(printed.htmlClass), printed.htmlClass)
+        // 原生对话框期间标记会保留到打印完成；mock 立即返回，这里按真实时序补回标记再检查打印媒体。
+        await page.eval(`document.documentElement.classList.add('print-detail')`)
+      }
+      await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+      await sleep(300)
+      const info = await page.eval(`(() => {
+        const body = document.body;
+        const allText = body ? body.innerText : '';
+        const area = document.querySelector('.print-area') || document.querySelector('.page') || body;
+        const cs = getComputedStyle(body);
+        const vis = Array.from(document.querySelectorAll('.no-print')).filter((e) => { const st = getComputedStyle(e); return st.display !== 'none' && st.visibility !== 'hidden'; }).length;
+        return {
+          bodyTextLen: allText.length, bodyText: allText.slice(0, 1500),
+          areaText: (area ? area.innerText : '').slice(0, 800),
+          hasPrintOnly: !!document.querySelector('.print-only'), hasPrintArea: !!document.querySelector('.print-area'),
+          bg: cs.backgroundColor, visibleNoPrint: vis, htmlClass: document.documentElement.className
+        };
+      })()`)
+      const bodyText = info.bodyText || ''
+      check(`${target.label} 打印媒体页面正文可见`, info.bodyTextLen >= 20, { bodyTextLen: info.bodyTextLen, bodyText: bodyText.slice(0, 160) })
+      check(`${target.label} 打印正文含真实业务内容`, new RegExp(target.bodyPattern).test(bodyText), bodyText.slice(0, 240))
+      check(`${target.label} 打印隐藏 .no-print`, info.visibleNoPrint === 0, { visibleNoPrint: info.visibleNoPrint })
+      check(`${target.label} 打印白底`, /rgb\(255,\s*255,\s*255\)|rgba\(255,\s*255,\s*255/i.test(info.bg), info.bg)
+      const png = shot(`print-${target.key}.png`)
+      try { await page.screenshot(png, { fullPage: true }) } catch { /* ignore */ }
+      const pdfPath = join(SHOTS_DIR, `print-${target.key}.pdf`)
+      try {
+        await page.conn.send('Page.bringToFront', {}, page.sessionId).catch(() => {})
+        const pdf = await page.conn.send('Page.printToPDF', { printBackground: true, preferCSSPageSize: true }, page.sessionId)
+        writeFileSync(pdfPath, Buffer.from(pdf.data, 'base64'))
+        shots.push(`print-${target.key}.pdf`)
+        check(`${target.label} 生成 PDF`, pdf.data.length > 1000, pdf.data.length)
+        let pdfText = ''
+        try {
+          pdfText = execFileSync('pdftotext', ['-layout', pdfPath, '-'], { encoding: 'utf8', timeout: 30000 })
+          writeFileSync(join(SHOTS_DIR, `print-${target.key}.txt`), pdfText)
+        } catch (e) {
+          check(`${target.label} PDF 正文可提取（pdftotext）`, false, String(e).slice(0, 200))
+        }
+        const compact = pdfText.replace(/\s+/g, '')
+        const pdfOk = compact.length >= 20 && new RegExp(target.pdfPattern).test(pdfText)
+        check(`${target.label} 真实 PDF 正文非空且含业务内容`, pdfOk, { chars: compact.length, sample: pdfText.replace(/\s+/g, ' ').slice(0, 240) })
+      } catch (e) { check(`${target.label} 生成 PDF`, false, String(e)) }
+    } catch (e) {
+      check(`${target.label} 打印场景执行`, false, String(e).slice(0, 300))
+    } finally {
+      await page.conn.send('Emulation.setEmulatedMedia', { media: 'screen' }, page.sessionId).catch(() => {})
+      await page.eval(`document.documentElement.classList.remove('print-detail')`).catch(() => {})
+    }
   }
 }
 
@@ -496,7 +599,7 @@ export function evaluateBrowserGate(allChecks, selected, manifest) {
   return errors
 }
 
-function gateSelfTest() {
+async function gateSelfTest() {
   const assert = (cond, msg) => { if (!cond) throw new Error('gate self-test: ' + msg) }
   const manifest = {
     pages: [{ key: 'p1' }, { key: 'p2' }],
@@ -521,6 +624,25 @@ function gateSelfTest() {
   assert(errs.length === 0, 'informational note must not fail')
   errs = evaluateBrowserGate(full, ['matrix', 'states'], manifest)
   assert(errs.some((e) => e.includes('场景 states 零执行')), 'selected scenario zero execution must fail')
+
+  // runStates 钩子生命周期：ensureRole 前先清空旧钩子；成功/ensureRole 失败/用例异常都在 finally 清空。
+  const order = []
+  const mk = (extra = {}) => ({
+    clearHook: () => order.push('clear'),
+    ensure: async () => { order.push('ensure'); await extra.ensure?.() },
+    hook: () => order.push('hook'),
+    action: async () => { order.push('action'); await extra.action?.() },
+  })
+  await withCleanHooks(mk())
+  assert(order.join(',') === 'clear,ensure,hook,action,clear', 'state hook order must clear→ensure→hook→action→clear, got ' + order.join(','))
+  order.length = 0
+  let threw = false
+  try { await withCleanHooks(mk({ ensure: async () => { throw new Error('ensureRole failed') } })) } catch { threw = true }
+  assert(threw && order.join(',') === 'clear,ensure,clear', 'ensureRole failure must still clear hook, got ' + order.join(','))
+  order.length = 0
+  threw = false
+  try { await withCleanHooks(mk({ action: async () => { throw new Error('case failed') } })) } catch { threw = true }
+  assert(threw && order.join(',') === 'clear,ensure,hook,action,clear', 'case failure must still clear hook, got ' + order.join(','))
   console.log('browser gate self-test PASS')
 }
 
@@ -589,7 +711,7 @@ function writeReports(code) {
 }
 
 if (process.argv.includes('--gate-self-test')) {
-  try { gateSelfTest() } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) }
+  try { await gateSelfTest() } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) }
   process.exit(0)
 }
 main().catch((e) => { console.error(e); try { writeReports(2) } catch { /* ignore */ } process.exit(2) })

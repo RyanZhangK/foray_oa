@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Prepare phase3 QA-only fixtures (users/roles/depts + attendance punches).
 
-Scope: ids 9100-9199 for users, 9151-9165 for roles, depts 7101-7102.
+Scope: ids 9100-9199 for users, 9151-9167 for roles (9166/9167 are QA-only
+finance temp-grant roles), depts 7101-7102.
 Never touches 9001-9099 or existing 30001+/40001+/41001+/42001+ fixtures.
 Idempotent: removes only QA7 rows, then re-creates them.
 """
@@ -81,10 +82,10 @@ DELETE FROM foray_attendance_leave WHERE user_id BETWEEN 9100 AND 9199;
 DELETE FROM foray_attendance_day_row WHERE user_id BETWEEN 9100 AND 9199;
 DELETE FROM foray_attendance_settlement_log WHERE week_start_date IN (SELECT week_start_date FROM foray_attendance_weekly_summary WHERE user_id BETWEEN 9100 AND 9199);
 DELETE FROM foray_attendance_weekly_summary WHERE user_id BETWEEN 9100 AND 9199;
-DELETE FROM system_role_menu WHERE role_id BETWEEN 9151 AND 9165;
-DELETE FROM system_user_role WHERE user_id BETWEEN 9100 AND 9199 OR role_id BETWEEN 9151 AND 9165;
+DELETE FROM system_role_menu WHERE role_id BETWEEN 9151 AND 9167;
+DELETE FROM system_user_role WHERE user_id BETWEEN 9100 AND 9199 OR role_id BETWEEN 9151 AND 9167;
 DELETE FROM system_users WHERE id BETWEEN 9100 AND 9199;
-DELETE FROM system_role WHERE id BETWEEN 9151 AND 9165;
+DELETE FROM system_role WHERE id BETWEEN 9151 AND 9167;
 DELETE FROM system_dept WHERE id BETWEEN 7101 AND 7102;
 """)
 
@@ -258,9 +259,15 @@ def evict_permission_caches():
     Issue-5 suites would keep new roles (e.g. 9151) unauthorized.  Never flush
     the whole Redis DB - unrelated keys must survive.
     """
-    menu_ids = sorted({m for r in ROLES.values() for m in r[3]} | {179, 180})
+    # 9166/9167 are QA-only finance temp-grant roles; 25730/25753/25750/25751 are
+    # product menu ids borrowed briefly inside the finance suite, never granted to
+    # product roles.  Cleaning a killed run must also evict their cached membership.
+    temp_role_ids = [9166, 9167]
+    borrowed_menus = {25730, 25753, 25750, 25751}
+    menu_ids = sorted({m for r in ROLES.values() for m in r[3]} | {179, 180} | borrowed_menus)
     result = redis_evict_qa_permission_caches(
-        user_ids=list(USERS), role_ids=list(ROLES), menu_ids=menu_ids, dept_ids=[7101, 7102])
+        user_ids=list(USERS), role_ids=list(ROLES) + temp_role_ids, menu_ids=menu_ids,
+        dept_ids=[7101, 7102])
     with open(os.path.join(EVIDENCE, "fixture-cache-eviction.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
     print("QA7 fixture: targeted permission cache eviction deleted=%d guardIntact=%s" %

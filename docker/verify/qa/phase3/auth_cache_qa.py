@@ -3,16 +3,18 @@
 
 Proves the fixture/cache contract without waiting or global cache flushes:
   C1 cold      : targeted eviction -> qa9101 heatmap + procurement page 200;
-                 no-permission probe qa9113 and member qa9102 stay 403.
-  C2 hot-cause : DB grant removed + targeted eviction -> 403; grant restored
-                 directly WITHOUT eviction (hot stale cache) -> still 403;
-                 then the real fixture re-run (which evicts precisely) -> 200.
+                 no-permission probe qa9113 stays 403; member qa9102 gets the
+                 legitimate procurement page 200 (role 25704 has query) and
+                 heatmap 200 (no permission widening to qa9113).
+  C2 hot-cause : DB grant removed + targeted eviction -> heatmap 403; grant
+                 restored directly WITHOUT eviction (hot stale cache) -> still
+                 403; then the real fixture re-run (evicts precisely) -> 200.
   C3 repeat    : fixture run consecutively twice and reordered after warm calls;
                  both remain 200 (idempotent, no stale cache).
-  C4 denial    : unauthorized users still 403 after every fixture run; normal
-                 member 9102 keeps heatmap access (no permission widening).
+  C4 denial    : no-permission qa9113 still 403 after every fixture run; qa9102
+                 keeps its legitimate 200s (no permission widening).
 
-No FLUSHDB/FLUSHALL; only QA ids 9100-9199 / 9151-9165 / depts 7101-7102.
+No FLUSHDB/FLUSHALL; only QA ids 9100-9199 / 9151-9167 / depts 7101-7102.
 """
 import os
 import subprocess
