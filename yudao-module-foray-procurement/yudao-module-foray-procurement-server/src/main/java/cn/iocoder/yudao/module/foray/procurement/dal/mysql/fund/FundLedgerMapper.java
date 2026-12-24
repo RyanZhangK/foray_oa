@@ -9,6 +9,9 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface FundLedgerMapper extends BaseMapperX<FundLedgerDO> {
 
-    @Select("SELECT * FROM foray_procurement_fund_ledger WHERE id = #{id} AND deleted = 0 FOR UPDATE")
-    FundLedgerDO selectByIdForUpdate(@Param("id") Long id);
+    @Select("SELECT * FROM foray_procurement_fund_ledger WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted = 0 FOR UPDATE")
+    FundLedgerDO selectByIdForUpdate(@Param("id") Long id, @Param("tenantId") Long tenantId);
+
+    @Select("SELECT * FROM foray_procurement_fund_ledger WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted = 0")
+    FundLedgerDO selectByIdAndTenant(@Param("id") Long id, @Param("tenantId") Long tenantId);
 }

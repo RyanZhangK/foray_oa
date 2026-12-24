@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.foray.procurement.service.fund;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.fund.*;
 import cn.iocoder.yudao.module.foray.procurement.dal.mysql.fund.*;
@@ -57,7 +59,7 @@ public class FundAttachmentService {
         payload.put("fileSize", file.getSize());
         payload.put("contentType", contentType);
         return support.execute("ATTACHMENT_UPLOAD", idemKey, payload, "VOUCHER",
-                id -> voucherVO(voucherMapper.selectById(id)), v -> FundSupport.lng(v.get("fileId")), () -> {
+                id -> voucherVO(voucherMapper.selectByIdAndTenant(id, support.loginTenantId())), v -> FundSupport.lng(v.get("fileId")), () -> {
                     String url;
                     try {
                         url = fileApi.createFile(file.getBytes(), file.getOriginalFilename(), "foray/procurement/fund", contentType);
@@ -75,6 +77,7 @@ public class FundAttachmentService {
                     Long uid = support.loginUserId();
                     v.setUploaderUserId(uid);
                     v.setUploaderName(support.loginName());
+                    v.setTenantId(support.loginTenantId());
                     voucherMapper.insert(v);
                     return voucherVO(v);
                 });
@@ -93,7 +96,7 @@ public class FundAttachmentService {
         Long uid = support.loginUserId();
         support.requirePerm(FundConstants.PERM_ATTACHMENT_DOWNLOAD);
         if (id == null) throw exception(FUND_PARAM_INVALID);
-        FundVoucherDO v = voucherMapper.selectById(id);
+        FundVoucherDO v = voucherMapper.selectByIdAndTenant(id, support.loginTenantId());
         if (v == null) throw exception(FUND_VOUCHER_NOT_EXISTS);
         checkReadable(v, uid);
         CommonResult<byte[]> res = fileApi.getRegisteredFileContent(v.getFileUrl(), MAX_READ_BYTES);
@@ -112,24 +115,24 @@ public class FundAttachmentService {
         Long bizId = v.getBizId();
         if (bizId != null) {
             if ("PURCHASE".equals(bt) || "PAYMENT".equals(bt)) {
-                FundPurchaseDO p = purchaseMapper.selectById(bizId);
+                FundPurchaseDO p = purchaseMapper.selectByIdAndTenant(bizId, support.loginTenantId());
                 if (p != null && (Objects.equals(p.getPurchaserUserId(), uid) || Objects.equals(strToLong(p.getCreator()), uid))) return;
                 if (p != null) {
-                    List<FundPaymentDO> pays = paymentMapper.selectList(null);
+                    List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId()));
                     for (FundPaymentDO pay : pays) if (Objects.equals(pay.getPurchaseId(), p.getId()) && Objects.equals(pay.getPayerUserId(), uid)) return;
                 }
             } else if ("REPAYMENT".equals(bt)) {
-                FundRepaymentDO h = repaymentMapper.selectById(bizId);
+                FundRepaymentDO h = repaymentMapper.selectByIdAndTenant(bizId, support.loginTenantId());
                 if (h != null && (Objects.equals(h.getPayerUserId(), uid) || Objects.equals(h.getHandlerUserId(), uid))) return;
             } else if ("REFUND".equals(bt)) {
-                for (FundRefundItemDO it : refundItemMapper.selectList(null)) {
+                for (FundRefundItemDO it : refundItemMapper.selectList(new LambdaQueryWrapper<FundRefundItemDO>().eq(FundRefundItemDO::getTenantId, support.loginTenantId()))) {
                     if (Objects.equals(it.getRefundId(), bizId) && Objects.equals(it.getPayerUserId(), uid)) return;
                 }
             } else if ("RECEIVABLE_RETURN".equals(bt)) {
-                FundReceivableReturnDO h = returnMapper.selectById(bizId);
+                FundReceivableReturnDO h = returnMapper.selectByIdAndTenant(bizId, support.loginTenantId());
                 if (h != null && Objects.equals(h.getPayerUserId(), uid)) return;
             } else if ("REVERSAL".equals(bt)) {
-                FundLedgerDO e = ledgerMapper.selectById(bizId);
+                FundLedgerDO e = ledgerMapper.selectByIdAndTenant(bizId, support.loginTenantId());
                 if (e != null && Objects.equals(e.getOperatorId(), uid)) return;
             }
         }

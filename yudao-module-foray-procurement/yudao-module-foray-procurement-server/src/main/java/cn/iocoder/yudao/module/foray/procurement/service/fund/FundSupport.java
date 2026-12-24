@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.foray.procurement.service.fund;
 
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
+import cn.iocoder.yudao.framework.security.core.LoginUser;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.fund.FundIdempotencyDO;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.fund.FundLedgerDO;
@@ -12,6 +13,7 @@ import cn.iocoder.yudao.module.foray.procurement.dal.mysql.fund.FundQueryMapper;
 import cn.iocoder.yudao.module.foray.procurement.dal.mysql.fund.FundVoucherMapper;
 import cn.iocoder.yudao.module.foray.procurement.enums.FundConstants;
 import cn.iocoder.yudao.module.system.api.permission.PermissionApi;
+import cn.iocoder.yudao.module.system.api.tenant.ForayTenantResolver;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
 import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
@@ -68,6 +70,26 @@ public class FundSupport {
             throw new AccessDeniedException("未登录");
         }
         return id;
+    }
+
+    /**
+     * 当前登录租户，资金数据查询/写入的隔离边界。
+     *
+     * <p>单组织部署（{@code yudao.tenant.enable=false}）下登录 token 可能不携带 tenantId，
+     * 由 {@link ForayTenantResolver} 按“登录会话 → 线程上下文 → 单组织固定租户 1”解析；
+     * 显式给出但非正数的租户视为非法，绝不静默回落或放行。</p>
+     */
+    public Long loginTenantId() {
+        loginUserId();
+        LoginUser loginUser = SecurityFrameworkUtils.getLoginUser();
+        if (loginUser != null && loginUser.getTenantId() != null && loginUser.getTenantId() <= 0) {
+            throw new AccessDeniedException("非法租户");
+        }
+        Long tenantId = ForayTenantResolver.resolve();
+        if (tenantId == null || tenantId <= 0) {
+            throw new AccessDeniedException("无法解析租户");
+        }
+        return tenantId;
     }
 
     public String loginName() {
@@ -257,12 +279,13 @@ public class FundSupport {
         }
         String h = hash(Map.of("domain", domain, "operator", uid, "payload", payload));
         FundIdempotencyDO row = FundIdempotencyDO.builder()
+                .tenantId(loginTenantId())
                 .operatorId(uid).bizDomain(domain).requestKey(key).requestHash(h).build();
         try {
             idempotencyMapper.insert(row);
         } catch (DuplicateKeyException e) {
             FundIdempotencyDO existing = idempotencyMapper.selectOne(
-                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundIdempotencyDO>()
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundIdempotencyDO>().eq(FundIdempotencyDO::getTenantId, loginTenantId())
                             .eq(FundIdempotencyDO::getOperatorId, uid)
                             .eq(FundIdempotencyDO::getBizDomain, domain)
                             .eq(FundIdempotencyDO::getRequestKey, key));
@@ -289,7 +312,7 @@ public class FundSupport {
 
     public FundLedgerDO appendLedger(FundLedgerDO.FundLedgerDOBuilder b) {
         Long uid = loginUserId();
-        FundLedgerDO e = b.operatorId(uid).operatorName(loginName())
+        FundLedgerDO e = b.tenantId(loginTenantId()).operatorId(uid).operatorName(loginName())
                 .operateTime(LocalDateTime.now()).result("SUCCESS").build();
         ledgerMapper.insert(e);
         return e;
@@ -323,7 +346,7 @@ public class FundSupport {
         if (voucherIds == null || voucherIds.isEmpty()) return;
         Long uid = loginUserId();
         for (Long vid : voucherIds) {
-            FundVoucherDO v = voucherMapper.selectById(vid);
+            FundVoucherDO v = voucherMapper.selectByIdAndTenant(vid, loginTenantId());
             if (v == null) throw exception(FUND_VOUCHER_NOT_EXISTS);
             if (v.getBizType() != null && v.getBizId() != null) throw exception(FUND_VOUCHER_ALREADY_LINKED);
             if (!Objects.equals(v.getUploaderUserId(), uid)) throw exception(FUND_VOUCHER_UPLOADER_MISMATCH);
@@ -336,7 +359,7 @@ public class FundSupport {
 
     public List<Long> voucherIdsOf(String bizType, Long bizId) {
         List<FundVoucherDO> list = voucherMapper.selectList(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundVoucherDO>()
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundVoucherDO>().eq(FundVoucherDO::getTenantId, loginTenantId())
                         .eq(FundVoucherDO::getBizType, bizType)
                         .eq(FundVoucherDO::getBizId, bizId));
         List<Long> ids = new ArrayList<>();

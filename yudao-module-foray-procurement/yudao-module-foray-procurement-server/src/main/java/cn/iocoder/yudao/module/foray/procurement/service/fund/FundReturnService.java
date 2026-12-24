@@ -49,20 +49,20 @@ public class FundReturnService {
 
     private BigDecimal netOf(FundPaymentDO pay) {
         BigDecimal eff = FundSupport.maxZero(FundSupport.nz(pay.getAmount()).subtract(FundSupport.nz(pay.getReversedAmount())));
-        BigDecimal rf = FundSupport.maxZero(queryMapper.sumRefundEffectiveByPayment(pay.getId()));
+        BigDecimal rf = FundSupport.maxZero(queryMapper.sumRefundEffectiveByPayment(pay.getId(), support.loginTenantId()));
         return FundSupport.maxZero(eff.subtract(rf));
     }
 
     private BigDecimal cOf(FundPaymentDO pay) {
-        return FundSupport.maxZero(queryMapper.sumConfirmedByPayment(pay.getId()));
+        return FundSupport.maxZero(queryMapper.sumConfirmedByPayment(pay.getId(), support.loginTenantId()));
     }
 
     private BigDecimal tOf(FundPaymentDO pay) {
-        return FundSupport.maxZero(queryMapper.sumReturnConfirmedByPayment(pay.getId()));
+        return FundSupport.maxZero(queryMapper.sumReturnConfirmedByPayment(pay.getId(), support.loginTenantId()));
     }
 
     private BigDecimal inFlightOf(FundPaymentDO pay) {
-        return FundSupport.maxZero(queryMapper.sumInFlightReturnByPayment(pay.getId()));
+        return FundSupport.maxZero(queryMapper.sumInFlightReturnByPayment(pay.getId(), support.loginTenantId()));
     }
 
     /** 可返还上限 R0 = max(0, C-net)（按实际事件重算的近似，等价于净已确认归还）。 */
@@ -71,12 +71,12 @@ public class FundReturnService {
     }
 
     private BigDecimal reasonOfInFlight(FundPaymentDO pay, Long excludeReturnId) {
-        List<FundReceivableReturnItemDO> items = itemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>()
+        List<FundReceivableReturnItemDO> items = itemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>().eq(FundReceivableReturnItemDO::getTenantId, support.loginTenantId())
                 .eq(FundReceivableReturnItemDO::getPaymentId, pay.getId()));
         BigDecimal sum = BigDecimal.ZERO;
         for (FundReceivableReturnItemDO it : items) {
             if (excludeReturnId != null && Objects.equals(it.getReturnId(), excludeReturnId)) continue;
-            FundReceivableReturnDO h = returnMapper.selectById(it.getReturnId());
+            FundReceivableReturnDO h = returnMapper.selectByIdAndTenant(it.getReturnId(), support.loginTenantId());
             if (h != null && "PENDING_CONFIRM".equals(h.getStatus())) sum = sum.add(FundSupport.nz(it.getAmount()));
         }
         return sum;
@@ -125,7 +125,7 @@ public class FundReturnService {
             if (paymentId == null) throw exception(FUND_PARAM_INVALID);
             if (!seen.add(paymentId)) throw exception(FUND_RECEIVABLE_RETURN_ITEM_DUPLICATE);
             if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) throw exception(FUND_RECEIVABLE_RETURN_AMOUNT_INVALID);
-            FundPaymentDO pay = paymentMapper.selectById(paymentId);
+            FundPaymentDO pay = paymentMapper.selectByIdAndTenant(paymentId, support.loginTenantId());
             if (pay == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
             if (!"PERSONAL".equals(pay.getSourceType())) throw exception(FUND_RECEIVABLE_RETURN_PAYMENT_NOT_PERSONAL);
             if (!Objects.equals(pay.getPayerUserId(), payerId)) throw exception(FUND_RECEIVABLE_RETURN_PAYER_MISMATCH);
@@ -136,7 +136,7 @@ public class FundReturnService {
         for (Long appId : appIds) lockApplication(appId);
         Map<Long, FundPaymentDO> locked = new TreeMap<>();
         for (Long pid : new TreeSet<>(seen)) {
-            FundPaymentDO lp = paymentMapper.selectByIdForUpdate(pid);
+            FundPaymentDO lp = paymentMapper.selectByIdForUpdate(pid, support.loginTenantId());
             if (lp == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
             locked.put(pid, lp);
         }
@@ -152,6 +152,7 @@ public class FundReturnService {
         if (sum.compareTo(total) != 0) throw exception(FUND_RECEIVABLE_RETURN_TOTAL_MISMATCH);
 
         FundReceivableReturnDO h = FundReceivableReturnDO.builder()
+                .tenantId(support.loginTenantId())
                 .returnNo("TMP").payerUserId(payerId).payerName(support.displayName(payer))
                 .returnDate(returnDate).totalAmount(total).status("PENDING_CONFIRM")
                 .voucherFileIds(support.voucherIdsCsv(voucherIds))
@@ -170,7 +171,7 @@ public class FundReturnService {
             Long paymentId = FundSupport.lng(it.get("paymentId"));
             FundPaymentDO pay = locked.get(paymentId);
             BigDecimal amount = FundSupport.scale(FundSupport.dec(it.get("amount")));
-            itemMapper.insert(FundReceivableReturnItemDO.builder()
+            itemMapper.insert(FundReceivableReturnItemDO.builder().tenantId(support.loginTenantId())
                     .returnId(h.getId()).paymentId(pay.getId()).applicationId(pay.getApplicationId())
                     .purchaseId(pay.getPurchaseId()).amount(amount).build());
         }
@@ -202,7 +203,7 @@ public class FundReturnService {
     @Transactional(readOnly = true)
     public Map<String, Object> get(Long id) {
         Long uid = support.loginUserId();
-        FundReceivableReturnDO h = returnMapper.selectById(id);
+        FundReceivableReturnDO h = returnMapper.selectByIdAndTenant(id, support.loginTenantId());
         if (h == null) throw exception(FUND_RECEIVABLE_RETURN_NOT_EXISTS);
         boolean ok = Objects.equals(h.getPayerUserId(), uid)
                 || (support.allFinance(uid) && support.hasPerm(uid, P_QUERY));
@@ -211,7 +212,7 @@ public class FundReturnService {
     }
 
     public Map<String, Object> getVO(Long id) {
-        FundReceivableReturnDO h = returnMapper.selectById(id);
+        FundReceivableReturnDO h = returnMapper.selectByIdAndTenant(id, support.loginTenantId());
         if (h == null) return null;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", h.getId());
@@ -224,12 +225,12 @@ public class FundReturnService {
         m.put("remark", h.getRemark());
         m.put("voucherFileIds", support.voucherIds(h.getVoucherFileIds()));
         m.put("createdAt", h.getCreateTime() == null ? null : h.getCreateTime().toString());
-        List<FundReceivableReturnItemDO> items = itemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>()
+        List<FundReceivableReturnItemDO> items = itemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>().eq(FundReceivableReturnItemDO::getTenantId, support.loginTenantId())
                 .eq(FundReceivableReturnItemDO::getReturnId, id).orderByAsc(FundReceivableReturnItemDO::getId));
         List<Map<String, Object>> its = new ArrayList<>();
         for (FundReceivableReturnItemDO it : items) its.add(itemVO(it, h));
         m.put("items", its);
-        List<FundLedgerDO> hist = ledgerMapper.selectList(new LambdaQueryWrapper<FundLedgerDO>()
+        List<FundLedgerDO> hist = ledgerMapper.selectList(new LambdaQueryWrapper<FundLedgerDO>().eq(FundLedgerDO::getTenantId, support.loginTenantId())
                 .eq(FundLedgerDO::getReceivableReturnId, id).orderByAsc(FundLedgerDO::getId));
         List<Map<String, Object>> hs = new ArrayList<>();
         for (FundLedgerDO e : hist) {
@@ -294,7 +295,7 @@ public class FundReturnService {
     private PageResult<Map<String, Object>> pageInternal(Map<String, Object> query, Integer pageNo, Integer pageSize) {
         int pn = pageNo == null || pageNo < 1 ? 1 : pageNo;
         int ps = pageSize == null || pageSize < 1 ? 10 : Math.min(pageSize, 100);
-        LambdaQueryWrapper<FundReceivableReturnDO> w = new LambdaQueryWrapper<>();
+        LambdaQueryWrapper<FundReceivableReturnDO> w = new LambdaQueryWrapper<FundReceivableReturnDO>().eq(FundReceivableReturnDO::getTenantId, support.loginTenantId());
         if (query.get("payerUserId") != null) w.eq(FundReceivableReturnDO::getPayerUserId, FundSupport.lng(query.get("payerUserId")));
         if (query.get("status") != null) w.eq(FundReceivableReturnDO::getStatus, FundSupport.str(query.get("status")));
         if (query.get("keyword") != null && !FundSupport.str(query.get("keyword")).isBlank()) {
@@ -326,7 +327,7 @@ public class FundReturnService {
             throw new AccessDeniedException("仅真实财务可确认应退返还");
         }
         // 锁前只做定位；锁序：application(id ASC) → payment(id ASC) → return header → items(FOR UPDATE 重读)
-        List<FundReceivableReturnItemDO> rawItems = itemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>()
+        List<FundReceivableReturnItemDO> rawItems = itemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>().eq(FundReceivableReturnItemDO::getTenantId, support.loginTenantId())
                 .eq(FundReceivableReturnItemDO::getReturnId, id));
         if (rawItems.isEmpty()) throw exception(FUND_RECEIVABLE_RETURN_ITEMS_EMPTY);
         Set<Long> appIds = new TreeSet<>();
@@ -338,16 +339,16 @@ public class FundReturnService {
         lockApplications(appIds);
         Map<Long, FundPaymentDO> locked = new TreeMap<>();
         for (Long pid : paymentIds) {
-            FundPaymentDO p = paymentMapper.selectByIdForUpdate(pid);
+            FundPaymentDO p = paymentMapper.selectByIdForUpdate(pid, support.loginTenantId());
             if (p == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
             locked.put(pid, p);
         }
-        FundReceivableReturnDO h = returnMapper.selectByIdForUpdate(id);
+        FundReceivableReturnDO h = returnMapper.selectByIdForUpdate(id, support.loginTenantId());
         if (h == null) throw exception(FUND_RECEIVABLE_RETURN_NOT_EXISTS);
         if (!"PENDING_CONFIRM".equals(h.getStatus())) throw exception(FUND_RECEIVABLE_RETURN_STATUS_CONFLICT);
         List<FundReceivableReturnItemDO> items = new ArrayList<>();
         for (FundReceivableReturnItemDO raw : rawItems) {
-            FundReceivableReturnItemDO lockedItem = itemMapper.selectByIdForUpdate(raw.getId());
+            FundReceivableReturnItemDO lockedItem = itemMapper.selectByIdForUpdate(raw.getId(), support.loginTenantId());
             if (lockedItem != null) items.add(lockedItem);
         }
         for (FundReceivableReturnItemDO it : items) {
@@ -406,7 +407,7 @@ public class FundReturnService {
         String reason = FundSupport.str(body == null ? null : body.get("reason"));
         if (reason == null || reason.isBlank()) throw exception(FUND_RECONCILE_REASON_REQUIRED);
         // 锁前只做定位；锁序：application(id ASC) → payment(id ASC) → return header → items(FOR UPDATE 重读)
-        List<FundReceivableReturnItemDO> rawItems = itemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>()
+        List<FundReceivableReturnItemDO> rawItems = itemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>().eq(FundReceivableReturnItemDO::getTenantId, support.loginTenantId())
                 .eq(FundReceivableReturnItemDO::getReturnId, id));
         Set<Long> appIds = new TreeSet<>();
         Set<Long> paymentIds = new TreeSet<>();
@@ -416,14 +417,14 @@ public class FundReturnService {
         }
         lockApplications(appIds);
         for (Long pid : paymentIds) {
-            if (paymentMapper.selectByIdForUpdate(pid) == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
+            if (paymentMapper.selectByIdForUpdate(pid, support.loginTenantId()) == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
         }
-        FundReceivableReturnDO h = returnMapper.selectByIdForUpdate(id);
+        FundReceivableReturnDO h = returnMapper.selectByIdForUpdate(id, support.loginTenantId());
         if (h == null) throw exception(FUND_RECEIVABLE_RETURN_NOT_EXISTS);
         if (!"PENDING_CONFIRM".equals(h.getStatus())) throw exception(FUND_RECEIVABLE_RETURN_STATUS_CONFLICT);
         List<FundReceivableReturnItemDO> items = new ArrayList<>();
         for (FundReceivableReturnItemDO raw : rawItems) {
-            FundReceivableReturnItemDO lockedItem = itemMapper.selectByIdForUpdate(raw.getId());
+            FundReceivableReturnItemDO lockedItem = itemMapper.selectByIdForUpdate(raw.getId(), support.loginTenantId());
             if (lockedItem != null) items.add(lockedItem);
         }
         for (FundReceivableReturnItemDO it : items) {

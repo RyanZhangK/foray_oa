@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.foray.procurement.service.fund;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.application.ProcurementApplicationDO;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.fund.*;
@@ -76,13 +78,13 @@ public class FundRepaymentService {
         }
         List<Long> appIds = new ArrayList<>();
         for (Long pid : paymentIds) {
-            FundPaymentDO p = paymentMapper.selectById(pid);
+            FundPaymentDO p = paymentMapper.selectByIdAndTenant(pid, support.loginTenantId());
             if (p == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
             appIds.add(p.getApplicationId());
         }
         appIds.stream().distinct().sorted().forEach(applicationMapper::selectByIdForUpdate);
         Map<Long, FundPaymentDO> payments = new LinkedHashMap<>();
-        paymentIds.stream().sorted().forEach(pid -> payments.put(pid, paymentMapper.selectByIdForUpdate(pid)));
+        paymentIds.stream().sorted().forEach(pid -> payments.put(pid, paymentMapper.selectByIdForUpdate(pid, support.loginTenantId())));
 
         BigDecimal sum = BigDecimal.ZERO;
         List<ItemDraft> drafts = new ArrayList<>();
@@ -103,12 +105,12 @@ public class FundRepaymentService {
             }
             BigDecimal eff = FundSupport.nz(p.getAmount()).subtract(FundSupport.nz(p.getReversedAmount()));
             if (eff.compareTo(BigDecimal.ZERO) <= 0) throw exception(FUND_REPAYMENT_EXCEEDS_AVAILABLE);
-            BigDecimal rf = FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(pid));
-            BigDecimal c = FundSupport.nz(queryMapper.sumConfirmedByPayment(pid));
+            BigDecimal rf = FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(pid, support.loginTenantId()));
+            BigDecimal c = FundSupport.nz(queryMapper.sumConfirmedByPayment(pid, support.loginTenantId()));
             // A1 §4.0：U=max(0,net−C)，F=Σ open_i，可登记归还金额 available=max(0,U−F)，
             // 必须扣除在途归还占用，避免两笔并发登记把 F 推高到超过 U（造成 F>U 的凭空冲突）。
             BigDecimal u = FundSupport.maxZero(eff.subtract(rf).subtract(c));
-            BigDecimal f = FundSupport.nz(queryMapper.sumOpenByPayment(pid));
+            BigDecimal f = FundSupport.nz(queryMapper.sumOpenByPayment(pid, support.loginTenantId()));
             BigDecimal available = FundSupport.maxZero(u.subtract(f));
             if (amount.compareTo(available) > 0) throw exception(FUND_REPAYMENT_EXCEEDS_AVAILABLE);
             sum = sum.add(amount);
@@ -117,6 +119,7 @@ public class FundRepaymentService {
         if (sum.compareTo(totalAmount) != 0) throw exception(FUND_REPAYMENT_TOTAL_MISMATCH);
 
         FundRepaymentDO h = FundRepaymentDO.builder()
+                .tenantId(support.loginTenantId())
                 .repaymentNo("TMP-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24))
                 .payerUserId(payerId).payerName(support.displayName(payer))
                 .handlerUserId(uid).handlerName(support.loginName())
@@ -128,6 +131,7 @@ public class FundRepaymentService {
         repaymentMapper.updateById(h);
         for (ItemDraft d : drafts) {
             FundRepaymentItemDO item = FundRepaymentItemDO.builder()
+                    .tenantId(support.loginTenantId())
                     .repaymentId(h.getId()).paymentId(d.payment.getId())
                     .applicationId(d.payment.getApplicationId()).purchaseId(d.payment.getPurchaseId())
                     .amount(d.amount).confirmedAmount(BigDecimal.ZERO).reversedAmount(BigDecimal.ZERO).voidedAmount(BigDecimal.ZERO)
@@ -182,7 +186,7 @@ public class FundRepaymentService {
     // ==================== 查询 ====================
 
     public Map<String, Object> get(Long id) {
-        FundRepaymentDO h = repaymentMapper.selectById(id);
+        FundRepaymentDO h = repaymentMapper.selectByIdAndTenant(id, support.loginTenantId());
         if (h == null) throw exception(FUND_REPAYMENT_NOT_EXISTS);
         Long uid = support.loginUserId();
         boolean all = support.allFinance(uid);
@@ -193,10 +197,10 @@ public class FundRepaymentService {
     }
 
     public Map<String, Object> getVO(Long id) {
-        FundRepaymentDO h = repaymentMapper.selectById(id);
+        FundRepaymentDO h = repaymentMapper.selectByIdAndTenant(id, support.loginTenantId());
         if (h == null) throw exception(FUND_REPAYMENT_NOT_EXISTS);
         List<FundRepaymentItemDO> items = repaymentItemMapper.selectList(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>()
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                         .eq(FundRepaymentItemDO::getRepaymentId, id).orderByAsc(FundRepaymentItemDO::getId));
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("repaymentId", h.getId());
@@ -224,18 +228,18 @@ public class FundRepaymentService {
 
     /** payment 级冲突 D 按 A1 §4.1 FIFO 分摊到各 item（只读，供 VO 展示）。 */
     private Map<Long, BigDecimal> conflictsForPayment(Long paymentId) {
-        FundPaymentDO pay = paymentMapper.selectById(paymentId);
+        FundPaymentDO pay = paymentMapper.selectByIdAndTenant(paymentId, support.loginTenantId());
         if (pay == null) return Collections.emptyMap();
         BigDecimal eff = FundSupport.maxZero(FundSupport.nz(pay.getAmount()).subtract(FundSupport.nz(pay.getReversedAmount())));
-        BigDecimal rf = FundSupport.maxZero(FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(paymentId)));
+        BigDecimal rf = FundSupport.maxZero(FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(paymentId, support.loginTenantId())));
         BigDecimal net = FundSupport.maxZero(eff.subtract(rf));
-        BigDecimal c = FundSupport.maxZero(FundSupport.nz(queryMapper.sumConfirmedByPayment(paymentId)));
+        BigDecimal c = FundSupport.maxZero(FundSupport.nz(queryMapper.sumConfirmedByPayment(paymentId, support.loginTenantId())));
         BigDecimal u = FundSupport.maxZero(net.subtract(c));
-        BigDecimal f = FundSupport.maxZero(FundSupport.nz(queryMapper.sumOpenByPayment(paymentId)));
+        BigDecimal f = FundSupport.maxZero(FundSupport.nz(queryMapper.sumOpenByPayment(paymentId, support.loginTenantId())));
         BigDecimal d = FundSupport.maxZero(f.subtract(u));
         if (d.compareTo(BigDecimal.ZERO) <= 0) return Collections.emptyMap();
         List<FundRepaymentItemDO> all = repaymentItemMapper.selectList(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>()
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                         .eq(FundRepaymentItemDO::getPaymentId, paymentId)
                         .orderByAsc(FundRepaymentItemDO::getRepaymentId).orderByAsc(FundRepaymentItemDO::getId));
         return FundConflicts.conflictsByItem(all, d);
@@ -300,7 +304,7 @@ public class FundRepaymentService {
     @Resource private FundLedgerMapper ledgerMapper;
 
     private List<FundLedgerDO> ledgerOfRepayment(Long repaymentId) {
-        return ledgerMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundLedgerDO>()
+        return ledgerMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundLedgerDO>().eq(FundLedgerDO::getTenantId, support.loginTenantId())
                 .eq(FundLedgerDO::getRepaymentId, repaymentId).orderByAsc(FundLedgerDO::getId));
     }
 
@@ -310,7 +314,7 @@ public class FundRepaymentService {
         boolean all = support.allFinance(uid);
         boolean handler = support.handler(uid);
         List<FundRepaymentDO> list = repaymentMapper.selectList(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentDO>()
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentDO>().eq(FundRepaymentDO::getTenantId, support.loginTenantId())
                         .eq(payerUserId != null, FundRepaymentDO::getPayerUserId, payerUserId)
                         .eq(handlerUserId != null, FundRepaymentDO::getHandlerUserId, handlerUserId)
                         .eq(status != null && !status.isBlank(), FundRepaymentDO::getStatus, status)
@@ -363,18 +367,18 @@ public class FundRepaymentService {
                         FundPaymentDO p = lockedPayments.get(pid);
                         if (p == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
                         BigDecimal eff = FundSupport.maxZero(FundSupport.nz(p.getAmount()).subtract(FundSupport.nz(p.getReversedAmount())));
-                        BigDecimal rf = FundSupport.maxZero(FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(pid)));
+                        BigDecimal rf = FundSupport.maxZero(FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(pid, support.loginTenantId())));
                         BigDecimal net = FundSupport.maxZero(eff.subtract(rf));
-                        BigDecimal c = FundSupport.maxZero(FundSupport.nz(queryMapper.sumConfirmedByPayment(pid)));
+                        BigDecimal c = FundSupport.maxZero(FundSupport.nz(queryMapper.sumConfirmedByPayment(pid, support.loginTenantId())));
                         BigDecimal u = FundSupport.maxZero(net.subtract(c));
-                        BigDecimal f = FundSupport.maxZero(FundSupport.nz(queryMapper.sumOpenByPayment(pid)));
+                        BigDecimal f = FundSupport.maxZero(FundSupport.nz(queryMapper.sumOpenByPayment(pid, support.loginTenantId())));
                         BigDecimal d = FundSupport.maxZero(f.subtract(u));
                         if (d.compareTo(BigDecimal.ZERO) <= 0) {
                             conflictsByPayment.put(pid, Collections.emptyMap());
                             continue;
                         }
                         List<FundRepaymentItemDO> all = repaymentItemMapper.selectList(
-                                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>()
+                                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                                         .eq(FundRepaymentItemDO::getPaymentId, pid)
                                         .orderByAsc(FundRepaymentItemDO::getRepaymentId).orderByAsc(FundRepaymentItemDO::getId));
                         conflictsByPayment.put(pid, FundConflicts.conflictsByItem(all, d));
@@ -396,7 +400,7 @@ public class FundRepaymentService {
                                 .amount(can).reason("付款人确认到账"));
                     }
                     if (totalConfirm.compareTo(BigDecimal.ZERO) <= 0) throw exception(FUND_REPAYMENT_NO_CONFIRMABLE);
-                    BigDecimal remaining = FundSupport.nz(queryMapper.sumOpenByRepayment(rid));
+                    BigDecimal remaining = FundSupport.nz(queryMapper.sumOpenByRepayment(rid, support.loginTenantId()));
                     h.setStatus(remaining.compareTo(BigDecimal.ZERO) <= 0 ? FundConstants.CONFIRMED : FundConstants.PARTIAL_CONFIRM);
                     repaymentMapper.updateById(h);
                     return getVO(rid);
@@ -419,7 +423,7 @@ public class FundRepaymentService {
                             || FundConstants.CONFIRMED.equals(h.getStatus())) {
                         throw exception(FUND_REPAYMENT_STATUS_CONFLICT);
                     }
-                    if (FundSupport.nz(queryMapper.sumOpenByRepayment(rid)).compareTo(BigDecimal.ZERO) <= 0) {
+                    if (FundSupport.nz(queryMapper.sumOpenByRepayment(rid, support.loginTenantId())).compareTo(BigDecimal.ZERO) <= 0) {
                         throw exception(FUND_REPAYMENT_NO_CONFIRMABLE);
                     }
                     h.setStatus(FundConstants.OBJECTED);
@@ -442,8 +446,8 @@ public class FundRepaymentService {
                     lockItems(rid);
                     if (!Objects.equals(h.getPayerUserId(), uid)) throw new AccessDeniedException("仅付款人本人可撤回异议");
                     if (!FundConstants.OBJECTED.equals(h.getStatus())) throw exception(FUND_REPAYMENT_STATUS_CONFLICT);
-                    BigDecimal remaining = FundSupport.nz(queryMapper.sumOpenByRepayment(rid));
-                    BigDecimal confirmed = FundSupport.nz(queryMapper.sumConfirmedByRepayment(rid));
+                    BigDecimal remaining = FundSupport.nz(queryMapper.sumOpenByRepayment(rid, support.loginTenantId()));
+                    BigDecimal confirmed = FundSupport.nz(queryMapper.sumConfirmedByRepayment(rid, support.loginTenantId()));
                     h.setStatus(confirmed.compareTo(BigDecimal.ZERO) > 0 ? FundConstants.PARTIAL_CONFIRM : FundConstants.PENDING_CONFIRM);
                     repaymentMapper.updateById(h);
                     support.appendLedger(FundLedgerDO.builder().bizType(FundConstants.BIZ_REPAYMENT_OBJECTION_WITHDRAWN)
@@ -490,7 +494,7 @@ public class FundRepaymentService {
                     repaymentMapper.updateById(h);
                     // 自动解决该 header 的 OPEN 退款冲突
                     List<FundReconciliationDO> conflicts = reconciliationMapper.selectList(
-                            new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundReconciliationDO>()
+                            new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundReconciliationDO>().eq(FundReconciliationDO::getTenantId, support.loginTenantId())
                                     .eq(FundReconciliationDO::getRepaymentId, rid)
                                     .eq(FundReconciliationDO::getStatus, FundConstants.RECONCILE_OPEN)
                                     .eq(FundReconciliationDO::getType, FundConstants.REFUND_CONFLICT));
@@ -511,19 +515,19 @@ public class FundRepaymentService {
     private Map<Long, FundPaymentDO> lockApplicationAndPayments(Long rid) {
         if (rid == null) throw exception(FUND_PARAM_INVALID);
         List<FundRepaymentItemDO> raw = repaymentItemMapper.selectList(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>()
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                         .eq(FundRepaymentItemDO::getRepaymentId, rid));
         SortedSet<Long> paymentIds = new TreeSet<>();
         for (FundRepaymentItemDO it : raw) if (it.getPaymentId() != null) paymentIds.add(it.getPaymentId());
         SortedSet<Long> appIds = new TreeSet<>();
         for (Long pid : paymentIds) {
-            FundPaymentDO p = paymentMapper.selectById(pid);
+            FundPaymentDO p = paymentMapper.selectByIdAndTenant(pid, support.loginTenantId());
             if (p != null && p.getApplicationId() != null) appIds.add(p.getApplicationId());
         }
         for (Long appId : appIds) applicationMapper.selectByIdForUpdate(appId);
         Map<Long, FundPaymentDO> payments = new LinkedHashMap<>();
         for (Long pid : paymentIds) {
-            FundPaymentDO lp = paymentMapper.selectByIdForUpdate(pid);
+            FundPaymentDO lp = paymentMapper.selectByIdForUpdate(pid, support.loginTenantId());
             if (lp != null) payments.put(pid, lp);
         }
         return payments;
@@ -531,13 +535,13 @@ public class FundRepaymentService {
 
     private FundRepaymentDO lockRepayment(Long rid) {
         if (rid == null) throw exception(FUND_PARAM_INVALID);
-        FundRepaymentDO h = repaymentMapper.selectByIdForUpdate(rid);
+        FundRepaymentDO h = repaymentMapper.selectByIdForUpdate(rid, support.loginTenantId());
         if (h == null) throw exception(FUND_REPAYMENT_NOT_EXISTS);
         return h;
     }
 
     private List<FundRepaymentItemDO> lockItems(Long rid) {
-        return repaymentItemMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>()
+        return repaymentItemMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                 .eq(FundRepaymentItemDO::getRepaymentId, rid).orderByAsc(FundRepaymentItemDO::getPaymentId)
                 .last("FOR UPDATE"));
     }

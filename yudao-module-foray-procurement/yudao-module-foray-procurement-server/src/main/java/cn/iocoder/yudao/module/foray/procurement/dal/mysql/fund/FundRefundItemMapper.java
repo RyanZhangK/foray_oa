@@ -9,6 +9,9 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface FundRefundItemMapper extends BaseMapperX<FundRefundItemDO> {
 
-    @Select("SELECT * FROM foray_procurement_refund_item WHERE id = #{id} AND deleted = 0 FOR UPDATE")
-    FundRefundItemDO selectByIdForUpdate(@Param("id") Long id);
+    @Select("SELECT * FROM foray_procurement_refund_item WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted = 0 FOR UPDATE")
+    FundRefundItemDO selectByIdForUpdate(@Param("id") Long id, @Param("tenantId") Long tenantId);
+
+    @Select("SELECT * FROM foray_procurement_refund_item WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted = 0")
+    FundRefundItemDO selectByIdAndTenant(@Param("id") Long id, @Param("tenantId") Long tenantId);
 }

@@ -140,8 +140,13 @@ class FundMysqlConcurrencyTest {
     private static final long HANDLER2 = 9006L;
     /** AUD-09：仅有 receivable:return:query、但不是财务（allFinance=false）。 */
     private static final long QUERY = 9007L;
+    /** t28：仅持有 attachment:download 的普通用户（非财务），用于凭证同租户读取与跨租户隔离。 */
+    private static final long DOWNLOADER = 9008L;
 
     private static final AtomicLong KEY_SEQ = new AtomicLong();
+
+    /** t28：构造数据时使用的当前租户；默认 1，既有用例不受影响。 */
+    private static long CURRENT_TENANT = 1L;
 
     /** 真实 MySQL 的独立连接（不参与事务），用于 DDL / DELETE / 计数断言。 */
     private static JdbcTemplate jdbc;
@@ -166,6 +171,7 @@ class FundMysqlConcurrencyTest {
     private static FundReturnService returnService;
     private static FundLedgerService ledgerService;
     private static FundStatsService statsService;
+    private static FundAttachmentService attachmentService;
     private static ProcurementApplicationMapper applicationMapper;
     private static FundPaymentMapper paymentMapper;
     private static FundLedgerMapper ledgerMapper;
@@ -284,6 +290,7 @@ class FundMysqlConcurrencyTest {
         returnService = ctx.getBean(FundReturnService.class);
         ledgerService = ctx.getBean(FundLedgerService.class);
         statsService = ctx.getBean(FundStatsService.class);
+        attachmentService = ctx.getBean(FundAttachmentService.class);
         applicationMapper = ctx.getBean(ProcurementApplicationMapper.class);
         paymentMapper = ctx.getBean(FundPaymentMapper.class);
         ledgerMapper = ctx.getBean(FundLedgerMapper.class);
@@ -345,10 +352,10 @@ class FundMysqlConcurrencyTest {
         assertNotNull(reverse(key(), repEntry.getId(), "400.00"));
 
         // ---- 冲销 400 后全部视图口径一致 ----
-        assertMoney("400.00", queryMapper.sumOpenByPayment(paymentId));
-        assertMoney("400.00", queryMapper.sumOpenByRepayment(rid));
-        assertMoney("400.00", queryMapper.sumRepaymentRemaining(rid));
-        assertMoney("600.00", queryMapper.sumConfirmedByPayment(paymentId));
+        assertMoney("400.00", queryMapper.sumOpenByPayment(paymentId, 1L));
+        assertMoney("400.00", queryMapper.sumOpenByRepayment(rid, 1L));
+        assertMoney("400.00", queryMapper.sumRepaymentRemaining(rid, 1L));
+        assertMoney("600.00", queryMapper.sumConfirmedByPayment(paymentId, 1L));
 
         // item open=400（amount - confirmed + reversed - voided）
         List<FundRepaymentItemDO> items = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>()
@@ -436,9 +443,9 @@ class FundMysqlConcurrencyTest {
         assertMoney("400.00", recRows.get(0).getAmount());
 
         // 退款后：net=600、F=400 保留、u=0、D=400；pending=min(F,U)=0
-        assertMoney("400.00", queryMapper.sumRefundEffectiveByPayment(paymentId));
-        assertMoney("400.00", queryMapper.sumOpenByPayment(paymentId));
-        assertMoney("0.00", queryMapper.sumConfirmedByPayment(paymentId).subtract(new BigDecimal("600.00")));
+        assertMoney("400.00", queryMapper.sumRefundEffectiveByPayment(paymentId, 1L));
+        assertMoney("400.00", queryMapper.sumOpenByPayment(paymentId, 1L));
+        assertMoney("0.00", queryMapper.sumConfirmedByPayment(paymentId, 1L).subtract(new BigDecimal("600.00")));
         Map<String, Object> rowAfter = castList(castMap(purchaseService.get(purchaseId)).get("payments")).get(0);
         assertMoney("0.00", rowAfter.get("pendingConfirmAmount"));
         assertMoney("0.00", rowAfter.get("outstandingAmount"));
@@ -492,7 +499,7 @@ class FundMysqlConcurrencyTest {
         FundLedgerDO payEntry = singleEntry(FundConstants.BIZ_PAYMENT_REGISTERED, paymentId);
         assertEquals(ErrorCodeConstants.FUND_LEDGER_REVERSE_CONFLICT.getCode(),
                 failCode(runOne(() -> reverse(key(), payEntry.getId(), "1000.00"))));
-        assertMoney("0.00", nz(paymentMapper.selectById(paymentId).getReversedAmount()));
+        assertMoney("0.00", nz(paymentMapper.selectByIdAndTenant(paymentId, 1L).getReversedAmount()));
         assertCheckOk(app);
     }
 
@@ -510,16 +517,16 @@ class FundMysqlConcurrencyTest {
         // 确认后直接反向支付流水：命中“已发生确认”门槛 → CONFLICT（140）
         assertEquals(ErrorCodeConstants.FUND_LEDGER_REVERSE_CONFLICT.getCode(),
                 failCode(runOne(() -> reverse(key(), payEntry.getId(), "1000.00"))));
-        assertMoney("0.00", nz(paymentMapper.selectById(paymentId).getReversedAmount()));
+        assertMoney("0.00", nz(paymentMapper.selectByIdAndTenant(paymentId, 1L).getReversedAmount()));
 
         // 冲销确认流水 1000 后：c=0，但 openF=1000（open>0）仍应拒绝 PAYMENT_REGISTERED 反向
         FundLedgerDO repEntry = singleEntry(FundConstants.BIZ_REPAYMENT_CONFIRMED, paymentId);
         assertNotNull(reverse(key(), repEntry.getId(), "1000.00"));
-        assertMoney("0.00", queryMapper.sumConfirmedByPayment(paymentId));
-        assertMoney("1000.00", queryMapper.sumOpenByPayment(paymentId));
+        assertMoney("0.00", queryMapper.sumConfirmedByPayment(paymentId, 1L));
+        assertMoney("1000.00", queryMapper.sumOpenByPayment(paymentId, 1L));
         assertEquals(ErrorCodeConstants.FUND_LEDGER_REVERSE_CONFLICT.getCode(),
                 failCode(runOne(() -> reverse(key(), payEntry.getId(), "1000.00"))));
-        assertMoney("0.00", nz(paymentMapper.selectById(paymentId).getReversedAmount()));
+        assertMoney("0.00", nz(paymentMapper.selectByIdAndTenant(paymentId, 1L).getReversedAmount()));
         assertCheckOk(app);
     }
 
@@ -535,8 +542,8 @@ class FundMysqlConcurrencyTest {
                 () -> refundCreate(app, key(), Collections.singletonMap(paymentId, "600.00"), "600.00"));
         assertOneSuccessOneFailure(results, ErrorCodeConstants.FUND_REFUND_EXCEEDS_REMAINING.getCode());
 
-        assertMoney("600.00", queryMapper.sumRefundEffectiveByPayment(paymentId));
-        assertMoney("0.00", paymentMapper.selectById(paymentId).getReversedAmount());
+        assertMoney("600.00", queryMapper.sumRefundEffectiveByPayment(paymentId, 1L));
+        assertMoney("0.00", paymentMapper.selectByIdAndTenant(paymentId, 1L).getReversedAmount());
         assertEquals(1, count("foray_procurement_refund"));
         assertCheckOk(app);
     }
@@ -551,9 +558,9 @@ class FundMysqlConcurrencyTest {
                 () -> repayCreate(PAYER, paymentId, "600.00"));
         assertOneSuccessOneFailure(results, ErrorCodeConstants.FUND_REPAYMENT_EXCEEDS_AVAILABLE.getCode());
 
-        assertMoney("600.00", queryMapper.sumOpenByPayment(paymentId));
-        assertMoney("600.00", queryMapper.sumOpenByRepayment(repaymentHeaderIdOf(paymentId)));
-        assertMoney("600.00", queryMapper.sumRepaymentRemaining(repaymentHeaderIdOf(paymentId)));
+        assertMoney("600.00", queryMapper.sumOpenByPayment(paymentId, 1L));
+        assertMoney("600.00", queryMapper.sumOpenByRepayment(repaymentHeaderIdOf(paymentId), 1L));
+        assertMoney("600.00", queryMapper.sumRepaymentRemaining(repaymentHeaderIdOf(paymentId), 1L));
         assertEquals(1, count("foray_procurement_repayment"));
         assertCheckOk(app);
     }
@@ -570,9 +577,9 @@ class FundMysqlConcurrencyTest {
                 () -> returnCreate(PAYER, v2, key(), "400.00", paymentId));
         assertOneSuccessOneFailure(results, ErrorCodeConstants.FUND_RECEIVABLE_RETURN_EXCEEDS_RECEIVABLE.getCode());
 
-        assertMoney("400.00", queryMapper.sumReturnOpenByPayment(paymentId));
-        assertMoney("400.00", queryMapper.sumInFlightReturnByPayment(paymentId));
-        assertMoney("0.00", queryMapper.sumReturnConfirmedByPayment(paymentId));
+        assertMoney("400.00", queryMapper.sumReturnOpenByPayment(paymentId, 1L));
+        assertMoney("400.00", queryMapper.sumInFlightReturnByPayment(paymentId, 1L));
+        assertMoney("0.00", queryMapper.sumReturnConfirmedByPayment(paymentId, 1L));
         assertEquals(1, count("foray_procurement_receivable_return"));
         assertCheckOk(app);
     }
@@ -590,8 +597,8 @@ class FundMysqlConcurrencyTest {
                 () -> returnConfirm(returnId, key()));
         assertOneSuccessOneFailure(results, ErrorCodeConstants.FUND_RECEIVABLE_RETURN_STATUS_CONFLICT.getCode());
 
-        assertMoney("400.00", queryMapper.sumReturnConfirmedByPayment(paymentId));
-        assertMoney("0.00", queryMapper.sumInFlightReturnByPayment(paymentId));
+        assertMoney("400.00", queryMapper.sumReturnConfirmedByPayment(paymentId, 1L));
+        assertMoney("0.00", queryMapper.sumInFlightReturnByPayment(paymentId, 1L));
         assertEquals(1, count("foray_procurement_fund_ledger WHERE biz_type = 'RECEIVABLE_RETURN_CONFIRMED'"));
         assertCheckOk(app);
     }
@@ -604,14 +611,14 @@ class FundMysqlConcurrencyTest {
         Long v2 = voucher(PAYER);
         Long r1 = idOf(asMap(runOne(() -> returnCreate(PAYER, v1, key(), "300.00", paymentId))));
         Long r2 = idOf(asMap(runOne(() -> returnCreate(PAYER, v2, key(), "300.00", paymentId))));
-        assertMoney("600.00", queryMapper.sumInFlightReturnByPayment(paymentId));
+        assertMoney("600.00", queryMapper.sumInFlightReturnByPayment(paymentId, 1L));
 
         List<Object> results = runTogether(
                 () -> returnConfirm(r1, key()),
                 () -> returnConfirm(r2, key()));
         assertAllSuccess(results);
-        assertMoney("600.00", queryMapper.sumReturnConfirmedByPayment(paymentId));
-        assertMoney("0.00", queryMapper.sumInFlightReturnByPayment(paymentId));
+        assertMoney("600.00", queryMapper.sumReturnConfirmedByPayment(paymentId, 1L));
+        assertMoney("0.00", queryMapper.sumInFlightReturnByPayment(paymentId, 1L));
         assertEquals(2, count("foray_procurement_fund_ledger WHERE biz_type = 'RECEIVABLE_RETURN_CONFIRMED'"));
         assertCheckOk(app);
     }
@@ -629,8 +636,8 @@ class FundMysqlConcurrencyTest {
                 ErrorCodeConstants.FUND_LEDGER_REVERSE_CONFLICT.getCode(),
                 ErrorCodeConstants.FUND_LEDGER_REVERSE_EXCEEDS.getCode());
 
-        assertMoney("1000.00", nz(paymentMapper.selectById(paymentId).getReversedAmount()));
-        assertMoney("0.00", queryMapper.sumPaymentEffectiveByApplication(app));
+        assertMoney("1000.00", nz(paymentMapper.selectByIdAndTenant(paymentId, 1L).getReversedAmount()));
+        assertMoney("0.00", queryMapper.sumPaymentEffectiveByApplication(app, 1L));
         assertEquals(1, ledgerMapper.selectList(new LambdaQueryWrapper<FundLedgerDO>()
                 .eq(FundLedgerDO::getBizType, FundConstants.BIZ_REVERSAL)
                 .eq(FundLedgerDO::getReversalOfId, payEntry.getId())).size());
@@ -650,8 +657,8 @@ class FundMysqlConcurrencyTest {
                 ErrorCodeConstants.FUND_LEDGER_REVERSE_CONFLICT.getCode(),
                 ErrorCodeConstants.FUND_REFUND_EXCEEDS_REMAINING.getCode());
 
-        BigDecimal reversed = nz(paymentMapper.selectById(paymentId).getReversedAmount());
-        BigDecimal refundEff = nz(queryMapper.sumRefundEffectiveByPayment(paymentId));
+        BigDecimal reversed = nz(paymentMapper.selectByIdAndTenant(paymentId, 1L).getReversedAmount());
+        BigDecimal refundEff = nz(queryMapper.sumRefundEffectiveByPayment(paymentId, 1L));
         if (reversed.compareTo(new BigDecimal("1000.00")) == 0) {
             assertMoney("1000.00", reversed);
             assertMoney("0.00", refundEff);
@@ -676,8 +683,8 @@ class FundMysqlConcurrencyTest {
                 ErrorCodeConstants.FUND_LEDGER_REVERSE_CONFLICT.getCode(),
                 ErrorCodeConstants.FUND_REPAYMENT_NO_CONFIRMABLE.getCode());
 
-        BigDecimal reversed = nz(paymentMapper.selectById(paymentId).getReversedAmount());
-        BigDecimal confirmed = nz(queryMapper.sumConfirmedByPayment(paymentId));
+        BigDecimal reversed = nz(paymentMapper.selectByIdAndTenant(paymentId, 1L).getReversedAmount());
+        BigDecimal confirmed = nz(queryMapper.sumConfirmedByPayment(paymentId, 1L));
         if (reversed.compareTo(new BigDecimal("1000.00")) == 0) {
             assertMoney("1000.00", reversed);
             assertMoney("0.00", confirmed);
@@ -704,10 +711,10 @@ class FundMysqlConcurrencyTest {
         assertAllSuccess(results);
 
         // 最终：R1 冲销 400 → c=600，open=400（R1），R2 全部确认
-        assertMoney("600.00", queryMapper.sumConfirmedByPayment(paymentId));
-        assertMoney("400.00", queryMapper.sumOpenByPayment(paymentId));
-        assertMoney("400.00", queryMapper.sumOpenByRepayment(r1));
-        assertMoney("0.00", queryMapper.sumOpenByRepayment(r2));
+        assertMoney("600.00", queryMapper.sumConfirmedByPayment(paymentId, 1L));
+        assertMoney("400.00", queryMapper.sumOpenByPayment(paymentId, 1L));
+        assertMoney("400.00", queryMapper.sumOpenByRepayment(r1, 1L));
+        assertMoney("0.00", queryMapper.sumOpenByRepayment(r2, 1L));
         // R1 全部确认被冲销：confirmed=0、open=400，回到待确认；R2 全额确认
         assertEquals(FundConstants.PENDING_CONFIRM, repaymentService.getVO(r1).get("status"));
         assertEquals(FundConstants.CONFIRMED, repaymentService.getVO(r2).get("status"));
@@ -729,9 +736,9 @@ class FundMysqlConcurrencyTest {
 
         // confirm 必须成功且 T=400；退款反向因 T+inFlight>0 被拒
         assertEquals(FundConstants.CONFIRMED, returnService.getVO(returnId).get("status"));
-        assertMoney("400.00", queryMapper.sumReturnConfirmedByPayment(paymentId));
-        assertMoney("0.00", queryMapper.sumInFlightReturnByPayment(paymentId));
-        assertMoney("500.00", queryMapper.sumRefundEffectiveByPayment(paymentId));
+        assertMoney("400.00", queryMapper.sumReturnConfirmedByPayment(paymentId, 1L));
+        assertMoney("0.00", queryMapper.sumInFlightReturnByPayment(paymentId, 1L));
+        assertMoney("500.00", queryMapper.sumRefundEffectiveByPayment(paymentId, 1L));
         assertCheckOk(app);
     }
 
@@ -780,8 +787,8 @@ class FundMysqlConcurrencyTest {
                 () -> refundCreate(app, key(), orderA, "600.00"),
                 () -> refundCreate(app, key(), orderB, "600.00"));
         assertAllSuccess(results);
-        assertMoney("600.00", queryMapper.sumRefundEffectiveByPayment(p1));
-        assertMoney("600.00", queryMapper.sumRefundEffectiveByPayment(p2));
+        assertMoney("600.00", queryMapper.sumRefundEffectiveByPayment(p1, 1L));
+        assertMoney("600.00", queryMapper.sumRefundEffectiveByPayment(p2, 1L));
         assertCheckOk(app);
     }
 
@@ -810,8 +817,8 @@ class FundMysqlConcurrencyTest {
                 () -> returnCreateRaw(PAYER, v1, key(), itemsA, "400.00"),
                 () -> returnCreateRaw(PAYER, v2, key(), itemsB, "400.00"));
         assertAllSuccess(results);
-        assertMoney("400.00", queryMapper.sumInFlightReturnByPayment(p1));
-        assertMoney("400.00", queryMapper.sumInFlightReturnByPayment(p2));
+        assertMoney("400.00", queryMapper.sumInFlightReturnByPayment(p1, 1L));
+        assertMoney("400.00", queryMapper.sumInFlightReturnByPayment(p2, 1L));
         assertCheckOk(app);
     }
 
@@ -822,14 +829,14 @@ class FundMysqlConcurrencyTest {
         Long v = voucher(PAYER);
         Long returnId = idOf(asMap(runOne(() -> returnCreate(PAYER, v, key(), "300.00", paymentId))));
         assertNotNull(returnService.getVO(returnId));
-        assertMoney("300.00", queryMapper.sumInFlightReturnByPayment(paymentId));
+        assertMoney("300.00", queryMapper.sumInFlightReturnByPayment(paymentId, 1L));
         // A1 §3.5 return open = amount - confirmed - voided：待确认返还的 open=300
-        assertMoney("300.00", queryMapper.sumReturnOpenByPayment(paymentId));
+        assertMoney("300.00", queryMapper.sumReturnOpenByPayment(paymentId, 1L));
 
         FundLedgerDO payEntry = singleEntry(FundConstants.BIZ_PAYMENT_REGISTERED, paymentId);
         assertEquals(ErrorCodeConstants.FUND_LEDGER_REVERSE_CONFLICT.getCode(),
                 failCode(runOne(() -> reverse(key(), payEntry.getId(), "1000.00"))));
-        assertMoney("0.00", nz(paymentMapper.selectById(paymentId).getReversedAmount()));
+        assertMoney("0.00", nz(paymentMapper.selectByIdAndTenant(paymentId, 1L).getReversedAmount()));
         assertCheckOk(app);
     }
 
@@ -852,15 +859,15 @@ class FundMysqlConcurrencyTest {
                 .eq(FundRepaymentItemDO::getRepaymentId, rid));
         assertEquals(1, items.size());
         assertMoney("600.00", nz(items.get(0).getReversedAmount()));
-        assertMoney("400.00", queryMapper.sumConfirmedByPayment(paymentId));
-        assertMoney("600.00", queryMapper.sumOpenByPayment(paymentId));
+        assertMoney("400.00", queryMapper.sumConfirmedByPayment(paymentId, 1L));
+        assertMoney("600.00", queryMapper.sumOpenByPayment(paymentId, 1L));
         assertEquals(FundConstants.PARTIAL_CONFIRM, repaymentService.getVO(rid).get("status"));
 
         // 余量 400 可继续部分冲销 → 全部冲销后回待确认
         assertNotNull(reverse(key(), repEntry.getId(), "400.00"));
-        assertMoney("1000.00", nz(repaymentItemMapper.selectById(items.get(0).getId()).getReversedAmount()));
-        assertMoney("0.00", queryMapper.sumConfirmedByPayment(paymentId));
-        assertMoney("1000.00", queryMapper.sumOpenByPayment(paymentId));
+        assertMoney("1000.00", nz(repaymentItemMapper.selectByIdAndTenant(items.get(0).getId(), 1L).getReversedAmount()));
+        assertMoney("0.00", queryMapper.sumConfirmedByPayment(paymentId, 1L));
+        assertMoney("1000.00", queryMapper.sumOpenByPayment(paymentId, 1L));
         assertEquals(FundConstants.PENDING_CONFIRM, repaymentService.getVO(rid).get("status"));
         assertCheckOk(app);
     }
@@ -878,7 +885,7 @@ class FundMysqlConcurrencyTest {
                 () -> reverse(key(), refundEntry.getId(), "600.00"),
                 () -> reverse(key(), refundEntry.getId(), "600.00"));
         assertOneSuccessOneFailure(results, ErrorCodeConstants.FUND_LEDGER_REVERSE_EXCEEDS.getCode());
-        assertMoney("400.00", queryMapper.sumRefundEffectiveByPayment(paymentId));
+        assertMoney("400.00", queryMapper.sumRefundEffectiveByPayment(paymentId, 1L));
         List<FundRefundItemDO> items = refundItemMapper.selectList(new LambdaQueryWrapper<FundRefundItemDO>()
                 .eq(FundRefundItemDO::getRefundId, refundId));
         assertEquals(1, items.size());
@@ -887,8 +894,8 @@ class FundMysqlConcurrencyTest {
 
         // 剩余 400 可继续部分冲销，累计后 refund effective=0
         assertNotNull(reverse(key(), refundEntry.getId(), "400.00"));
-        assertMoney("0.00", queryMapper.sumRefundEffectiveByPayment(paymentId));
-        FundRefundItemDO itemAfter = refundItemMapper.selectById(items.get(0).getId());
+        assertMoney("0.00", queryMapper.sumRefundEffectiveByPayment(paymentId, 1L));
+        FundRefundItemDO itemAfter = refundItemMapper.selectByIdAndTenant(items.get(0).getId(), 1L);
         assertMoney("1000.00", nz(itemAfter.getReversedAmount()));
         assertCheckOk(app);
     }
@@ -934,10 +941,10 @@ class FundMysqlConcurrencyTest {
         assertEquals("CONFIRMED", itemB.get("status"));
 
         // C=700、F=300、D=300；check 恒等式成立
-        assertMoney("700.00", queryMapper.sumConfirmedByPayment(paymentId));
-        assertMoney("300.00", queryMapper.sumOpenByPayment(paymentId));
-        assertMoney("300.00", queryMapper.sumOpenByRepayment(ridA));
-        assertMoney("0.00", queryMapper.sumOpenByRepayment(ridB));
+        assertMoney("700.00", queryMapper.sumConfirmedByPayment(paymentId, 1L));
+        assertMoney("300.00", queryMapper.sumOpenByPayment(paymentId, 1L));
+        assertMoney("300.00", queryMapper.sumOpenByRepayment(ridA, 1L));
+        assertMoney("0.00", queryMapper.sumOpenByRepayment(ridB, 1L));
         assertCheckOk(app);
     }
 
@@ -967,14 +974,14 @@ class FundMysqlConcurrencyTest {
         assertTrue(ex instanceof ServiceException, "期望 ServiceException 实际 " + ex);
         assertEquals(ErrorCodeConstants.FUND_REPAYMENT_NO_CONFIRMABLE.getCode(), ((ServiceException) ex).getCode());
         assertEquals(FundConstants.PENDING_CONFIRM, repaymentVO(ridA).get("status"));
-        assertMoney("0.00", nz(repaymentItemMapper.selectById(num(itemA.get("id"))).getConfirmedAmount()));
+        assertMoney("0.00", nz(repaymentItemMapper.selectByIdAndTenant(num(itemA.get("id")), 1L).getConfirmedAmount()));
 
         // B：open=400、conflict=0 → 可全额确认
         repayConfirm(ridB);
         assertEquals(FundConstants.CONFIRMED, repaymentVO(ridB).get("status"));
-        assertMoney("400.00", nz(repaymentItemMapper.selectById(num(repItemVO(ridB).get("id"))).getConfirmedAmount()));
-        assertMoney("0.00", queryMapper.sumOpenByRepayment(ridB));
-        assertMoney("600.00", queryMapper.sumOpenByRepayment(ridA));
+        assertMoney("400.00", nz(repaymentItemMapper.selectByIdAndTenant(num(repItemVO(ridB).get("id")), 1L).getConfirmedAmount()));
+        assertMoney("0.00", queryMapper.sumOpenByRepayment(ridB, 1L));
+        assertMoney("600.00", queryMapper.sumOpenByRepayment(ridA, 1L));
         assertCheckOk(app);
     }
 
@@ -1019,11 +1026,11 @@ class FundMysqlConcurrencyTest {
         assertNotNull(ex, "A 当前冲突份额不足时 CANCEL 应失败");
         assertTrue(ex instanceof ServiceException, "期望 ServiceException 实际 " + ex);
         assertEquals(ErrorCodeConstants.FUND_RECONCILE_AMOUNT_CONFLICT.getCode(), ((ServiceException) ex).getCode());
-        assertEquals("OPEN", reconciliationMapper.selectById(staleA.getId()).getStatus());
-        assertMoney("0.00", nz(repaymentItemMapper.selectById(repItemId(ridA)).getVoidedAmount()));
-        assertMoney("0.00", nz(repaymentItemMapper.selectById(repItemId(ridB)).getVoidedAmount()));
-        assertMoney("1000.00", queryMapper.sumOpenByPayment(paymentId));
-        assertEquals("OPEN", reconciliationMapper.selectById(recA.getId()).getStatus());
+        assertEquals("OPEN", reconciliationMapper.selectByIdAndTenant(staleA.getId(), 1L).getStatus());
+        assertMoney("0.00", nz(repaymentItemMapper.selectByIdAndTenant(repItemId(ridA), 1L).getVoidedAmount()));
+        assertMoney("0.00", nz(repaymentItemMapper.selectByIdAndTenant(repItemId(ridB), 1L).getVoidedAmount()));
+        assertMoney("1000.00", queryMapper.sumOpenByPayment(paymentId, 1L));
+        assertEquals("OPEN", reconciliationMapper.selectByIdAndTenant(recA.getId(), 1L).getStatus());
         Map<String, Object> itemA = repItemVO(ridA);
         assertMoney("200.00", itemA.get("conflictAmount"));
         Map<String, Object> itemB = repItemVO(ridB);
@@ -1047,13 +1054,13 @@ class FundMysqlConcurrencyTest {
         Map<String, Object> resolved = refundService.resolve(
                 body("id", recA.getId(), "idempotencyKey", key(), "action", "CANCEL", "reason", "F9 释放"));
         assertEquals("CANCEL", resolved.get("resolution"));
-        assertMoney("300.00", nz(repaymentItemMapper.selectById(repItemId(ridA)).getVoidedAmount()));
-        assertMoney("0.00", nz(repaymentItemMapper.selectById(repItemId(ridB)).getVoidedAmount()));
-        assertMoney("700.00", queryMapper.sumOpenByPayment(paymentId));
+        assertMoney("300.00", nz(repaymentItemMapper.selectByIdAndTenant(repItemId(ridA), 1L).getVoidedAmount()));
+        assertMoney("0.00", nz(repaymentItemMapper.selectByIdAndTenant(repItemId(ridB), 1L).getVoidedAmount()));
+        assertMoney("700.00", queryMapper.sumOpenByPayment(paymentId, 1L));
         assertEquals(FundConstants.PENDING_CONFIRM, repaymentVO(ridA).get("status"));
         assertEquals(FundConstants.PENDING_CONFIRM, repaymentVO(ridB).get("status"));
-        assertMoney("300.00", queryMapper.sumOpenByRepayment(ridA));
-        assertMoney("400.00", queryMapper.sumOpenByRepayment(ridB));
+        assertMoney("300.00", queryMapper.sumOpenByRepayment(ridA, 1L));
+        assertMoney("400.00", queryMapper.sumOpenByRepayment(ridB, 1L));
         assertCheckOk(app);
     }
 
@@ -1389,9 +1396,10 @@ class FundMysqlConcurrencyTest {
         assertThrows(AccessDeniedException.class,
                 () -> returnService.page(new LinkedHashMap<>(), 1, 10));
 
-        // 跨租户身份（tenantId=2 的无关用户）看不到租户 1 的记录
+        // 跨租户身份（tenantId=2 的无关用户）看不到租户 1 的记录（t28：按不存在处理，不泄露存在性）
         asTenant(OTHER, 2L);
-        assertThrows(AccessDeniedException.class, () -> returnService.get(myReturnId));
+        ServiceException crossReturn = assertThrows(ServiceException.class, () -> returnService.get(myReturnId));
+        assertEquals(ErrorCodeConstants.FUND_RECEIVABLE_RETURN_NOT_EXISTS.getCode(), crossReturn.getCode());
         assertEquals(0L, returnService.myPage(new LinkedHashMap<>(), 1, 10).getTotal(),
                 "跨租户身份 myPage 不得返回任何记录");
 
@@ -1473,7 +1481,7 @@ class FundMysqlConcurrencyTest {
         Map<String, Object> confirmed = returnService.confirm(returnId, body("idempotencyKey", idem));
         assertEquals("CONFIRMED", confirmed.get("status"));
 
-        FundReconciliationDO after = reconciliationMapper.selectById(rec.getId());
+        FundReconciliationDO after = reconciliationMapper.selectByIdAndTenant(rec.getId(), 1L);
         assertEquals("RESOLVED", after.getStatus(), "应退确认后该付款人 R 归零，OPEN RECEIVABLE 应自动解决");
         assertEquals("AUTO", after.getResolution());
         assertEquals(FIN, after.getResolvedBy(), "自动解决的经办人应为触发确认的财务");
@@ -1489,8 +1497,8 @@ class FundMysqlConcurrencyTest {
         Map<String, Object> replay = returnService.confirm(returnId, body("idempotencyKey", idem));
         assertEquals(returnId, num(replay.get("id")));
         assertEquals(ledgerBefore + 1, count("foray_procurement_fund_ledger"), "幂等重放不得新增流水");
-        assertEquals("RESOLVED", reconciliationMapper.selectById(rec.getId()).getStatus());
-        assertEquals("AUTO", reconciliationMapper.selectById(rec.getId()).getResolution());
+        assertEquals("RESOLVED", reconciliationMapper.selectByIdAndTenant(rec.getId(), 1L).getStatus());
+        assertEquals("AUTO", reconciliationMapper.selectByIdAndTenant(rec.getId(), 1L).getResolution());
 
         // 新 key 再次确认：状态冲突，不二次入账
         Exception ex = null;
@@ -1544,7 +1552,7 @@ class FundMysqlConcurrencyTest {
         assertEquals(2, count("foray_procurement_fund_ledger WHERE biz_type='RECEIVABLE_RETURN_CONFIRMED' AND receivable_return_id=" + returnId));
         assertEquals(0, count("foray_procurement_fund_ledger WHERE biz_type='RECONCILE_RESOLVED'"));
         for (FundReconciliationDO rec : recs) {
-            FundReconciliationDO after = reconciliationMapper.selectById(rec.getId());
+            FundReconciliationDO after = reconciliationMapper.selectByIdAndTenant(rec.getId(), 1L);
             assertEquals("RESOLVED", after.getStatus(), "两笔支付的 RECEIVABLE 都应自动解决");
             assertEquals("AUTO", after.getResolution());
             assertEquals(FIN, after.getResolvedBy());
@@ -1591,7 +1599,7 @@ class FundMysqlConcurrencyTest {
         assertNotNull(ex, "带退款/归还确认的支付不得反向登记流水");
         assertTrue(ex instanceof ServiceException, "期望 ServiceException 实际 " + ex);
         assertEquals(ErrorCodeConstants.FUND_LEDGER_REVERSE_CONFLICT.getCode(), ((ServiceException) ex).getCode());
-        assertMoney("0.00", paymentMapper.selectById(p1).getReversedAmount());
+        assertMoney("0.00", paymentMapper.selectByIdAndTenant(p1, 1L).getReversedAmount());
         assertEquals("receivable", statsService.advanceGet(p1).get("status"));
 
         // 已全额冲销的 p2 再次冲销同一登记流水：冲突拒绝，reversedAmount 不叠加
@@ -1606,7 +1614,7 @@ class FundMysqlConcurrencyTest {
         assertTrue(ex2 instanceof ServiceException, "期望 ServiceException 实际 " + ex2);
         assertEquals(ErrorCodeConstants.FUND_LEDGER_REVERSE_EXCEEDS.getCode(), ((ServiceException) ex2).getCode(),
                 "已全额冲销后剩余可冲销额为 0，再冲必须被拒绝");
-        assertMoney("200.00", paymentMapper.selectById(p2).getReversedAmount());
+        assertMoney("200.00", paymentMapper.selectByIdAndTenant(p2, 1L).getReversedAmount());
         assertEquals("reversed", statsService.advanceGet(p2).get("status"));
         assertCheckOk(app);
     }
@@ -1667,8 +1675,8 @@ class FundMysqlConcurrencyTest {
         for (FundReconciliationDO rec : recs) {
             byPay.put(rec.getPaymentId(), rec);
         }
-        assertEquals("RESOLVED", reconciliationMapper.selectById(byPay.get(p2).getId()).getStatus());
-        assertEquals("OPEN", reconciliationMapper.selectById(byPay.get(p1).getId()).getStatus());
+        assertEquals("RESOLVED", reconciliationMapper.selectByIdAndTenant(byPay.get(p2).getId(), 1L).getStatus());
+        assertEquals("OPEN", reconciliationMapper.selectByIdAndTenant(byPay.get(p1).getId(), 1L).getStatus());
     }
 
     @Test
@@ -1730,10 +1738,11 @@ class FundMysqlConcurrencyTest {
         assertEquals(rA, num(narrowed.getList().get(0).get("id")));
         as(PAYER);
 
-        // 无关用户（另租户身份）看不到任何记录
+        // 无关用户（另租户身份）看不到任何记录（t28：按不存在处理，不泄露存在性）
         asTenant(OTHER, 2L);
         assertEquals(0L, repaymentService.page(null, null, null, null, null, null, 1, 10).getTotal());
-        assertThrows(AccessDeniedException.class, () -> repaymentService.get(rA));
+        ServiceException crossRepay = assertThrows(ServiceException.class, () -> repaymentService.get(rA));
+        assertEquals(ErrorCodeConstants.FUND_REPAYMENT_NOT_EXISTS.getCode(), crossRepay.getCode());
 
         // 财务：全部可见
         as(FIN);
@@ -2056,6 +2065,7 @@ class FundMysqlConcurrencyTest {
 
     private static Long voucher(Long uploaderUserId) {
         FundVoucherDO v = FundVoucherDO.builder()
+                .tenantId(CURRENT_TENANT)
                 .fileUrl("https://files.example.test/it/" + KEY_SEQ.incrementAndGet() + ".pdf")
                 .fileName("it-voucher.pdf")
                 .contentType("application/pdf")
@@ -2110,7 +2120,7 @@ class FundMysqlConcurrencyTest {
     // ==================== 并发与登录辅助 ====================
 
     private static void as(Long userId) {
-        asTenant(userId, 1L);
+        asTenant(userId, CURRENT_TENANT);
     }
 
     private static void asTenant(Long userId, Long tenantId) {
@@ -2377,6 +2387,192 @@ class FundMysqlConcurrencyTest {
         return out;
     }
 
+    /**
+     * t28 / T12-F1：同一 LoginUser.id（以及同一 payer/handler）在 tenant 1 与 tenant 2 各有一份资金数据时，
+     * 所有读路径只能看到当前租户数据，跨租户一律按“不存在”处理；列表/详情/导出/附件/指定/统计同口径。
+     * 正常登录 tenantId=null 时按 ForayTenantResolver 回落到单组织租户 1；0/负租户被拒绝，绝不默认放行。
+     */
+    @Test
+    void t28_f1_tenant_isolation_for_same_login_user_payer_and_handler() {
+        long oldTenant = CURRENT_TENANT;
+        try {
+            // ---------- tenant 1：FIN/PAYER/HANDLER 与其他租户共用同一批登录 id ----------
+            CURRENT_TENANT = 1L;
+            Long app1 = newApplication();
+            Map<String, Object> pv1 = registerPayments(app1, PAYER, "1000.00");
+            Long purchase1 = num(pv1.get("id"));
+            Long payment1 = paymentIds(pv1).get(0);
+            Long repay1 = repayCreateAs(HANDLER, PAYER, payment1, "1000.00");
+            repayConfirmAs(PAYER, repay1);
+            refundCreate(app1, key(), Collections.singletonMap(payment1, "800.00"), "800.00");
+            Long voucher1 = voucher(PAYER);
+            Long return1 = idOf(returnCreate(PAYER, voucher1, key(), "500.00", payment1));
+            as(FIN);
+            purchaseService.designate(key(), body("applicationId", app1, "purchaserUserId", PAYER, "reason", "tenant1"));
+            Long attach1 = voucher(DOWNLOADER);
+
+            // ---------- tenant 2：同一批用户 id，另一套资金数据 ----------
+            CURRENT_TENANT = 2L;
+            Long app2 = newApplication();
+            Map<String, Object> pv2 = registerPayments(app2, PAYER, "2500.00");
+            Long purchase2 = num(pv2.get("id"));
+            Long payment2 = paymentIds(pv2).get(0);
+            Long repay2 = repayCreateAs(HANDLER, PAYER, payment2, "2500.00");
+            repayConfirmAs(PAYER, repay2);
+            refundCreate(app2, key(), Collections.singletonMap(payment2, "2000.00"), "2000.00");
+            Long voucher2 = voucher(PAYER);
+            Long return2 = idOf(returnCreate(PAYER, voucher2, key(), "900.00", payment2));
+            as(FIN);
+            purchaseService.designate(key(), body("applicationId", app2, "purchaserUserId", PAYER, "reason", "tenant2"));
+            Long attach2 = voucher(DOWNLOADER);
+
+            // ---------- tenant 1：本人/经办/财务/导出/附件均只见 tenant 1 ----------
+            CURRENT_TENANT = 1L;
+            as(PAYER);
+            PageResult<Map<String, Object>> myRet1 = returnService.myPage(new LinkedHashMap<>(), 1, 100);
+            assertEquals(1L, myRet1.getTotal());
+            assertEquals(return1, num(myRet1.getList().get(0).get("id")));
+            ServiceException ex = assertThrows(ServiceException.class, () -> returnService.get(return2));
+            assertEquals(ErrorCodeConstants.FUND_RECEIVABLE_RETURN_NOT_EXISTS.getCode(), ex.getCode());
+            assertNotNull(returnService.get(return1));
+            PageResult<Map<String, Object>> myAdv1 = statsService.myPage(new LinkedHashMap<>(), 1, 100);
+            assertEquals(1L, myAdv1.getTotal());
+            assertEquals(payment1, num(myAdv1.getList().get(0).get("paymentId")));
+            assertEquals(Collections.singletonList(String.valueOf(payment1)),
+                    csvColumn(statsService.myExport(new LinkedHashMap<>()), "paymentId"));
+            as(HANDLER);
+            PageResult<Map<String, Object>> handlerPage = repaymentService.page(null, null, null, null, null, null, 1, 100);
+            assertEquals(1L, handlerPage.getTotal());
+            assertEquals(repay1, num(handlerPage.getList().get(0).get("id")));
+            ex = assertThrows(ServiceException.class, () -> repaymentService.get(repay2));
+            assertEquals(ErrorCodeConstants.FUND_REPAYMENT_NOT_EXISTS.getCode(), ex.getCode());
+
+            as(FIN);
+            PageResult<Map<String, Object>> retPage1 = returnService.page(new LinkedHashMap<>(), 1, 100);
+            assertEquals(1L, retPage1.getTotal());
+            assertEquals(return1, num(retPage1.getList().get(0).get("id")));
+            ex = assertThrows(ServiceException.class, () -> returnService.get(return2));
+            assertEquals(ErrorCodeConstants.FUND_RECEIVABLE_RETURN_NOT_EXISTS.getCode(), ex.getCode());
+            PageResult<Map<String, Object>> repPage1 = repaymentService.page(null, null, null, null, null, null, 1, 100);
+            assertEquals(1L, repPage1.getTotal());
+            assertEquals(repay1, num(repPage1.getList().get(0).get("id")));
+            ex = assertThrows(ServiceException.class, () -> repaymentService.get(repay2));
+            assertEquals(ErrorCodeConstants.FUND_REPAYMENT_NOT_EXISTS.getCode(), ex.getCode());
+            PageResult<Map<String, Object>> purPage1 = purchaseService.page(null, null, null, 1, 100);
+            assertEquals(1L, purPage1.getTotal());
+            assertEquals(purchase1, num(purPage1.getList().get(0).get("id")));
+            ex = assertThrows(ServiceException.class, () -> purchaseService.get(purchase2));
+            assertEquals(ErrorCodeConstants.FUND_PURCHASE_NOT_EXISTS.getCode(), ex.getCode());
+            assertEquals(purchase1, num(purchaseService.get(purchase1).get("id")));
+            assertNotNull(purchaseService.designationList(app1).get("current"));
+            assertNull(purchaseService.designationList(app2).get("current"));
+            assertTrue(castList(purchaseService.designationList(app2).get("history")).isEmpty());
+            assertNull(purchaseService.activeDesignation(app2));
+            PageResult<Map<String, Object>> advPage1 = statsService.advancePage(new LinkedHashMap<>(), 1, 100);
+            assertEquals(1L, advPage1.getTotal());
+            assertEquals(payment1, num(advPage1.getList().get(0).get("paymentId")));
+            ex = assertThrows(ServiceException.class, () -> statsService.advanceGet(payment2));
+            assertEquals(ErrorCodeConstants.FUND_PAYMENT_NOT_EXISTS.getCode(), ex.getCode());
+            assertEquals(Collections.singletonList(String.valueOf(payment1)),
+                    csvColumn(statsService.advanceExport(new LinkedHashMap<>()), "paymentId"));
+            as(DOWNLOADER);
+            assertNotNull(attachmentService.download(attach1));
+            ex = assertThrows(ServiceException.class, () -> attachmentService.download(attach2));
+            assertEquals(ErrorCodeConstants.FUND_VOUCHER_NOT_EXISTS.getCode(), ex.getCode());
+            as(FIN);
+            assertNotNull(attachmentService.download(attach1));
+            ex = assertThrows(ServiceException.class, () -> attachmentService.download(attach2));
+            assertEquals(ErrorCodeConstants.FUND_VOUCHER_NOT_EXISTS.getCode(), ex.getCode());
+
+            // ---------- tenant 2：同一登录 id 只能看到 tenant 2，且不能跨租户写/锁 ----------
+            asTenant(PAYER, 2L);
+            PageResult<Map<String, Object>> myRet2 = returnService.myPage(new LinkedHashMap<>(), 1, 100);
+            assertEquals(1L, myRet2.getTotal());
+            assertEquals(return2, num(myRet2.getList().get(0).get("id")));
+            ex = assertThrows(ServiceException.class, () -> returnService.get(return1));
+            assertEquals(ErrorCodeConstants.FUND_RECEIVABLE_RETURN_NOT_EXISTS.getCode(), ex.getCode());
+            PageResult<Map<String, Object>> myAdv2 = statsService.myPage(new LinkedHashMap<>(), 1, 100);
+            assertEquals(1L, myAdv2.getTotal());
+            assertEquals(payment2, num(myAdv2.getList().get(0).get("paymentId")));
+            assertEquals(Collections.singletonList(String.valueOf(payment2)),
+                    csvColumn(statsService.myExport(new LinkedHashMap<>()), "paymentId"));
+
+            asTenant(FIN, 2L);
+            PageResult<Map<String, Object>> retPage2 = returnService.page(new LinkedHashMap<>(), 1, 100);
+            assertEquals(1L, retPage2.getTotal());
+            assertEquals(return2, num(retPage2.getList().get(0).get("id")));
+            ex = assertThrows(ServiceException.class, () -> returnService.get(return1));
+            assertEquals(ErrorCodeConstants.FUND_RECEIVABLE_RETURN_NOT_EXISTS.getCode(), ex.getCode());
+            PageResult<Map<String, Object>> repPage2 = repaymentService.page(null, null, null, null, null, null, 1, 100);
+            assertEquals(1L, repPage2.getTotal());
+            assertEquals(repay2, num(repPage2.getList().get(0).get("id")));
+            ex = assertThrows(ServiceException.class, () -> repaymentService.get(repay1));
+            assertEquals(ErrorCodeConstants.FUND_REPAYMENT_NOT_EXISTS.getCode(), ex.getCode());
+            PageResult<Map<String, Object>> purPage2 = purchaseService.page(null, null, null, 1, 100);
+            assertEquals(1L, purPage2.getTotal());
+            assertEquals(purchase2, num(purPage2.getList().get(0).get("id")));
+            ex = assertThrows(ServiceException.class, () -> purchaseService.get(purchase1));
+            assertEquals(ErrorCodeConstants.FUND_PURCHASE_NOT_EXISTS.getCode(), ex.getCode());
+            ex = assertThrows(ServiceException.class, () -> purchaseService.cancel(key(), body("purchaseId", purchase1, "reason", "跨租户取消")));
+            assertEquals(ErrorCodeConstants.FUND_PURCHASE_NOT_EXISTS.getCode(), ex.getCode());
+            assertNotNull(purchaseService.designationList(app2).get("current"));
+            assertNull(purchaseService.designationList(app1).get("current"));
+            PageResult<Map<String, Object>> advPage2 = statsService.advancePage(new LinkedHashMap<>(), 1, 100);
+            assertEquals(1L, advPage2.getTotal());
+            assertEquals(payment2, num(advPage2.getList().get(0).get("paymentId")));
+            ex = assertThrows(ServiceException.class, () -> statsService.advanceGet(payment1));
+            assertEquals(ErrorCodeConstants.FUND_PAYMENT_NOT_EXISTS.getCode(), ex.getCode());
+            assertEquals(Collections.singletonList(String.valueOf(payment2)),
+                    csvColumn(statsService.advanceExport(new LinkedHashMap<>()), "paymentId"));
+            asTenant(DOWNLOADER, 2L);
+            assertNotNull(attachmentService.download(attach2));
+            ex = assertThrows(ServiceException.class, () -> attachmentService.download(attach1));
+            assertEquals(ErrorCodeConstants.FUND_VOUCHER_NOT_EXISTS.getCode(), ex.getCode());
+
+            // ---------- 落库 tenant_id：13 张资金表/明细/附件/幂等均按当前租户写入 ----------
+            for (String t : Arrays.asList(
+                    "foray_procurement_purchase", "foray_procurement_payment", "foray_procurement_fund_ledger",
+                    "foray_procurement_repayment", "foray_procurement_repayment_item",
+                    "foray_procurement_refund", "foray_procurement_refund_item", "foray_procurement_reconciliation",
+                    "foray_procurement_receivable_return", "foray_procurement_receivable_return_item",
+                    "foray_procurement_fund_voucher", "foray_procurement_fund_idempotency",
+                    "foray_procurement_purchaser_designation")) {
+                assertEquals(0, count(t + " WHERE tenant_id IS NULL OR tenant_id NOT IN (1,2)"), t + " tenant_id 非法");
+                assertTrue(count(t + " WHERE tenant_id = 1") > 0, t + " 缺少租户1行");
+                assertTrue(count(t + " WHERE tenant_id = 2") > 0, t + " 缺少租户2行");
+            }
+
+            // ---------- 正常登录 tenantId=null 回落单组织租户1；非法租户 0/负 必须拒绝 ----------
+            asTenant(PAYER, null);
+            PageResult<Map<String, Object>> fallback = returnService.myPage(new LinkedHashMap<>(), 1, 10);
+            assertEquals(1L, fallback.getTotal());
+            assertEquals(return1, num(fallback.getList().get(0).get("id")));
+            asTenant(FIN, null);
+            assertEquals(1L, statsService.advancePage(new LinkedHashMap<>(), 1, 10).getTotal());
+            asTenant(PAYER, 0L);
+            assertThrows(AccessDeniedException.class, () -> returnService.myPage(new LinkedHashMap<>(), 1, 10));
+            asTenant(PAYER, -1L);
+            assertThrows(AccessDeniedException.class, () -> returnService.myPage(new LinkedHashMap<>(), 1, 10));
+        } finally {
+            CURRENT_TENANT = oldTenant;
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    /** 按列名解析导出 CSV 的数据列（仅用于 paymentId 等无逗号列）。 */
+    private static List<String> csvColumn(String csv, String column) {
+        String[] lines = csv.replace("\uFEFF", "").split("\n");
+        int idx = Arrays.asList(lines[0].split(",", -1)).indexOf(column);
+        assertTrue(idx >= 0, "CSV 缺少列 " + column + ": " + lines[0]);
+        List<String> out = new ArrayList<>();
+        for (int i = 1; i < lines.length; i++) {
+            String line = lines[i];
+            if (line.isBlank() || line.startsWith("TOTAL")) continue;
+            out.add(line.split(",", -1)[idx]);
+        }
+        return out;
+    }
+
     @Configuration
     @EnableTransactionManagement
     @MapperScan(basePackages = "cn.iocoder.yudao.module.foray.procurement.dal.mysql",
@@ -2436,6 +2632,9 @@ class FundMysqlConcurrencyTest {
                         FundConstants.PERM_RECEIVABLE_RETURN_QUERY, FundConstants.PERM_PAYMENT_REGISTER,
                         FundConstants.PERM_RECEIVABLE_RETURN_CREATE));
             }
+            if (Objects.equals(userId, DOWNLOADER)) {
+                return new HashSet<>(Collections.singletonList(FundConstants.PERM_ATTACHMENT_DOWNLOAD));
+            }
             return Collections.emptySet();
         }
 
@@ -2492,6 +2691,7 @@ class FundMysqlConcurrencyTest {
             if (Objects.equals(id, HANDLER)) return "经办";
             if (Objects.equals(id, HANDLER2)) return "经办二";
             if (Objects.equals(id, QUERY)) return "查询员";
+            if (Objects.equals(id, DOWNLOADER)) return "下载员";
             if (Objects.equals(id, OTHER)) return "路人";
             return null;
         }
@@ -2516,7 +2716,12 @@ class FundMysqlConcurrencyTest {
 
         @Bean
         public FileApi fileApi() {
-            return mock(FileApi.class);
+            return mock(FileApi.class, inv -> {
+                if ("getRegisteredFileContent".equals(inv.getMethod().getName())) {
+                    return CommonResult.success(new byte[]{1});
+                }
+                return null;
+            });
         }
 
         private static List<String> flattenStrings(Object[] args, int from) {

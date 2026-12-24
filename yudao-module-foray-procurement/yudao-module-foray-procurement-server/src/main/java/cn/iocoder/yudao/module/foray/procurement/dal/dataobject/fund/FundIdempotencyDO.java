@@ -24,6 +24,9 @@ public class FundIdempotencyDO extends BaseDO {
         @TableId(type = IdType.AUTO)
     private Long id;
 
+    /** 租户编号（单组织部署固定 1，显式用于查询边界） */
+    private Long tenantId;
+
     /** operator_id */
         private Long operatorId;
 

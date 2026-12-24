@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.foray.procurement.service.fund;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.application.ProcurementApplicationDO;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.application.ProcurementInvoiceDO;
@@ -51,7 +53,7 @@ public class FundPurchaseService {
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> register(String idemKey, Map<String, Object> body) {
         return support.execute("PURCHASE_REGISTER", idemKey, body, "PURCHASE",
-                id -> purchaseVO(purchaseMapper.selectById(id)),
+                id -> purchaseVO(purchaseMapper.selectByIdAndTenant(id, support.loginTenantId())),
                 r -> FundSupport.lng(r.get("id")),
                 () -> doRegister(body));
     }
@@ -136,8 +138,8 @@ public class FundPurchaseService {
         }
 
         // 额度：ΣA_eff(含本次) - ΣRf_eff ≤ 批准金额
-        BigDecimal paid = FundSupport.nz(queryMapper.sumPaymentEffectiveByApplication(applicationId));
-        BigDecimal refunded = FundSupport.nz(queryMapper.sumRefundEffectiveByApplication(applicationId));
+        BigDecimal paid = FundSupport.nz(queryMapper.sumPaymentEffectiveByApplication(applicationId, support.loginTenantId()));
+        BigDecimal refunded = FundSupport.nz(queryMapper.sumRefundEffectiveByApplication(applicationId, support.loginTenantId()));
         BigDecimal approved = FundSupport.nz(app.getTotalAmount());
         if (paid.add(paySum).subtract(refunded).compareTo(approved) > 0) {
             throw exception(FUND_PURCHASE_EXCEEDS_APPROVED);
@@ -155,6 +157,7 @@ public class FundPurchaseService {
 
         LocalDateTime now = LocalDateTime.now();
         FundPurchaseDO purchase = FundPurchaseDO.builder()
+                .tenantId(support.loginTenantId())
                 .purchaseNo("TMP-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24))
                 .applicationId(applicationId)
                 .approvedAmount(FundSupport.scale(approved))
@@ -178,6 +181,7 @@ public class FundPurchaseService {
             if (paidAt == null) paidAt = purchaseDate.atStartOfDay();
             if (paidAt.toLocalDate().isAfter(LocalDate.now())) throw exception(FUND_PARAM_INVALID);
             FundPaymentDO payment = FundPaymentDO.builder()
+                    .tenantId(support.loginTenantId())
                     .purchaseId(purchase.getId())
                     .applicationId(applicationId)
                     .sourceType(d.source)
@@ -220,7 +224,7 @@ public class FundPurchaseService {
     // ==================== 查询 ====================
 
     public Map<String, Object> get(Long id) {
-        FundPurchaseDO p = purchaseMapper.selectById(id);
+        FundPurchaseDO p = purchaseMapper.selectByIdAndTenant(id, support.loginTenantId());
         if (p == null) throw exception(FUND_PURCHASE_NOT_EXISTS);
         checkRead(p);
         return purchaseVO(p);
@@ -233,7 +237,7 @@ public class FundPurchaseService {
         boolean can = support.hasPerm(uid, FundConstants.PERM_PAYMENT_REGISTER) || all;
         if (!can) throw new AccessDeniedException("无权限");
         List<FundPurchaseDO> list = purchaseMapper.selectList(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPurchaseDO>()
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPurchaseDO>().eq(FundPurchaseDO::getTenantId, support.loginTenantId())
                         .eq(applicationId != null, FundPurchaseDO::getApplicationId, applicationId)
                         .eq(purchaserUserId != null, FundPurchaseDO::getPurchaserUserId, purchaserUserId)
                         .eq(status != null && !status.isBlank(), FundPurchaseDO::getStatus, status)
@@ -265,18 +269,18 @@ public class FundPurchaseService {
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> cancel(String idemKey, Map<String, Object> body) {
         return support.execute("PURCHASE_CANCEL", idemKey, body, "PURCHASE",
-                id -> purchaseVO(purchaseMapper.selectById(id)),
+                id -> purchaseVO(purchaseMapper.selectByIdAndTenant(id, support.loginTenantId())),
                 r -> FundSupport.lng(r.get("id")),
                 () -> {
                     support.requirePerm(FundConstants.PERM_PURCHASE_CANCEL);
                     Long pid = FundSupport.lng(body.get("purchaseId"));
                     String reason = FundSupport.str(body.get("reason"));
                     if (pid == null || reason == null || reason.isBlank()) throw exception(FUND_PARAM_INVALID);
-                    FundPurchaseDO p = purchaseMapper.selectById(pid);
+                    FundPurchaseDO p = purchaseMapper.selectByIdAndTenant(pid, support.loginTenantId());
                     if (p == null) throw exception(FUND_PURCHASE_NOT_EXISTS);
                     applicationMapper.selectByIdForUpdate(p.getApplicationId());
                     // 锁申请后锁定重读批次行（READ_COMMITTED 下拿到最新已提交状态），保证取消仅成功一次
-                    p = purchaseMapper.selectByIdForUpdate(pid);
+                    p = purchaseMapper.selectByIdForUpdate(pid, support.loginTenantId());
                     if (p == null) throw exception(FUND_PURCHASE_NOT_EXISTS);
                     if (!FundConstants.PURCHASE_ACTIVE.equals(p.getStatus())) throw exception(FUND_PURCHASE_STATUS_CONFLICT);
                     p.setStatus(FundConstants.PURCHASE_CANCELLED);
@@ -297,7 +301,7 @@ public class FundPurchaseService {
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> designate(String idemKey, Map<String, Object> body) {
         return support.execute("PURCHASER_DESIGNATE", idemKey, body, "DESIGNATION",
-                id -> designationVO(designationMapper.selectById(id)),
+                id -> designationVO(designationMapper.selectByIdAndTenant(id, support.loginTenantId())),
                 r -> FundSupport.lng(r.get("id")),
                 () -> doDesignate(body));
     }
@@ -339,6 +343,7 @@ public class FundPurchaseService {
             designationMapper.updateById(active);
         }
         FundPurchaserDesignationDO d = FundPurchaserDesignationDO.builder()
+                .tenantId(support.loginTenantId())
                 .applicationId(applicationId).purchaserUserId(purchaserId)
                 .purchaserName(support.displayName(purchaser))
                 .status(FundConstants.DESIGNATION_ACTIVE).activeSlot(1)
@@ -351,7 +356,7 @@ public class FundPurchaseService {
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> revoke(String idemKey, Map<String, Object> body) {
         return support.execute("PURCHASER_DESIGNATION_REVOKE", idemKey, body, "DESIGNATION",
-                id -> designationVO(designationMapper.selectById(id)),
+                id -> designationVO(designationMapper.selectByIdAndTenant(id, support.loginTenantId())),
                 r -> FundSupport.lng(r.get("id")),
                 () -> {
                     Long uid = support.loginUserId();
@@ -389,7 +394,7 @@ public class FundPurchaseService {
         if (!applicant && !finance && !all) throw new AccessDeniedException("无权查看采购人指定");
         FundPurchaserDesignationDO active = activeDesignation(applicationId);
         List<FundPurchaserDesignationDO> history = designationMapper.selectList(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPurchaserDesignationDO>()
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPurchaserDesignationDO>().eq(FundPurchaserDesignationDO::getTenantId, support.loginTenantId())
                         .eq(FundPurchaserDesignationDO::getApplicationId, applicationId)
                         .orderByDesc(FundPurchaserDesignationDO::getId));
         Map<String, Object> out = new LinkedHashMap<>();
@@ -406,7 +411,7 @@ public class FundPurchaseService {
 
     public FundPurchaserDesignationDO activeDesignation(Long applicationId) {
         return designationMapper.selectOne(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPurchaserDesignationDO>()
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPurchaserDesignationDO>().eq(FundPurchaserDesignationDO::getTenantId, support.loginTenantId())
                         .eq(FundPurchaserDesignationDO::getApplicationId, applicationId)
                         .eq(FundPurchaserDesignationDO::getStatus, FundConstants.DESIGNATION_ACTIVE)
                         .last("LIMIT 1"));
@@ -459,9 +464,9 @@ public class FundPurchaseService {
         m.put("invoiceIds", FundSupport.longs(parseCsv(p.getInvoiceIds())));
         m.put("voucherFileIds", support.voucherIdsOf(FundConstants.VOUCHER_PURCHASE, p.getId()));
         m.put("createTime", time(p.getCreateTime()));
-        m.put("effectiveAmount", FundSupport.money(queryMapper.sumPaymentEffectiveByPurchase(p.getId())));
+        m.put("effectiveAmount", FundSupport.money(queryMapper.sumPaymentEffectiveByPurchase(p.getId(), support.loginTenantId())));
         List<Map<String, Object>> payments = paymentMapper.selectList(
-                        new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPaymentDO>()
+                        new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())
                                 .eq(FundPaymentDO::getPurchaseId, p.getId()).orderByAsc(FundPaymentDO::getId))
                 .stream().map(pr -> paymentRow(pr, p, app, null)).collect(Collectors.toList());
         m.put("payments", payments);
@@ -489,15 +494,15 @@ public class FundPurchaseService {
         m.put("originalAmount", FundSupport.money(pay.getAmount()));
         BigDecimal eff = FundSupport.nz(pay.getAmount()).subtract(FundSupport.nz(pay.getReversedAmount()));
         m.put("effectiveAmount", FundSupport.money(eff));
-        BigDecimal rf = FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(pay.getId()));
-        BigDecimal confirmed = FundSupport.nz(queryMapper.sumConfirmedByPayment(pay.getId()));
-        BigDecimal inFlight = FundSupport.nz(queryMapper.sumInFlightReturnByPayment(pay.getId()));
-        BigDecimal returned = FundSupport.nz(queryMapper.sumReturnConfirmedByPayment(pay.getId()));
+        BigDecimal rf = FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(pay.getId(), support.loginTenantId()));
+        BigDecimal confirmed = FundSupport.nz(queryMapper.sumConfirmedByPayment(pay.getId(), support.loginTenantId()));
+        BigDecimal inFlight = FundSupport.nz(queryMapper.sumInFlightReturnByPayment(pay.getId(), support.loginTenantId()));
+        BigDecimal returned = FundSupport.nz(queryMapper.sumReturnConfirmedByPayment(pay.getId(), support.loginTenantId()));
         BigDecimal net = eff.subtract(rf);
         BigDecimal U = FundSupport.maxZero(net.subtract(confirmed));
         BigDecimal R0 = FundSupport.maxZero(confirmed.subtract(net));
         BigDecimal R = FundSupport.maxZero(R0.subtract(returned));
-        BigDecimal open = FundSupport.nz(queryMapper.sumOpenByPayment(pay.getId()));
+        BigDecimal open = FundSupport.nz(queryMapper.sumOpenByPayment(pay.getId(), support.loginTenantId()));
         BigDecimal F = open;
         BigDecimal D = FundSupport.maxZero(F.subtract(U));
         BigDecimal pending = F.min(U);
@@ -546,19 +551,19 @@ public class FundPurchaseService {
      */
     public BigDecimal disputedByPayment(Long paymentId) {
         try {
-            FundPaymentDO pay = paymentMapper.selectById(paymentId);
+            FundPaymentDO pay = paymentMapper.selectByIdAndTenant(paymentId, support.loginTenantId());
             if (pay == null) return BigDecimal.ZERO;
             List<FundRepaymentItemDO> items = repaymentItemMapper.selectList(
-                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>()
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                             .eq(FundRepaymentItemDO::getPaymentId, paymentId));
             if (items == null || items.isEmpty()) return BigDecimal.ZERO;
             BigDecimal eff = FundSupport.maxZero(FundSupport.nz(pay.getAmount())
                     .subtract(FundSupport.nz(pay.getReversedAmount())));
-            BigDecimal rf = FundSupport.maxZero(FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(paymentId)));
+            BigDecimal rf = FundSupport.maxZero(FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(paymentId, support.loginTenantId())));
             BigDecimal net = FundSupport.maxZero(eff.subtract(rf));
-            BigDecimal confirmed = FundSupport.maxZero(FundSupport.nz(queryMapper.sumConfirmedByPayment(paymentId)));
+            BigDecimal confirmed = FundSupport.maxZero(FundSupport.nz(queryMapper.sumConfirmedByPayment(paymentId, support.loginTenantId())));
             BigDecimal U = FundSupport.maxZero(net.subtract(confirmed));
-            BigDecimal open = FundSupport.maxZero(FundSupport.nz(queryMapper.sumOpenByPayment(paymentId)));
+            BigDecimal open = FundSupport.maxZero(FundSupport.nz(queryMapper.sumOpenByPayment(paymentId, support.loginTenantId())));
             BigDecimal D = FundSupport.maxZero(open.subtract(U));
             if (D.compareTo(BigDecimal.ZERO) <= 0) return BigDecimal.ZERO;
             Map<Long, BigDecimal> conflicts = FundConflicts.conflictsByItem(items, D);
@@ -568,7 +573,7 @@ public class FundPurchaseService {
                 BigDecimal itemOpen = FundConflicts.openOf(it);
                 if (itemOpen.compareTo(BigDecimal.ZERO) <= 0) continue;
                 boolean objected = objectedByHeader.computeIfAbsent(it.getRepaymentId(), rid -> {
-                    FundRepaymentDO h = rid == null ? null : repaymentMapper.selectById(rid);
+                    FundRepaymentDO h = rid == null ? null : repaymentMapper.selectByIdAndTenant(rid, support.loginTenantId());
                     return h != null && FundConstants.OBJECTED.equals(h.getStatus());
                 });
                 if (!objected) continue;
@@ -598,10 +603,10 @@ public class FundPurchaseService {
     }
 
     private Map<String, Object> appSummary(Long applicationId, BigDecimal approved) {
-        BigDecimal paid = FundSupport.nz(queryMapper.sumPaymentEffectiveByApplication(applicationId));
-        BigDecimal refunded = FundSupport.nz(queryMapper.sumRefundEffectiveByApplication(applicationId));
+        BigDecimal paid = FundSupport.nz(queryMapper.sumPaymentEffectiveByApplication(applicationId, support.loginTenantId()));
+        BigDecimal refunded = FundSupport.nz(queryMapper.sumRefundEffectiveByApplication(applicationId, support.loginTenantId()));
         BigDecimal q = paid.subtract(refunded);
-        long cnt = purchaseMapper.selectCount(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPurchaseDO>()
+        long cnt = purchaseMapper.selectCount(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundPurchaseDO>().eq(FundPurchaseDO::getTenantId, support.loginTenantId())
                 .eq(FundPurchaseDO::getApplicationId, applicationId)
                 .eq(FundPurchaseDO::getStatus, FundConstants.PURCHASE_ACTIVE));
         Map<String, Object> m = new LinkedHashMap<>();

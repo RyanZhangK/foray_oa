@@ -82,6 +82,7 @@ class FundRefundAccountingTest {
     @BeforeEach
     void setUp() throws Exception {
         lenient().when(support.loginUserId()).thenReturn(USER);
+        lenient().when(support.loginTenantId()).thenReturn(1L);
         lenient().when(support.loginName()).thenReturn("tester");
         lenient().when(support.voucherIdsOf(anyString(), anyLong())).thenReturn(List.of());
         lenient().when(support.appendLedger(any())).thenAnswer(inv -> {
@@ -100,7 +101,7 @@ class FundRefundAccountingTest {
             return 1;
         });
         lenient().when(refundMapper.updateById(any(FundRefundDO.class))).thenReturn(1);
-        lenient().when(refundMapper.selectById(anyLong())).thenAnswer(inv -> refunds.get(inv.getArgument(0)));
+        lenient().when(refundMapper.selectByIdAndTenant(anyLong(), anyLong())).thenAnswer(inv -> refunds.get(inv.getArgument(0)));
         lenient().when(refundItemMapper.insert(any(FundRefundItemDO.class))).thenAnswer(inv -> {
             FundRefundItemDO it = inv.getArgument(0);
             it.setId(itemIds.incrementAndGet());
@@ -117,8 +118,8 @@ class FundRefundAccountingTest {
         payment = FundPaymentDO.builder().id(1L).applicationId(1000L).purchaseId(2000L)
                 .sourceType("PERSONAL").payerUserId(USER).payerName("payer")
                 .amount(new BigDecimal("800.00")).reversedAmount(BigDecimal.ZERO).build();
-        lenient().when(paymentMapper.selectById(1L)).thenReturn(payment);
-        lenient().when(paymentMapper.selectByIdForUpdate(1L)).thenReturn(payment);
+        lenient().when(paymentMapper.selectByIdAndTenant(1L, 1L)).thenReturn(payment);
+        lenient().when(paymentMapper.selectByIdForUpdate(1L, 1L)).thenReturn(payment);
     }
 
     private void ledger(BigDecimal net, BigDecimal confirmed, BigDecimal open) {

@@ -9,6 +9,9 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface FundReconciliationMapper extends BaseMapperX<FundReconciliationDO> {
 
-    @Select("SELECT * FROM foray_procurement_reconciliation WHERE id = #{id} AND deleted = 0 FOR UPDATE")
-    FundReconciliationDO selectByIdForUpdate(@Param("id") Long id);
+    @Select("SELECT * FROM foray_procurement_reconciliation WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted = 0 FOR UPDATE")
+    FundReconciliationDO selectByIdForUpdate(@Param("id") Long id, @Param("tenantId") Long tenantId);
+
+    @Select("SELECT * FROM foray_procurement_reconciliation WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted = 0")
+    FundReconciliationDO selectByIdAndTenant(@Param("id") Long id, @Param("tenantId") Long tenantId);
 }

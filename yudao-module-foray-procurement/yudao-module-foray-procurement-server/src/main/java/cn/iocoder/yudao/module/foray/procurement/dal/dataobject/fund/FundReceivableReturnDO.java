@@ -27,6 +27,9 @@ public class FundReceivableReturnDO extends BaseDO {
         @TableId(type = IdType.AUTO)
     private Long id;
 
+    /** 租户编号（单组织部署固定 1，显式用于查询边界） */
+    private Long tenantId;
+
     /** return_no */
         private String returnNo;
 

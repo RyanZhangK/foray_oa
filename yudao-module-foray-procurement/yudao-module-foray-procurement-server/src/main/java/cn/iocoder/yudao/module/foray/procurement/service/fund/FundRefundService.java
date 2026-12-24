@@ -74,7 +74,7 @@ public class FundRefundService {
             if (paymentId == null) throw exception(FUND_PARAM_INVALID);
             if (!seen.add(paymentId)) throw exception(FUND_REFUND_ALLOCATION_DUPLICATE);
             if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) throw exception(FUND_PARAM_INVALID);
-            FundPaymentDO p = paymentMapper.selectById(paymentId);
+            FundPaymentDO p = paymentMapper.selectByIdAndTenant(paymentId, support.loginTenantId());
             if (p == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
             if (applicationId != null && !Objects.equals(p.getApplicationId(), applicationId)) {
                 throw exception(FUND_REFUND_APPLICATION_MISMATCH);
@@ -88,7 +88,7 @@ public class FundRefundService {
         for (Long id : appIds) applicationMapper.selectByIdForUpdate(id);
         Map<Long, FundPaymentDO> locked = new TreeMap<>();
         for (Long pid : new TreeSet<>(seen)) {
-            FundPaymentDO lp = paymentMapper.selectByIdForUpdate(pid);
+            FundPaymentDO lp = paymentMapper.selectByIdForUpdate(pid, support.loginTenantId());
             if (lp == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
             locked.put(pid, lp);
         }
@@ -103,7 +103,7 @@ public class FundRefundService {
         }
         if (sum.compareTo(total) != 0) throw exception(FUND_REFUND_TOTAL_MISMATCH);
 
-        FundRefundDO r = FundRefundDO.builder().refundNo("TMP").applicationId(applicationId)
+        FundRefundDO r = FundRefundDO.builder().tenantId(support.loginTenantId()).refundNo("TMP").applicationId(applicationId)
                 .refundDate(refundDate).totalAmount(total).reason(reason)
                 .remark(FundSupport.str(body.get("remark"))).build();
         refundMapper.insert(r);
@@ -128,6 +128,7 @@ public class FundRefundService {
             BigDecimal createdConflict = FundSupport.maxZero(dNew.subtract(dOld));
 
             FundRefundItemDO item = FundRefundItemDO.builder()
+                    .tenantId(support.loginTenantId())
                     .refundId(r.getId()).paymentId(lp.getId()).purchaseId(lp.getPurchaseId())
                     .applicationId(lp.getApplicationId()).sourceType(lp.getSourceType())
                     .payerUserId(lp.getPayerUserId()).payerName(lp.getPayerName())
@@ -136,7 +137,7 @@ public class FundRefundService {
             if (r.getApplicationId() == null) { r.setApplicationId(lp.getApplicationId()); refundMapper.updateById(r); }
 
             if (createdReceivable.compareTo(BigDecimal.ZERO) > 0) {
-                reconciliationMapper.insert(FundReconciliationDO.builder()
+                reconciliationMapper.insert(FundReconciliationDO.builder().tenantId(support.loginTenantId())
                         .type("RECEIVABLE").applicationId(lp.getApplicationId()).paymentId(lp.getId())
                         .refundId(r.getId()).refundItemId(item.getId()).amount(createdReceivable)
                         .status("OPEN").reason("退款大于未结归还额，形成应收").createdBy(uid)
@@ -155,7 +156,7 @@ public class FundRefundService {
 
     private void createConflictRecords(FundPaymentDO pay, FundRefundDO r, FundRefundItemDO item,
                                        BigDecimal dOld, BigDecimal dNew, BigDecimal createdConflict, Long uid) {
-        List<FundRepaymentItemDO> items = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>()
+        List<FundRepaymentItemDO> items = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                 .eq(FundRepaymentItemDO::getPaymentId, pay.getId())
                 .orderByAsc(FundRepaymentItemDO::getRepaymentId).orderByAsc(FundRepaymentItemDO::getId));
         // A1 §4.1：退款前后两轮 FIFO 分摊逐 item 求差（单调不减），按 repayment_id 分组生成 REFUND_CONFLICT。
@@ -177,7 +178,7 @@ public class FundRefundService {
         for (Map.Entry<Long, BigDecimal> e : byRep.entrySet()) {
             BigDecimal amt = e.getValue();
             if (amt.compareTo(BigDecimal.ZERO) <= 0) continue;
-            reconciliationMapper.insert(FundReconciliationDO.builder()
+            reconciliationMapper.insert(FundReconciliationDO.builder().tenantId(support.loginTenantId())
                     .type("REFUND_CONFLICT").applicationId(pay.getApplicationId()).paymentId(pay.getId())
                     .repaymentId(e.getKey()).refundId(r.getId()).refundItemId(item.getId()).amount(amt)
                     .status("OPEN").reason("退款后归还冻结形成冲突").createdBy(uid).createdByName(support.loginName()).build());
@@ -189,13 +190,13 @@ public class FundRefundService {
     @Transactional(readOnly = true)
     public Map<String, Object> getRefund(Long id) {
         support.requirePerm(FundConstants.PERM_REFUND_QUERY);
-        FundRefundDO r = refundMapper.selectById(id);
+        FundRefundDO r = refundMapper.selectByIdAndTenant(id, support.loginTenantId());
         if (r == null) throw exception(FUND_REFUND_NOT_EXISTS);
         return getRefundVO(id);
     }
 
     public Map<String, Object> getRefundVO(Long id) {
-        FundRefundDO r = refundMapper.selectById(id);
+        FundRefundDO r = refundMapper.selectByIdAndTenant(id, support.loginTenantId());
         if (r == null) return null;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", r.getId());
@@ -209,14 +210,14 @@ public class FundRefundService {
         m.put("voucherFileIds", support.voucherIdsOf("REFUND", r.getId()));
         m.put("createdAt", r.getCreateTime() == null ? null : r.getCreateTime().toString());
         m.put("createTime", r.getCreateTime() == null ? null : r.getCreateTime().toString());
-        List<FundRefundItemDO> items = refundItemMapper.selectList(new LambdaQueryWrapper<FundRefundItemDO>()
+        List<FundRefundItemDO> items = refundItemMapper.selectList(new LambdaQueryWrapper<FundRefundItemDO>().eq(FundRefundItemDO::getTenantId, support.loginTenantId())
                 .eq(FundRefundItemDO::getRefundId, id).orderByAsc(FundRefundItemDO::getId));
         List<Map<String, Object>> allocs = new ArrayList<>();
         Set<Long> recIds = new LinkedHashSet<>();
         BigDecimal receivables = BigDecimal.ZERO, conflicts = BigDecimal.ZERO;
         BigDecimal totalAppreciated = BigDecimal.ZERO;
         for (FundRefundItemDO it : items) {
-            FundPaymentDO pay = paymentMapper.selectById(it.getPaymentId());
+            FundPaymentDO pay = paymentMapper.selectByIdAndTenant(it.getPaymentId(), support.loginTenantId());
             Map<String, Object> a = new LinkedHashMap<>();
             a.put("id", it.getId());
             a.put("refundItemId", it.getId());
@@ -242,7 +243,7 @@ public class FundRefundService {
             a.put("appliedToOutstanding", FundSupport.money(applied));
             a.put("createdReceivableAmount", FundSupport.money(FundSupport.maxZero(createdR)));
             a.put("createdConflictAmount", FundSupport.money(FundSupport.maxZero(createdC)));
-            List<FundReconciliationDO> recs = reconciliationMapper.selectList(new LambdaQueryWrapper<FundReconciliationDO>()
+            List<FundReconciliationDO> recs = reconciliationMapper.selectList(new LambdaQueryWrapper<FundReconciliationDO>().eq(FundReconciliationDO::getTenantId, support.loginTenantId())
                     .eq(FundReconciliationDO::getRefundItemId, it.getId()).orderByAsc(FundReconciliationDO::getId));
             List<Long> ids = new ArrayList<>();
             for (FundReconciliationDO rec : recs) { ids.add(rec.getId()); recIds.add(rec.getId()); }
@@ -256,7 +257,7 @@ public class FundRefundService {
         m.put("allocations", allocs);
         // A1 §6.5：receivables 为 ReconciliationVO[]（本退款产生的对账记录，含应收与退款冲突）
         List<Map<String, Object>> receivableVOs = new ArrayList<>();
-        List<FundReconciliationDO> recRows = reconciliationMapper.selectList(new LambdaQueryWrapper<FundReconciliationDO>()
+        List<FundReconciliationDO> recRows = reconciliationMapper.selectList(new LambdaQueryWrapper<FundReconciliationDO>().eq(FundReconciliationDO::getTenantId, support.loginTenantId())
                 .eq(FundReconciliationDO::getRefundId, id).orderByAsc(FundReconciliationDO::getId));
         for (FundReconciliationDO rec : recRows) receivableVOs.add(reconcileVO(rec));
         m.put("receivables", receivableVOs);
@@ -272,11 +273,11 @@ public class FundRefundService {
         support.requirePerm(FundConstants.PERM_REFUND_QUERY);
         int pn = pageNo == null || pageNo < 1 ? 1 : pageNo;
         int ps = pageSize == null || pageSize < 1 ? 10 : Math.min(pageSize, 100);
-        LambdaQueryWrapper<FundRefundDO> w = new LambdaQueryWrapper<>();
+        LambdaQueryWrapper<FundRefundDO> w = new LambdaQueryWrapper<FundRefundDO>().eq(FundRefundDO::getTenantId, support.loginTenantId());
         if (q.get("applicationId") != null) w.eq(FundRefundDO::getApplicationId, FundSupport.lng(q.get("applicationId")));
         if (q.get("paymentId") != null) {
             // 通过明细过滤
-            List<FundRefundItemDO> items = refundItemMapper.selectList(new LambdaQueryWrapper<FundRefundItemDO>()
+            List<FundRefundItemDO> items = refundItemMapper.selectList(new LambdaQueryWrapper<FundRefundItemDO>().eq(FundRefundItemDO::getTenantId, support.loginTenantId())
                     .eq(FundRefundItemDO::getPaymentId, FundSupport.lng(q.get("paymentId"))));
             List<Long> ids = new ArrayList<>();
             for (FundRefundItemDO it : items) ids.add(it.getRefundId());
@@ -297,7 +298,7 @@ public class FundRefundService {
         support.requirePerm(FundConstants.PERM_RECONCILE_QUERY);
         int pn = pageNo == null || pageNo < 1 ? 1 : pageNo;
         int ps = pageSize == null || pageSize < 1 ? 10 : Math.min(pageSize, 100);
-        LambdaQueryWrapper<FundReconciliationDO> w = new LambdaQueryWrapper<>();
+        LambdaQueryWrapper<FundReconciliationDO> w = new LambdaQueryWrapper<FundReconciliationDO>().eq(FundReconciliationDO::getTenantId, support.loginTenantId());
         if (q.get("applicationId") != null) w.eq(FundReconciliationDO::getApplicationId, FundSupport.lng(q.get("applicationId")));
         if (q.get("paymentId") != null) w.eq(FundReconciliationDO::getPaymentId, FundSupport.lng(q.get("paymentId")));
         if (q.get("repaymentId") != null) w.eq(FundReconciliationDO::getRepaymentId, FundSupport.lng(q.get("repaymentId")));
@@ -344,7 +345,7 @@ public class FundRefundService {
         Map<String, Object> payload = new LinkedHashMap<>(body);
         payload.remove("idempotencyKey");
         return support.execute("RECONCILE_RESOLVE", key, payload, "RECONCILE",
-                id -> reconcileVO(reconciliationMapper.selectById(id)),
+                id -> reconcileVO(reconciliationMapper.selectByIdAndTenant(id, support.loginTenantId())),
                 v -> FundSupport.lng(v.get("id")), () -> doResolve(body, uid));
     }
 
@@ -356,32 +357,32 @@ public class FundRefundService {
         if (id == null) throw exception(FUND_PARAM_INVALID);
         if (!"CONFIRM".equals(action) && !"CANCEL".equals(action)) throw exception(FUND_RECONCILE_ACTION_INVALID);
         if (reason == null || reason.isBlank()) throw exception(FUND_RECONCILE_REASON_REQUIRED);
-        FundReconciliationDO rec = reconciliationMapper.selectById(id);
+        FundReconciliationDO rec = reconciliationMapper.selectByIdAndTenant(id, support.loginTenantId());
         if (rec == null) throw exception(FUND_RECONCILE_NOT_EXISTS);
         if (!"OPEN".equals(rec.getStatus())) throw exception(FUND_RECONCILE_NOT_OPEN);
 
-        FundPaymentDO pay = rec.getPaymentId() == null ? null : paymentMapper.selectById(rec.getPaymentId());
+        FundPaymentDO pay = rec.getPaymentId() == null ? null : paymentMapper.selectByIdAndTenant(rec.getPaymentId(), support.loginTenantId());
         // 锁序：application → payment → repayment header（仅 rec.repaymentId）→ item（CANCEL 时）→ reconciliation
         if (pay != null && pay.getApplicationId() != null) applicationMapper.selectByIdForUpdate(pay.getApplicationId());
-        if (pay != null) pay = paymentMapper.selectByIdForUpdate(pay.getId());
+        if (pay != null) pay = paymentMapper.selectByIdForUpdate(pay.getId(), support.loginTenantId());
         FundRepaymentDO lockedHeader = null;
         List<FundRepaymentItemDO> lockedItems = new ArrayList<>();
         boolean refundConflict = "REFUND_CONFLICT".equals(rec.getType());
         boolean cancel = "CANCEL".equals(action);
         if (refundConflict && rec.getRepaymentId() != null) {
-            lockedHeader = repaymentMapper.selectByIdForUpdate(rec.getRepaymentId());
+            lockedHeader = repaymentMapper.selectByIdForUpdate(rec.getRepaymentId(), support.loginTenantId());
             if (cancel) {
                 // header → item：按 paymentId 升序逐条 FOR UPDATE 重读（仅该 header 的 items）
-                List<FundRepaymentItemDO> rows = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>()
+                List<FundRepaymentItemDO> rows = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                         .eq(FundRepaymentItemDO::getRepaymentId, rec.getRepaymentId())
                         .orderByAsc(FundRepaymentItemDO::getPaymentId).orderByAsc(FundRepaymentItemDO::getId));
                 for (FundRepaymentItemDO it : rows) {
-                    FundRepaymentItemDO locked = repaymentItemMapper.selectByIdForUpdate(it.getId());
+                    FundRepaymentItemDO locked = repaymentItemMapper.selectByIdForUpdate(it.getId(), support.loginTenantId());
                     if (locked != null) lockedItems.add(locked);
                 }
             }
         }
-        rec = reconciliationMapper.selectByIdForUpdate(id);
+        rec = reconciliationMapper.selectByIdForUpdate(id, support.loginTenantId());
         if (rec == null) throw exception(FUND_RECONCILE_NOT_EXISTS);
         if (!"OPEN".equals(rec.getStatus())) throw exception(FUND_RECONCILE_NOT_OPEN);
 
@@ -424,7 +425,7 @@ public class FundRefundService {
         BigDecimal u = FundSupport.maxZero(net.subtract(c));
         BigDecimal f = ledgerService.fOf(pay);
         BigDecimal d = FundSupport.maxZero(f.subtract(u));
-        List<FundRepaymentItemDO> allItems = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>()
+        List<FundRepaymentItemDO> allItems = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                 .eq(FundRepaymentItemDO::getPaymentId, pay.getId())
                 .orderByAsc(FundRepaymentItemDO::getRepaymentId).orderByAsc(FundRepaymentItemDO::getId));
         Map<Long, BigDecimal> conflicts = FundConflicts.conflictsByItem(allItems, d);
@@ -452,9 +453,9 @@ public class FundRefundService {
         }
         // 重算该 header 状态
         FundRepaymentDO h = lockedHeader != null ? lockedHeader
-                : (rec.getRepaymentId() == null ? null : repaymentMapper.selectByIdForUpdate(rec.getRepaymentId()));
+                : (rec.getRepaymentId() == null ? null : repaymentMapper.selectByIdForUpdate(rec.getRepaymentId(), support.loginTenantId()));
         if (h != null) {
-            List<FundRepaymentItemDO> all = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>()
+            List<FundRepaymentItemDO> all = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                     .eq(FundRepaymentItemDO::getRepaymentId, h.getId()));
             boolean allConfirmed = true;
             boolean anyConfirmed = false;
@@ -492,7 +493,7 @@ public class FundRefundService {
     public Map<String, Object> check(Long applicationId) {
         support.requirePerm(FundConstants.PERM_RECONCILE_QUERY);
         if (applicationId == null) throw exception(FUND_PARAM_INVALID);
-        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>()
+        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())
                 .eq(FundPaymentDO::getApplicationId, applicationId));
         List<Map<String, Object>> violations = new ArrayList<>();
         int checked = 0;
@@ -501,7 +502,7 @@ public class FundRefundService {
             BigDecimal amount = FundSupport.nz(p.getAmount());
             BigDecimal reversed = FundSupport.nz(p.getReversedAmount());
             BigDecimal eff = FundSupport.maxZero(amount.subtract(reversed));
-            BigDecimal rf = FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(p.getId()));
+            BigDecimal rf = FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(p.getId(), support.loginTenantId()));
             BigDecimal c = ledgerService.cOf(p);
             BigDecimal f = ledgerService.fOf(p);
             BigDecimal net = FundSupport.maxZero(eff.subtract(rf));

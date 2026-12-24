@@ -9,6 +9,9 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface FundReceivableReturnMapper extends BaseMapperX<FundReceivableReturnDO> {
 
-    @Select("SELECT * FROM foray_procurement_receivable_return WHERE id = #{id} AND deleted = 0 FOR UPDATE")
-    FundReceivableReturnDO selectByIdForUpdate(@Param("id") Long id);
+    @Select("SELECT * FROM foray_procurement_receivable_return WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted = 0 FOR UPDATE")
+    FundReceivableReturnDO selectByIdForUpdate(@Param("id") Long id, @Param("tenantId") Long tenantId);
+
+    @Select("SELECT * FROM foray_procurement_receivable_return WHERE id = #{id} AND tenant_id = #{tenantId} AND deleted = 0")
+    FundReceivableReturnDO selectByIdAndTenant(@Param("id") Long id, @Param("tenantId") Long tenantId);
 }

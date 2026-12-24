@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.foray.procurement.service.fund;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.foray.procurement.dal.dataobject.application.ProcurementApplicationDO;
@@ -50,7 +52,7 @@ public class FundStatsService {
     @Transactional(readOnly = true)
     public Map<String, Object> mySummary() {
         Long uid = needLogin();
-        List<FundPaymentDO> pays = paymentMapper.selectList(null).stream()
+        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())).stream()
                 .filter(p -> FundConstants.SOURCE_PERSONAL.equals(p.getSourceType()) && Objects.equals(p.getPayerUserId(), uid))
                 .sorted(Comparator.comparing(FundPaymentDO::getPaidAt).thenComparing(FundPaymentDO::getId)).collect(Collectors.toList());
         Map<String, Object> r = new LinkedHashMap<>();
@@ -91,7 +93,7 @@ public class FundStatsService {
     @Transactional(readOnly = true)
     public PageResult<Map<String, Object>> myPage(Map<String, Object> q, Integer pageNo, Integer pageSize) {
         Long uid = needLogin();
-        List<FundPaymentDO> pays = paymentMapper.selectList(null).stream()
+        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())).stream()
                 .filter(p -> FundConstants.SOURCE_PERSONAL.equals(p.getSourceType()) && Objects.equals(p.getPayerUserId(), uid))
                 .sorted(Comparator.comparing(FundPaymentDO::getPaidAt).thenComparing(FundPaymentDO::getId)).collect(Collectors.toList());
         return pageRows(pays, q, pageNo, pageSize);
@@ -99,7 +101,7 @@ public class FundStatsService {
 
     public String myExport(Map<String, Object> q) {
         Long uid = needLogin();
-        List<FundPaymentDO> pays = paymentMapper.selectList(null).stream()
+        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())).stream()
                 .filter(p -> FundConstants.SOURCE_PERSONAL.equals(p.getSourceType()) && Objects.equals(p.getPayerUserId(), uid))
                 .sorted(Comparator.comparing(FundPaymentDO::getPaidAt).thenComparing(FundPaymentDO::getId)).collect(Collectors.toList());
         List<Map<String, Object>> rows = filterRows(pays, q, true);
@@ -121,7 +123,7 @@ public class FundStatsService {
     public PageResult<Map<String, Object>> advancePage(Map<String, Object> q, Integer pageNo, Integer pageSize) {
         Long uid = needLogin();
         boolean all = support.hasPerm(uid, FundConstants.PERM_ADVANCE_QUERY) || support.allFinance(uid);
-        List<FundPaymentDO> pays = paymentMapper.selectList(null).stream()
+        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())).stream()
                 .filter(p -> all || Objects.equals(p.getPayerUserId(), uid))
                 .sorted(Comparator.comparing(FundPaymentDO::getPaidAt).thenComparing(FundPaymentDO::getId)).collect(Collectors.toList());
         if (!all && q != null) q.remove("memberId");
@@ -131,7 +133,7 @@ public class FundStatsService {
     public String advanceExport(Map<String, Object> q) {
         Long uid = needLogin();
         support.requirePerm(FundConstants.PERM_STATS_EXPORT);
-        List<FundPaymentDO> pays = paymentMapper.selectList(null).stream()
+        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())).stream()
                 .sorted(Comparator.comparing(FundPaymentDO::getPaidAt).thenComparing(FundPaymentDO::getId)).collect(Collectors.toList());
         List<Map<String, Object>> rows = filterRows(pays, q, false);
         StringBuilder sb = new StringBuilder("\uFEFF");
@@ -154,7 +156,7 @@ public class FundStatsService {
     public Map<String, Object> advanceGet(Long paymentId) {
         Long uid = needLogin();
         if (paymentId == null) throw exception(FUND_PARAM_INVALID);
-        FundPaymentDO p = paymentMapper.selectById(paymentId);
+        FundPaymentDO p = paymentMapper.selectByIdAndTenant(paymentId, support.loginTenantId());
         if (p == null) throw exception(FUND_PAYMENT_NOT_EXISTS);
         if (!support.allFinance(uid) && !Objects.equals(p.getPayerUserId(), uid)
                 && !support.hasPerm(uid, FundConstants.PERM_ADVANCE_QUERY)) {
@@ -215,7 +217,7 @@ public class FundStatsService {
     }
 
     private Map<String, Object> row(FundPaymentDO p) {
-        FundPurchaseDO purchase = purchaseMapper.selectById(p.getPurchaseId());
+        FundPurchaseDO purchase = purchaseMapper.selectByIdAndTenant(p.getPurchaseId(), support.loginTenantId());
         ProcurementApplicationDO app = applicationMapper.selectById(p.getApplicationId());
         Map<String, Object> m = purchaseService.paymentRow(p, purchase, app, null);
         // A1 §6.1：每行 returnId = 该 payer 的 pendingConfirmReturnId（有效头仅唯一时给出）
@@ -227,7 +229,7 @@ public class FundStatsService {
 
     /** 有效待确认头：状态 ∈ {PENDING_CONFIRM, PARTIAL_CONFIRM, OBJECTED} 且 header pendingConfirm>0（按 A1 §6.1）。 */
     private List<FundRepaymentDO> pendingConfirmHeads(Long payerUserId) {
-        return repaymentMapper.selectList(null).stream()
+        return repaymentMapper.selectList(new LambdaQueryWrapper<FundRepaymentDO>().eq(FundRepaymentDO::getTenantId, support.loginTenantId())).stream()
                 .filter(h -> Objects.equals(h.getPayerUserId(), payerUserId)
                         && (FundConstants.PENDING_CONFIRM.equals(h.getStatus())
                         || FundConstants.PARTIAL_CONFIRM.equals(h.getStatus())
@@ -239,26 +241,26 @@ public class FundStatsService {
     /** header pendingConfirm = Σ item pending_i（open_i − conflict_i），conflict_i 按 A1 §4.1 FIFO（repayment_id,item.id）。 */
     private BigDecimal headerPendingConfirm(FundRepaymentDO h) {
         List<FundRepaymentItemDO> items = repaymentItemMapper.selectList(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>()
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                         .eq(FundRepaymentItemDO::getRepaymentId, h.getId()));
         Map<Long, List<FundRepaymentItemDO>> byPayment = new LinkedHashMap<>();
         for (FundRepaymentItemDO it : items) byPayment.computeIfAbsent(it.getPaymentId(), k -> new ArrayList<>()).add(it);
         BigDecimal sum = BigDecimal.ZERO;
         for (Map.Entry<Long, List<FundRepaymentItemDO>> e : byPayment.entrySet()) {
             Long pid = e.getKey();
-            FundPaymentDO pay = paymentMapper.selectById(pid);
+            FundPaymentDO pay = paymentMapper.selectByIdAndTenant(pid, support.loginTenantId());
             if (pay == null) continue;
             BigDecimal eff = FundSupport.maxZero(FundSupport.nz(pay.getAmount()).subtract(FundSupport.nz(pay.getReversedAmount())));
-            BigDecimal rf = FundSupport.maxZero(FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(pid)));
+            BigDecimal rf = FundSupport.maxZero(FundSupport.nz(queryMapper.sumRefundEffectiveByPayment(pid, support.loginTenantId())));
             BigDecimal net = FundSupport.maxZero(eff.subtract(rf));
-            BigDecimal c = FundSupport.maxZero(FundSupport.nz(queryMapper.sumConfirmedByPayment(pid)));
+            BigDecimal c = FundSupport.maxZero(FundSupport.nz(queryMapper.sumConfirmedByPayment(pid, support.loginTenantId())));
             BigDecimal u = FundSupport.maxZero(net.subtract(c));
-            BigDecimal f = FundSupport.maxZero(FundSupport.nz(queryMapper.sumOpenByPayment(pid)));
+            BigDecimal f = FundSupport.maxZero(FundSupport.nz(queryMapper.sumOpenByPayment(pid, support.loginTenantId())));
             BigDecimal d = FundSupport.maxZero(f.subtract(u));
             Map<Long, BigDecimal> conflicts;
             if (d.compareTo(BigDecimal.ZERO) > 0) {
                 List<FundRepaymentItemDO> all = repaymentItemMapper.selectList(
-                        new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>()
+                        new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId())
                                 .eq(FundRepaymentItemDO::getPaymentId, pid)
                                 .orderByAsc(FundRepaymentItemDO::getRepaymentId).orderByAsc(FundRepaymentItemDO::getId));
                 conflicts = FundConflicts.conflictsByItem(all, d);
@@ -526,14 +528,14 @@ public class FundStatsService {
 
     private StatsData load() {
         StatsData d = new StatsData();
-        d.payments = paymentMapper.selectList(null);
-        d.refundItems = refundItemMapper.selectList(null);
-        d.refunds = refundMapper.selectList(null);
-        d.ledger = ledgerMapper.selectList(null);
-        d.repaymentItems = repaymentItemMapper.selectList(null);
-        d.repayments = repaymentMapper.selectList(null);
-        d.returnItems = returnItemMapper.selectList(null);
-        d.returns = returnMapper.selectList(null);
+        d.payments = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId()));
+        d.refundItems = refundItemMapper.selectList(new LambdaQueryWrapper<FundRefundItemDO>().eq(FundRefundItemDO::getTenantId, support.loginTenantId()));
+        d.refunds = refundMapper.selectList(new LambdaQueryWrapper<FundRefundDO>().eq(FundRefundDO::getTenantId, support.loginTenantId()));
+        d.ledger = ledgerMapper.selectList(new LambdaQueryWrapper<FundLedgerDO>().eq(FundLedgerDO::getTenantId, support.loginTenantId()));
+        d.repaymentItems = repaymentItemMapper.selectList(new LambdaQueryWrapper<FundRepaymentItemDO>().eq(FundRepaymentItemDO::getTenantId, support.loginTenantId()));
+        d.repayments = repaymentMapper.selectList(new LambdaQueryWrapper<FundRepaymentDO>().eq(FundRepaymentDO::getTenantId, support.loginTenantId()));
+        d.returnItems = returnItemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>().eq(FundReceivableReturnItemDO::getTenantId, support.loginTenantId()));
+        d.returns = returnMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnDO>().eq(FundReceivableReturnDO::getTenantId, support.loginTenantId()));
         for (ProcurementApplicationDO a : applicationMapper.selectList(null)) d.apps.put(a.getId(), a);
         for (FundPaymentDO p : d.payments) if (p.getPayerDeptId() != null) d.deptNames.put(String.valueOf(p.getPayerDeptId()), p.getPayerDeptName());
         d.ledger.sort(Comparator.comparing(FundLedgerDO::getOperateTime, Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(FundLedgerDO::getId));
