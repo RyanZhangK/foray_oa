@@ -45,6 +45,11 @@ sed '/^-- DOWN/,$d' sql/mysql/foray_attendance_rule_grades.sql | \
 `--default-character-set=utf8mb4` 不能省，否则中文注释会被写成乱码。完整 UP → DOWN → 再 UP 与失败回滚流程
 见 [`docs/release-verification.md`](../../../docs/release-verification.md)。
 
+`foray_attendance_week_team_menu.sql` 的边界：已存在同权限有效 3043 时跳过并保留原行与授权；3043 被其它权限/已删除
+占用、或同权限码已挂在其它有效菜单下时，UP 会 `SIGNAL 45000` 显式中止（不覆盖、不重复插入）。DOWN 只删除带归属标记
+`creator='foray_attendance_week_team_menu_migration'` 的 3043 及其角色关联，init 预存的 `creator='system'` 菜单
+与全部授权无损；重复 UP/DOWN 都是幂等的。本迁移只定义权限，不向任何角色授权。
+
 ## 与 sql/mysql/ 的关系
 
 本目录中的 7 个 `foray_*.sql` 是 `sql/mysql/` 同名脚本的**逐字副本**，供 `docker compose` 一键起库使用；

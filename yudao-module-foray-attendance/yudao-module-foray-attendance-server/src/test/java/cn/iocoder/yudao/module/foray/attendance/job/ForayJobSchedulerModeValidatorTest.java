@@ -23,9 +23,10 @@ class ForayJobSchedulerModeValidatorTest {
     }
 
     @Test
-    @DisplayName("启用 XXL-Job 时令牌为空或示例占位：启动校验失败")
+    @DisplayName("启用 XXL-Job 时令牌为空、示例占位或历史公开默认值：启动校验失败")
     void xxlEnabledRequiresRealAccessToken() {
-        for (String token : new String[]{null, "", "   ", "change-me-xxl-token", "change_me_token"}) {
+        for (String token : new String[]{null, "", "   ", "change-me-xxl-token", "change_me_token",
+                "default_synthetic_token", "default-synthetic-token"}) {
             IllegalStateException ex = assertThrows(IllegalStateException.class,
                     () -> ForayJobSchedulerModeValidator.validateXxlAccessToken(true, token));
             assertTrue(ex.getMessage().contains("FORAY_XXL_JOB_ACCESS_TOKEN"), ex.getMessage());

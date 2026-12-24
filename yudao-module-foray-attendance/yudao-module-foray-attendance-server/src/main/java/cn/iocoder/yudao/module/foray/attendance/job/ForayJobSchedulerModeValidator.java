@@ -57,9 +57,10 @@ public class ForayJobSchedulerModeValidator implements InitializingBean {
             return;
         }
         String token = accessToken == null ? "" : accessToken.trim();
-        if (token.isEmpty() || token.startsWith("change-me") || token.startsWith("change_me")) {
+        if (token.isEmpty() || token.startsWith("change-me") || token.startsWith("change_me")
+                || token.startsWith("default_") || token.startsWith("default-")) {
             throw new IllegalStateException("启用 XXL-Job 时必须通过 FORAY_XXL_JOB_ACCESS_TOKEN（xxl.job.accessToken）"
-                    + "配置非空且非示例占位的通讯令牌。");
+                    + "配置非空、非示例占位且非上游历史公开默认值的通讯令牌。");
         }
     }
 
