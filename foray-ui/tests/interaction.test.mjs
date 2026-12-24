@@ -1353,3 +1353,427 @@ test('18 消息：分类/已读筛选、标为已读失败重试与状态刷新�
   assert.ok(await hasText(page, 'article', '请假审批结果'))
   assertNoPageErrors(page)
 })
+
+
+/* ───────────────────────── A #17 前端体验（t6）：热力图 / 资金 / 采购 / 主题 / 打印 / 触控 ───────────────────────── */
+
+function shiftDate(iso, days) {
+  return new Date(new Date(`${iso}T00:00:00Z`).getTime() + days * 86400000).toISOString().slice(0, 10)
+}
+
+function heatmapDay(date, overrides = {}) {
+  return {
+    date,
+    weekday: 1,
+    actualMinutes: 120,
+    effectiveMinutes: 120,
+    effectiveSeconds: 7200,
+    level: 2,
+    punchCount: 2,
+    status: 'PRESENT',
+    hasLeave: false,
+    hasCorrection: false,
+    hasException: false,
+    restDay: false,
+    settled: false,
+    dataSource: 'REALTIME',
+    firstCheckInAt: `${date} 09:00:00`,
+    lastCheckOutAt: `${date} 11:00:00`,
+    realtimeEffectiveSeconds: 7200,
+    reconciled: null,
+    ...overrides,
+  }
+}
+
+async function statsText(page) {
+  return page.eval(`(document.querySelector('.hm-stats')?.innerText || '').replace(/\\s+/g, ' ')`)
+}
+
+function heatmapSummary(overrides = {}) {
+  return {
+    attendanceDays: 3,
+    effectiveSeconds: 28800,
+    effectiveMinutes: 480,
+    actualMinutes: 500,
+    currentStreak: 2,
+    currentStreakEndDate: TODAY,
+    longestStreak: 5,
+    averageDailyMinutes: 160,
+    qualifiedWeeks: 1,
+    settledWeeks: 1,
+    unsettledWeeks: 1,
+    unfinishedWeeks: 0,
+    leaveDays: 0,
+    month: TODAY.slice(0, 7),
+    monthAttendanceDays: 2,
+    monthEffectiveSeconds: 18000,
+    monthEffectiveMinutes: 300,
+    ...overrides,
+  }
+}
+
+function heatmapResp(startDate, endDate, overrides = {}) {
+  return {
+    startDate,
+    endDate,
+    today: TODAY,
+    timezone: 'Asia/Shanghai',
+    userId: 7,
+    dataSource: 'REALTIME',
+    membership: { status: 'ACTIVE', joinedAt: '2026-01-01', leftAt: null, source: 'AUDIT' },
+    dataQuality: { degradedWeeks: [], realtimeDiffDates: [] },
+    summary: heatmapSummary(),
+    days: [heatmapDay(TODAY, { hasException: true, status: 'EXCEPTION', lastCheckOutAt: null }), heatmapDay(shiftDate(TODAY, -1), { restDay: true, status: 'REST_DAY', effectiveMinutes: 0, effectiveSeconds: 0, level: 0, punchCount: 0, firstCheckInAt: null, lastCheckOutAt: null, actualMinutes: 0 }), heatmapDay(shiftDate(TODAY, -2), { level: 3, effectiveMinutes: 240, effectiveSeconds: 14400 })],
+    ...overrides,
+  }
+}
+
+function registerHeatmapRoutes(mock, handler) {
+  mock.on('GET', '/foray/attendance/heatmap/members', () => ({
+    data: [{ userId: 7, nickname: '陈小北', deptId: 10, deptName: '研发部', userStatus: 0, self: true }],
+  }))
+  mock.on('GET', '/foray/attendance/heatmap/my', (req) => {
+    const startDate = req.query.startDate || shiftDate(TODAY, -90)
+    const endDate = req.query.endDate || TODAY
+    return handler ? handler(req, startDate, endDate) : { data: heatmapResp(startDate, endDate) }
+  })
+  mock.on('GET', '/foray/attendance/day/detail', (req) => ({
+    data: {
+      ...heatmapDay(req.query.date || TODAY),
+      today: TODAY,
+      timezone: 'Asia/Shanghai',
+      week: {
+        weekStartDate: MONDAY,
+        weekEndDate: WEEK_END,
+        settled: false,
+        dataSource: 'REALTIME',
+        calculationVersion: null,
+        settledAt: null,
+      },
+      membership: { status: 'ACTIVE', joinedAt: '2026-01-01', leftAt: null, source: 'AUDIT' },
+      punches: [],
+      sessions: [],
+      leaves: [],
+      corrections: [],
+      exceptions: [],
+      exception: null,
+    },
+  }))
+}
+
+function dispatchDataChanged(mock, domain, nonce) {
+  return h.page.eval(
+    `window.dispatchEvent(new CustomEvent('foray:data-changed', { detail: ${JSON.stringify({ domain, at: Date.now(), reason: 'mutation', source: 'test', nonce })} }))`,
+  )
+}
+
+test('A17 热力图：365天/本年/指定年/自定义范围、独立日均、未签退与休息日标记、悬停摘要、无障碍', async () => {
+  const { mock, page } = h
+  registerHeatmapRoutes(mock)
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(() => hasText(page, null, '日均有效工时'), { label: '独立日均指标' })
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 3 天'), { label: '统计区数据' })
+  assert.ok(await hasText(page, null, '2h 40m'), '日均按独立指标显示')
+  const firstCall = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+  assert.equal(firstCall.query.startDate, shiftDate(TODAY, -90), '默认近 13 周')
+  assert.equal(firstCall.query.endDate, TODAY)
+
+  // 未签退独立标记 + 休息日类 + aria 摘要含首签/末签/打卡次数
+  const todayCell = `.hgrid button[data-date="${TODAY}"]`
+  assert.equal(await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.querySelector('.hcell__mark')?.textContent`), '未')
+  assert.ok(await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.classList.contains('hcell--open')`))
+  const todayAria = await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.getAttribute('aria-label')`)
+  assert.ok(todayAria.includes('首次签到 09:00') && todayAria.includes('无最后签退') && todayAria.includes('打卡 2 次'), todayAria)
+  const restCell = `.hgrid button[data-date="${shiftDate(TODAY, -1)}"]`
+  assert.ok(await page.eval(`document.querySelector(${JSON.stringify(restCell)})?.classList.contains('hcell--rest')`), '休息日有独立类')
+
+  // 悬停/聚焦摘要层
+  await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.focus()`)
+  const tipText = async () => page.eval(`document.querySelector('.hm-tip')?.innerText || ''`)
+  await waitUntil(async () => (await tipText()).includes(TODAY), { label: '悬停摘要出现' })
+  assert.ok((await tipText()).includes('首签 09:00'))
+  assert.ok((await tipText()).includes('末签 —'))
+  assert.ok((await tipText()).includes('未签退'))
+  await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.blur()`)
+
+  // 近 365 天
+  await click(page, null, '近 365 天')
+  await waitUntil(() => {
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    return c.query.startDate === shiftDate(TODAY, -365) && c.query.endDate === TODAY
+  }, { label: '近 365 天请求' })
+
+  // 本年
+  await click(page, null, '本年')
+  await waitUntil(() => {
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    return c.query.startDate === `${TODAY.slice(0, 4)}-01-01` && c.query.endDate === `${TODAY.slice(0, 4)}-12-31`
+  }, { label: '本年请求' })
+
+  // 指定年（通过年份面板选上一个年度）
+  const lastYear = String(Number(TODAY.slice(0, 4)) - 1)
+  await click(page, null, '指定年')
+  await waitVisible(page, '.hm-month')
+  await page.click('.hm-month')
+  await waitUntil(() => page.eval(`Array.from(document.querySelectorAll('.el-year-table td, .el-year-table .el-date-table-cell')).some((el) => (el.textContent || '').trim() === ${JSON.stringify(lastYear)})`), { label: '年份面板' })
+  await page.eval(`(() => { const el = Array.from(document.querySelectorAll('.el-year-table td, .el-year-table .el-date-table-cell')).find((n) => (n.textContent || '').trim() === ${JSON.stringify(lastYear)}); el?.click() })()`)
+  await waitUntil(() => {
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    return c.query.startDate === `${lastYear}-01-01` && c.query.endDate === `${lastYear}-12-31`
+  }, { label: '指定年请求' })
+
+  // 自定义：默认近 30 天，并可通过日期面板改选
+  await click(page, null, '自定义')
+  await waitUntil(() => {
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    return c.query.startDate === shiftDate(TODAY, -29) && c.query.endDate === TODAY
+  }, { label: '自定义默认范围' })
+  await page.click('.hm-daterange')
+  await waitUntil(() => page.eval(`!!document.querySelector('.el-picker-panel')`), { label: '日期面板' })
+  const pickDay = (day) => page.eval(`(() => {
+    const cells = Array.from(document.querySelectorAll('.el-picker-panel .el-date-table td.available:not(.prev-month):not(.next-month)'))
+      .filter((td) => td.getBoundingClientRect().width > 0 && (td.textContent || '').trim() === ${JSON.stringify(day)});
+    const el = cells[0];
+    if (!el) return false;
+    el.click();
+    return true;
+  })()`)
+  const todayDay = Number(TODAY.slice(8, 10))
+  if (todayDay > 5) {
+    assert.ok(await pickDay('1'), '选择开始日')
+    await sleep(150)
+    assert.ok(await pickDay('5'), '选择结束日')
+    await sleep(400)
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    assert.ok(c.query.startDate.endsWith('-01'), `自定义开始日生效：${c.query.startDate}`)
+    assert.ok(c.query.endDate.endsWith('-05'), `自定义结束日生效：${c.query.endDate}`)
+    assert.ok(c.query.startDate <= c.query.endDate, '自定义结束日不早于开始日')
+  }
+  assertNoPageErrors(page)
+})
+
+test('A17 热力图：身份不可用不冒充权威零；打印媒体下只剩打印版；悬停提示说明不确定', async () => {
+  const { mock, page } = h
+  registerHeatmapRoutes(mock, (_req, startDate, endDate) => ({
+    data: heatmapResp(startDate, endDate, {
+      membership: { status: 'UNKNOWN', joinedAt: null, leftAt: null, source: 'UNAVAILABLE' },
+      summary: heatmapSummary({ attendanceDays: 0, effectiveMinutes: 0, averageDailyMinutes: 0, currentStreak: 0, longestStreak: 0, qualifiedWeeks: 0, monthAttendanceDays: 0, monthEffectiveMinutes: 0 }),
+      days: [heatmapDay(TODAY, { status: 'NO_DATA', dataSource: 'NONE', effectiveMinutes: 0, effectiveSeconds: 0, level: 0, punchCount: 0, firstCheckInAt: null, lastCheckOutAt: null, actualMinutes: 0, hasException: false })],
+    }),
+  }))
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(() => hasText(page, null, '成员身份信息暂不可用'), { label: '降级提示' })
+  assert.ok(await hasText(page, null, '标「?」的日期不是确定的无出勤记录'), '说明不是确定无记录')
+  const degradedStats = await statsText(page)
+  assert.ok(degradedStats.includes('—'), `降级零值显示为破折号而非 0：${degradedStats}`)
+  assert.ok(!degradedStats.includes('0 天'), `不确定零值不显示 0 天：${degradedStats}`)
+  const cell = `.hgrid button[data-date="${TODAY}"]`
+  assert.equal(await page.eval(`document.querySelector(${JSON.stringify(cell)})?.querySelector('.hcell__mark')?.textContent`), '?')
+  assert.ok(await page.eval(`document.querySelector(${JSON.stringify(cell)})?.classList.contains('hcell--unknown')`))
+  assert.ok((await page.eval(`document.querySelector(${JSON.stringify(cell)})?.getAttribute('aria-label')`)).includes('数据可能不完整'))
+  await page.eval(`document.querySelector(${JSON.stringify(cell)})?.focus()`)
+  await waitUntil(async () => ((await page.eval(`document.querySelector('.hm-tip')?.innerText || ''`)).includes('不是确定的无记录')), { label: '悬停降级说明' })
+
+  // 打印媒体：打印版出现，操作条与悬停层隐藏，打印表含标记列与降级说明
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  await sleep(150)
+  const printState = await page.eval(`(() => {
+    const pick = (sel) => document.querySelector(sel);
+    const display = (el) => el ? getComputedStyle(el).display : 'missing';
+    return {
+      printBlock: display(pick('.hm-print')),
+      actionsHidden: display(pick('.hm-actions')),
+      tipHidden: display(pick('.hm-tip')),
+      tableText: (pick('.hm-print')?.innerText || '').replace(/\\\\s+/g, ' '),
+    };
+  })()`)
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  assert.notEqual(printState.printBlock, 'none', '打印版可见')
+  assert.equal(printState.actionsHidden, 'none', '操作条打印隐藏')
+  assert.equal(printState.tipHidden, 'none', '悬停层打印隐藏')
+  assert.ok(printState.tableText.includes('标记'), '打印表含标记列')
+  assert.ok(printState.tableText.includes('身份不可用') || printState.tableText.includes('成员身份信息暂不可用'), '打印含降级说明')
+  assertNoPageErrors(page)
+})
+
+test('A17 热力图：写后刷新旧响应不覆盖新数据；同条件刷新失败保留旧值可重试', async () => {
+  const { mock, page } = h
+  let mode = 'first'
+  const calls = () => mock.calls('GET', '/foray/attendance/heatmap/my')
+  registerHeatmapRoutes(mock, async (_req, startDate, endDate) => {
+    if (mode === 'first') {
+      return { data: heatmapResp(startDate, endDate, { summary: heatmapSummary({ attendanceDays: 2, effectiveMinutes: 120, averageDailyMinutes: 60 }) }) }
+    }
+    if (mode === 'old') {
+      await sleep(1200)
+      return { data: heatmapResp(startDate, endDate, { summary: heatmapSummary({ attendanceDays: 1, effectiveMinutes: 60, averageDailyMinutes: 60 }) }) }
+    }
+    if (mode === 'new') {
+      return { data: heatmapResp(startDate, endDate, { summary: heatmapSummary({ attendanceDays: 5, effectiveMinutes: 300, averageDailyMinutes: 60 }) }) }
+    }
+    if (mode === 'fail') return { error: { code: 500, msg: '服务暂时不可用' } }
+    return { data: heatmapResp(startDate, endDate, { summary: heatmapSummary({ attendanceDays: 6, effectiveMinutes: 360, averageDailyMinutes: 60 }) }) }
+  })
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 2 天'), { label: '首屏数据' })
+
+  // 第一次刷新被挂起（旧响应），第二次刷新先返回新值
+  mode = 'old'
+  await dispatchDataChanged(mock, 'attendance', 'heat-old')
+  await waitUntil(() => calls().length >= 2, { label: '旧请求发出' })
+  mode = 'new'
+  await dispatchDataChanged(mock, 'attendance', 'heat-new')
+  await waitUntil(() => calls().length >= 3, { label: '新请求发出' })
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 5 天'), { label: '新数据落盘' })
+  await sleep(1400)
+  assert.ok((await statsText(page)).includes('出勤天数 5 天'), '旧响应晚到不覆盖新数据')
+  assert.ok(!(await statsText(page)).includes('出勤天数 1 天'), '旧响应被丢弃')
+
+  // 同条件刷新失败：保留旧值 + 可重试提示
+  mode = 'fail'
+  await dispatchDataChanged(mock, 'attendance', 'heat-fail')
+  await waitUntil(() => hasText(page, null, '更新失败，当前显示的是上次数据。'), { label: '刷新失败提示' })
+  assert.ok((await statsText(page)).includes('出勤天数 5 天'), '刷新失败保留旧值')
+  mode = 'recovered'
+  await click(page, null, '重试')
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 6 天'), { label: '重试后新数据' })
+  assert.ok(!(await hasText(page, null, '更新失败，当前显示的是上次数据。')), '重试成功后提示消失')
+  assertNoPageErrors(page)
+})
+
+test('A17 资金：错误文案不泄露技术细节可重试；写后事件触发重载；打印头与触控换行', async () => {
+  const { mock, page } = h
+  let fail = true
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => fail
+    ? { error: { code: 500, msg: 'HTTP 500 /foray/internal exception at backend' } }
+    : { data: { pendingReturnAmount: 100, unsettledCount: 1, pendingConfirmAmount: 0, pendingConfirmCount: 0, confirmedReturnedAmount: 0, netAdvance: 100, disputedAmount: 0, refundTotal: 0, repaidAmount: 0 } })
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  await openAs(page, '/procurement?tab=advances')
+  await waitUntil(() => hasText(page, null, '资金信息没取到'), { label: '资金失败提示' })
+  const errTextAll = await page.eval(`document.querySelector('.err')?.innerText || ''`)
+  assert.ok(errTextAll.includes('服务暂时不可用') || errTextAll.includes('操作失败'), `归一化错误文案：${errTextAll}`)
+  assert.ok(!/foray|HTTP 500|exception|backend/.test(errTextAll), `不泄露技术细节：${errTextAll}`)
+  fail = false
+  await click(page, null, '重试')
+  await waitUntil(() => hasText(page, null, '待归还'), { label: '重试后资金概览' })
+  assert.ok((await mock.calls('GET', '/foray/procurement/advance/my-summary')).length >= 2, '重试重新请求')
+  const before = mock.calls('GET', '/foray/procurement/advance/my-summary').length
+  await dispatchDataChanged(mock, 'finance', 'fin-refresh')
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/advance/my-summary').length > before, { label: '写后刷新资金页' })
+
+  // 390px 视口：分段控件换行、命中高度 ≥44、页面不横向溢出
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+  await sleep(300)
+  const mobile = await page.eval(`(() => {
+    const segItems = Array.from(document.querySelectorAll('.finance__bar .seg__item')).filter((el) => el.getBoundingClientRect().width > 0);
+    const heights = segItems.map((el) => el.getBoundingClientRect().height);
+    return {
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      minHeight: heights.length ? Math.min(...heights) : 0,
+      count: segItems.length,
+    };
+  })()`)
+  assert.ok(mobile.count >= 3, '分段控件有选项')
+  assert.ok(mobile.minHeight >= 44, `分段控件命中高度 ≥44，实际 ${mobile.minHeight}`)
+  assert.ok(mobile.overflow <= 1, `390px 无横向溢出，实际 ${mobile.overflow}`)
+  // 打印媒体：打印头可见、操作条隐藏
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  await sleep(150)
+  const printState = await page.eval(`(() => {
+    const head = Array.from(document.querySelectorAll('.print-only')).find((el) => getComputedStyle(el).display !== 'none');
+    const bar = document.querySelector('.finance__bar');
+    return { headText: (head?.innerText || '').replace(/\\\\s+/g, ' '), barDisplay: bar ? getComputedStyle(bar).display : 'missing' };
+  })()`)
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  assert.ok(printState.headText.includes('我的垫付'), '打印头显示标题')
+  assert.equal(printState.barDisplay, 'none', '打印隐藏操作条')
+  assertNoPageErrors(page)
+})
+
+test('A17 采购：详情打印调用与打印态、错误文案归一化；主题切换持久化', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/application/page', () => ({
+    data: {
+      list: [{ id: 55, applicationNo: 'PO-001', totalAmount: 0, businessStatus: 1, createTime: '2026-12-19 10:00:00' }],
+      total: 1,
+    },
+  }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 1, inFlightCount: 1, approvedCount: 0, approvedAmount: 0, statusCounts: [] },
+  }))
+  mock.on('GET', '/foray/procurement/application/get', () => ({
+    data: {
+      id: 55,
+      applicationNo: 'PO-001',
+      season: '2026',
+      category1: '',
+      businessStatus: 1,
+      totalAmount: 0,
+      items: [],
+      invoices: [],
+      createTime: '2026-12-19 10:00:00',
+      startUserId: 7,
+      remark: '',
+    },
+  }))
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [{ id: 7, nickname: '陈小北' }] }))
+  await openAs(page, '/procurement?id=55')
+  await waitUntil(() => hasText(page, null, 'PO-001'), { label: '采购详情打开' })
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  await page.eval(`window.__printHadClass = null; window.__printCalled = false; window.__printHeadDisplay = null; window.print = () => { window.__printCalled = true; window.__printHadClass = document.documentElement.classList.contains('print-detail'); const head = document.querySelector('.print-only'); window.__printHeadDisplay = head ? getComputedStyle(head).display : 'missing'; }`)
+  await page.eval(`Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('打印申请单'))?.click()`)
+  await waitUntil(() => page.eval('window.__printCalled === true'), { label: '调用打印' })
+  assert.equal(await page.eval('window.__printHadClass'), true, '打印期间带 print-detail 类以隐藏壳层')
+  assert.notEqual(await page.eval('window.__printHeadDisplay'), 'none', '打印期间打印头部可见')
+  const printHeadText = await page.eval(`(document.querySelector('.print-only')?.innerText || '').replace(/\\s+/g, ' ')`)
+  assert.ok(printHeadText.includes('采购申请单'), '打印标题')
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  await page.eval(`document.querySelector('.el-overlay')?.click()`)
+
+  // 主题切换：DPR 数据落地并恢复
+  const themeResult = await page.eval(`(async () => {
+    const before = document.documentElement.getAttribute('data-theme');
+    const btn = document.querySelector('.theme-switch__trigger');
+    if (!btn) return { skipped: true, before };
+    btn.click();
+    await new Promise((r) => setTimeout(r, 100));
+    const opts = Array.from(document.querySelectorAll('.theme-switch__item'));
+    const target = opts.find((el) => (el.textContent || '').trim() === '浅色');
+    if (!target) return { skipped: true, before };
+    target.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const after = document.documentElement.getAttribute('data-theme');
+    const stored = localStorage.getItem('foray:theme') || localStorage.getItem('foray-theme') || '';
+    return { before, after, stored };
+  })()`)
+  if (!themeResult.skipped) {
+    assert.notEqual(themeResult.after, themeResult.before, '主题切换改变 data-theme')
+    assert.ok(themeResult.stored, '主题写入本地存储')
+  }
+  assertNoPageErrors(page)
+})
+
+test('A17 触控：320px 视口资金分段控件换行且无横向溢出', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({
+    data: { pendingReturnAmount: 100, unsettledCount: 1, pendingConfirmAmount: 0, pendingConfirmCount: 0, confirmedReturnedAmount: 0, netAdvance: 100, disputedAmount: 0, refundTotal: 0, repaidAmount: 0 },
+  }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  await openAs(page, '/procurement?tab=advances')
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 720, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+  await sleep(300)
+  const state = await page.eval(`(() => {
+    const seg = document.querySelector('.finance__bar .seg');
+    const rects = Array.from(seg?.querySelectorAll('.seg__item') || []).map((el) => el.getBoundingClientRect());
+    const rows = new Set(rects.map((r) => Math.round(r.top)));
+    return { overflow: document.documentElement.scrollWidth - window.innerWidth, rows: rows.size, items: rects.length, flexWrap: seg ? getComputedStyle(seg).flexWrap : '' };
+  })()`)
+  await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  assert.ok(state.items >= 3)
+  assert.equal(state.flexWrap, 'wrap', '分段控件允许换行而非横向撑破')
+  assert.ok(state.overflow <= 1, `320px 无横向溢出，实际 ${state.overflow}`)
+  assertNoPageErrors(page)
+})

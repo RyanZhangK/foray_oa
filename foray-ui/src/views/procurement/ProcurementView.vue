@@ -630,7 +630,7 @@ function onFilter(value: string | number) {
         <li class="summary__item">
           <span class="summary__label">待我审批</span>
           <span class="summary__value">{{ countText(todoTotal) }}</span>
-          <span class="summary__hint">{{ todoError ? '待办没取到' : '本人采购待办（todo-page，限采购流程）' }}</span>
+          <span class="summary__hint">{{ todoError ? '待办没取到' : '本人采购待办（仅采购流程）' }}</span>
         </li>
         <li class="summary__item">
           <span class="summary__label">在途</span>

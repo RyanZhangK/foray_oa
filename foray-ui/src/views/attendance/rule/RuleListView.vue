@@ -11,6 +11,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { deleteRuleApi, getRuleListApi, type RuleVO } from '@/api/attendance'
 import { ApiError } from '@/api/request'
+import { toUserMessage } from '@/utils/error'
 import { DsBentoCard, DsEmptyState, DsPageHeader, DsStatusTag, type StatusTone } from '@/components/ds'
 import RuleEffectPreview from './RuleEffectPreview.vue'
 import RuleDrawer from './RuleDrawer.vue'
@@ -45,7 +46,7 @@ async function load() {
     const data = await getRuleListApi()
     if (!Array.isArray(data)) {
       rules.value = []
-      errorMessage.value = '列表接口返回的结构不对：期望一个数组。后端可能还是旧版本。'
+      errorMessage.value = '档位列表暂时读不出来，请稍后点「重新获取」再试。'
       return
     }
     rules.value = data
@@ -60,13 +61,13 @@ async function load() {
 function friendlyError(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 404 || error.code === 404 || error.status === 501) {
-      return '后端还没提供档位接口。接口上线后点「重新获取」。'
+      return '档位信息暂时看不了，请稍后点「重新获取」再试。'
     }
     if (error.code === 403 || error.status === 403) {
-      return '当前账号没有查看档位的权限，找管理员开通 foray:attendance:rule:query。'
+      return '当前账号没有查看档位的权限，请联系管理员开通。'
     }
   }
-  return error instanceof Error && error.message ? error.message : '请求没有完成，稍后再试。'
+  return toUserMessage(error)
 }
 
 function openCreate() {
@@ -88,7 +89,7 @@ async function remove(rule: RuleVO) {
   try {
     // 档位用中文名（gradeLabel），同时把键放在括号里：中文名认人，键认库，两者都在才不至于删错
     await ElMessageBox.confirm(
-      `删除「${rule.name}」（${gradeLabel(rule.grade)} · ${rule.grade}）？挂在它上面的人会回落到下一个命中的档；如果没人接得住，就回到后端的兜底阈值。`,
+      `删除「${rule.name}」（${gradeLabel(rule.grade)} · ${rule.grade}）？挂在它上面的人会回落到下一个命中的档；如果没人接得住，就回到系统默认的兜底要求。`,
       '删除档位',
       { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
     )
@@ -160,7 +161,7 @@ onMounted(() => {
         :description="
           rules.length
             ? '换一个筛选，或者新建一个档。'
-            : '所有人先按后端的兜底阈值算。建第一个档，把要求写到系统里。'
+            : '所有人先按系统默认的兜底要求算。建第一个档，把要求写到系统里。'
         "
         action-text="新建档位"
         @action="openCreate"

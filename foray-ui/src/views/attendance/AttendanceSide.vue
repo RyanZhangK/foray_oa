@@ -137,7 +137,7 @@ const leaveHint = computed(() =>
       <p v-else class="side__empty">
         {{
           dutyFailed
-            ? '这周的值日没取到：接口报错了，稍后重试。'
+            ? '这周的值日没取到，请稍后重试。'
             : '这周还没排值日。找生活委员在「值日」里补一下。'
         }}
       </p>
@@ -163,7 +163,7 @@ const leaveHint = computed(() =>
       <p v-else class="side__empty">
         {{
           leaveFailed
-            ? '请假记录没取到：接口报错了，稍后重试。'
+            ? '请假记录没取到，请稍后重试。'
             : '最近没有请假记录。需要请假时在审批里提交，通过后会自动落到这里。'
         }}
       </p>

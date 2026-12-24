@@ -3,7 +3,7 @@
  * 采购资金页（/procurement?tab=advances|finance|stats）
  * 资金写全部经 api/finance.ts 注入 Idempotency-Key；成功后重取列表/详情/统计。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DsSegmentedControl, type SegmentOption } from '@/components/ds'
@@ -42,6 +42,8 @@ import {
   type MyAdvanceSummary,
 } from '@/api/finance'
 import { formatAmount } from '@/utils/format'
+import { toUserMessage } from '@/utils/error'
+import { subscribeRefresh, todayShanghai } from '@/utils/refreshBus'
 import { useUserStore } from '@/stores/user'
 
 type TabKey = 'advances' | 'finance' | 'stats'
@@ -65,6 +67,10 @@ const VALID_STATUS = new Set(STATUS_FILTERS.map((o) => String(o.value)))
 
 const route = useRoute()
 const userStore = useUserStore()
+const printTitle = computed(() => (tab.value === 'advances' ? '我的垫付' : tab.value === 'finance' ? '资金台账' : '资金统计'))
+const printStatus = computed(
+  () => String(STATUS_FILTERS.find((option) => String(option.value) === status.value)?.label ?? '全部'),
+)
 const can = (perm: string) => userStore.hasPermission(perm)
 const tab = ref<TabKey>('advances')
 const status = ref('all')
@@ -103,7 +109,8 @@ const returnTarget = ref<FinanceRow | null>(null)
 const upload = ref<HTMLInputElement | null>(null)
 
 const isRepaymentList = computed(() => status.value === 'pending_confirm' || status.value === 'objected')
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+/** 统一错误文案：不把接口/堆栈/英文错误码直接透给用户（OA-17）。 */
+const errText = (e: unknown) => toUserMessage(e)
 
 function s(row: FinanceRow, key: string): string {
   const v = row[key]
@@ -153,54 +160,86 @@ function q(): Record<string, unknown> {
   return out
 }
 
-async function reload() {
-  loading.value = true
+/**
+ * 请求序号：写后刷新、显式事件、跨标签、轮询可能同时触发，只允许最后一次请求写入页面，
+ * 较早返回的过期响应直接丢弃（防乱序覆盖新数据）。
+ */
+let reloadSeq = 0
+let unsubscribeRefresh: (() => void) | null = null
+
+async function reload(options: { silent?: boolean } = {}) {
+  const seq = ++reloadSeq
+  const activeTab = tab.value
+  const listQuery = q()
+  const repaymentList = isRepaymentList.value
+  if (!options.silent) loading.value = true
   error.value = ''
   try {
-    if (tab.value === 'advances') {
-      summary.value = await getMyAdvanceSummaryApi()
-      if (isRepaymentList.value) {
+    if (activeTab === 'advances') {
+      const nextSummary = await getMyAdvanceSummaryApi()
+      let nextRows = rows.value
+      let nextRepayments = repayments.value
+      let nextTotal = total.value
+      if (repaymentList) {
         const p = await getRepaymentPageApi({ status: status.value, pageNo: pageNo.value, pageSize })
-        repayments.value = p.list ?? []
-        total.value = p.total ?? 0
+        nextRepayments = p.list ?? []
+        nextTotal = p.total ?? 0
       } else {
-        const p = await getMyAdvancePageApi(q())
-        rows.value = p.list ?? []
-        total.value = p.total ?? 0
+        const p = await getMyAdvancePageApi(listQuery)
+        nextRows = p.list ?? []
+        nextTotal = p.total ?? 0
       }
       const rp = can('foray:procurement:receivable:return:query')
         ? await getReceivableReturnPageApi({ pageNo: 1, pageSize: 20 })
         : await getReceivableReturnMyPageApi({ pageNo: 1, pageSize: 20 })
-      returns.value = rp.list ?? []
+      let nextDetail = repaymentDetail.value
+      let nextDetailError = ''
+      let detailFailed = false
       if (returnId.value) {
-        repaymentDetailError.value = ''
         try {
-          repaymentDetail.value = await getRepaymentApi(returnId.value)
-          repaymentDetailOpen.value = true
+          nextDetail = await getRepaymentApi(returnId.value)
         } catch (e) {
-          repaymentDetail.value = null
-          repaymentDetailError.value = errText(e)
+          nextDetail = null
+          nextDetailError = errText(e)
+          detailFailed = true
         }
       }
-    } else if (tab.value === 'finance') {
-      const p = await getAdvancePageApi(q())
+      if (seq !== reloadSeq) return
+      summary.value = nextSummary
+      rows.value = nextRows
+      repayments.value = nextRepayments
+      total.value = nextTotal
+      returns.value = rp.list ?? []
+      if (returnId.value) {
+        repaymentDetail.value = nextDetail
+        repaymentDetailError.value = nextDetailError
+        if (!detailFailed) repaymentDetailOpen.value = true
+      }
+    } else if (activeTab === 'finance') {
+      const p = await getAdvancePageApi(listQuery)
+      const rec = await getReconcilePageApi({ status: 'OPEN', pageNo: 1, pageSize: 20 })
+      const rp = await getReceivableReturnPageApi({ pageNo: 1, pageSize: 20 })
+      if (seq !== reloadSeq) return
       rows.value = p.list ?? []
       total.value = p.total ?? 0
-      const rec = await getReconcilePageApi({ status: 'OPEN', pageNo: 1, pageSize: 20 })
       reconciles.value = rec.list ?? []
-      const rp = await getReceivableReturnPageApi({ pageNo: 1, pageSize: 20 })
       returns.value = rp.list ?? []
     } else {
       const params = { startDate: undefined, endDate: undefined }
-      stats.value = await getStatsSummaryApi(params)
-      trend.value = await getStatsTrendApi(params)
-      breakdown.value = await getStatsBreakdownApi(params)
-      aging.value = await getStatsAgingApi(params)
+      const nextStats = await getStatsSummaryApi(params)
+      const nextTrend = await getStatsTrendApi(params)
+      const nextBreakdown = await getStatsBreakdownApi(params)
+      const nextAging = await getStatsAgingApi(params)
+      if (seq !== reloadSeq) return
+      stats.value = nextStats
+      trend.value = nextTrend
+      breakdown.value = nextBreakdown
+      aging.value = nextAging
     }
   } catch (e) {
-    error.value = errText(e)
+    if (seq === reloadSeq) error.value = errText(e)
   } finally {
-    loading.value = false
+    if (seq === reloadSeq) loading.value = false
   }
 }
 
@@ -270,7 +309,7 @@ async function registerRepayment(row: FinanceRow) {
     if (!Number.isFinite(amt) || amt <= 0) throw new Error('金额不合法')
     await createRepaymentApi({
       payerUserId: n(row, 'payerUserId'),
-      repaymentDate: new Date().toISOString().slice(0, 10),
+      repaymentDate: todayShanghai(),
       totalAmount: amt,
       items: [{ paymentId: n(row, 'paymentId'), amount: amt }],
     })
@@ -291,7 +330,7 @@ async function refund(row: FinanceRow) {
     const { value: reason } = await ElMessageBox.prompt('退款原因（必填）', '登记退款', { inputPlaceholder: '原因' })
     await createRefundApi({
       applicationId: n(row, 'applicationId'),
-      refundDate: new Date().toISOString().slice(0, 10),
+      refundDate: todayShanghai(),
       totalAmount: amount,
       reason,
       allocations: [{ paymentId: n(row, 'paymentId'), amount, sourceType: s(row, 'sourceType') }],
@@ -363,7 +402,7 @@ async function submitReturnCreate() {
     const fileId = Number(v.fileId)
     await createReceivableReturnApi({
       payerUserId: n(row, 'payerUserId'),
-      returnDate: new Date().toISOString().slice(0, 10),
+      returnDate: todayShanghai(),
       totalAmount: amount,
       items: [{ paymentId: n(row, 'paymentId'), amount }],
       voucherFileIds: [fileId],
@@ -375,6 +414,10 @@ async function submitReturnCreate() {
   } catch (e) {
     ElMessage({ type: 'error', message: errText(e), duration: 4000 })
   }
+}
+
+function printPage() {
+  window.print()
 }
 
 async function exportCsv(kind: 'my' | 'all' | 'stats') {
@@ -406,6 +449,23 @@ watch(
 
 readRoute()
 void reload()
+
+onMounted(() => {
+  // 资金写（api/finance.ts）成功后统一走 refreshBus；同页事件可能与本页 reload 并发，靠序号防乱序。
+  unsubscribeRefresh = subscribeRefresh({
+    domain: 'finance',
+    onRefresh: () => {
+      void reload({ silent: true })
+    },
+  })
+})
+
+onBeforeUnmount(() => {
+  unsubscribeRefresh?.()
+  unsubscribeRefresh = null
+  // 卸载后让所有未返回的请求都过期，避免回写已销毁页面状态。
+  reloadSeq += 1
+})
 
 defineExpose({ reload, exportCsv })
 async function loadDesignation() {
@@ -466,15 +526,21 @@ async function revokeDesignation(row: FinanceRow) {
 </script>
 
 <template>
-  <div class="finance">
-    <div class="finance__bar">
-      <DsSegmentedControl v-model="tab" :options="tabOptions" aria-label="资金视图" @update:model-value="onTab" />
-      <span class="muted">{{ loading ? '加载中…' : `${total} 条` }}</span>
+  <div class="finance print-area">
+    <div class="print-only finance__print-head">
+      <h2>{{ printTitle }}</h2>
+      <p>范围：{{ printStatus }}；第 {{ pageNo }} 页；打印日期：{{ todayShanghai() }}；金额单位：元</p>
     </div>
 
-    <div v-if="error" class="err" role="alert">
-      <span>没取到：{{ error }}</span>
-      <el-button size="small" @click="reload">重试</el-button>
+    <div class="finance__bar no-print">
+      <DsSegmentedControl v-model="tab" :options="tabOptions" aria-label="资金视图" @update:model-value="onTab" />
+      <span class="muted" role="status" aria-live="polite">{{ loading ? '加载中…' : `${total} 条` }}</span>
+      <el-button size="small" @click="printPage">打印明细</el-button>
+    </div>
+
+    <div v-if="error" class="err no-print" role="alert">
+      <span>资金信息没取到：{{ error }}</span>
+      <el-button size="small" @click="reload()">重试</el-button>
     </div>
 
     <template v-if="tab === 'advances'">
@@ -485,7 +551,7 @@ async function revokeDesignation(row: FinanceRow) {
         <li><span class="label">异议冻结</span><b>{{ formatAmount(summary.disputedAmount) }}</b><span class="hint">退款 {{ formatAmount(summary.refundTotal) }}</span></li>
       </ul>
 
-      <div class="toolbar">
+      <div class="toolbar no-print">
         <DsSegmentedControl v-model="status" :options="STATUS_FILTERS" aria-label="垫付状态" @update:model-value="onStatus" />
         <el-button size="small" @click="exportCsv('my')">导出我的垫付</el-button>
       </div>
@@ -523,7 +589,7 @@ async function revokeDesignation(row: FinanceRow) {
         </el-table>
       </section>
 
-      <div v-if="!isRepaymentList && total > pageSize" class="pager">
+      <div v-if="!isRepaymentList && total > pageSize" class="pager no-print">
         <el-pagination background layout="prev, pager, next" :total="total" :page-size="pageSize" :current-page="pageNo" @current-change="goPage" />
       </div>
 
@@ -549,7 +615,7 @@ async function revokeDesignation(row: FinanceRow) {
     </template>
 
     <template v-else-if="tab === 'finance'">
-      <div class="toolbar">
+      <div class="toolbar no-print">
         <DsSegmentedControl v-model="status" :options="STATUS_FILTERS" aria-label="全队垫付状态" @update:model-value="onStatus" />
         <el-button size="small" @click="exportCsv('all')">导出全队垫付</el-button>
       </div>
@@ -573,14 +639,17 @@ async function revokeDesignation(row: FinanceRow) {
       <section class="panel">
         <h3>采购人指定</h3>
         <p class="muted">仅申请人本人或持 25753 的财务可指定/撤销；被指定人须启用、同租户且持 25730 权限（否则提示 180）。撤销后旧指定即时失效，历史不推断未来资格。</p>
-        <div class="toolbar">
+        <div class="toolbar no-print">
           <el-input v-model.number="designationAppId" placeholder="采购申请 ID" style="width: 140px" />
           <el-button size="small" @click="loadDesignation">查询指定</el-button>
           <el-input v-model.number="designationUserId" placeholder="被指定人用户 ID" style="width: 150px" />
           <el-input v-model="designationReason" placeholder="变更原因（可选）" style="width: 180px" />
           <el-button v-if="can('foray:procurement:purchaser:designate') || designationLoaded" size="small" type="primary" @click="designate">指定采购人</el-button>
         </div>
-        <p v-if="designationError" class="err" role="alert">指定信息没取到：{{ designationError }}</p>
+        <p v-if="designationError" class="err no-print" role="alert">
+          <span>指定信息没取到：{{ designationError }}</span>
+          <el-button size="small" @click="loadDesignation">重试</el-button>
+        </p>
         <p v-if="designationLoaded" class="muted">当前有效指定：{{ designationCurrent ? `${s(designationCurrent, 'purchaserName')}（用户 ${s(designationCurrent, 'purchaserUserId')}）` : '无' }}</p>
         <el-table v-if="designationRows.length" :data="designationRows" size="small" empty-text="暂无指定历史">
           <el-table-column label="被指定人" min-width="120"><template #default="{ row }">{{ s(row, 'purchaserName') }}（{{ s(row, 'purchaserUserId') }}）</template></el-table-column>
@@ -611,7 +680,7 @@ async function revokeDesignation(row: FinanceRow) {
     </template>
 
     <template v-else>
-      <div class="toolbar">
+      <div class="toolbar no-print">
         <el-button size="small" @click="exportCsv('stats')">导出统计</el-button>
       </div>
       <ul v-if="stats" class="cards">
@@ -651,9 +720,9 @@ async function revokeDesignation(row: FinanceRow) {
       </section>
     </template>
 
-    <section v-if="repaymentDetailError" class="err" role="alert">
+    <section v-if="repaymentDetailError" class="err no-print" role="alert">
       <span>归还详情没取到：{{ repaymentDetailError }}</span>
-      <el-button size="small" @click="reload">重试</el-button>
+      <el-button size="small" @click="reload()">重试</el-button>
     </section>
 
     <el-dialog v-model="repaymentDetailOpen" title="归还详情" width="460px">
@@ -683,6 +752,9 @@ async function revokeDesignation(row: FinanceRow) {
 
 <style scoped lang="scss">
 .finance { display: flex; flex-direction: column; gap: var(--space-3, 12px); min-width: 0; }
+.finance__print-head { margin-bottom: 8px; }
+.finance__print-head h2 { margin: 0 0 4px; font-size: 16px; }
+.finance__print-head p { margin: 0; font-size: 11px; color: #333; }
 .finance__bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
@@ -698,4 +770,16 @@ async function revokeDesignation(row: FinanceRow) {
 .detail { padding: 8px 0; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; font-size: 13px; }
 @media (max-width: 767px) { .cards { grid-template-columns: 1fr; } }
+@media print {
+  /* 资金页嵌在采购页内：只打印当前资金视图，父级统计卡与页脚不进入打印稿。 */
+  :global(.procurement:has(.finance.print-area)) > .summary,
+  :global(.procurement:has(.finance.print-area)) > .procurement__foot {
+    display: none !important;
+  }
+  .finance { gap: 10px; }
+  .panel { overflow: visible; }
+  .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .cards li { border-color: #ccc; break-inside: avoid; }
+  .detail { break-inside: avoid; }
+}
 </style>
