@@ -1,4 +1,9 @@
-"""Stage UP only before Compose starts; exercise rollback only on throwaway DBs."""
+"""Stage UP only before Compose starts; exercise rollback only on throwaway DBs.
+
+Combined migrations (`foray_attendance_rule_grades.sql`, `foray_attendance_week_team_menu.sql`) are not OA
+pairs: run.sh migrate-main applies their UP, while test_migration.py and release-drill.sh own their UP/DOWN
+round-trips. Keep them out of UNITS so they are never staged or rolled back twice.
+"""
 import os
 import re
 import sys

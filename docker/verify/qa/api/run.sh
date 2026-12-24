@@ -99,13 +99,14 @@ fi
 # 0.1) 将增量迁移的 UP 段应用到业务库（init 基线为迁移前状态，模拟真实升级；两个迁移均幂等）。
 #      test_migration 只在临时库验证；业务库不应用则审计表/等级列等增量对象缺失。
 #      注意：只执行 `-- DOWN` 之前的 UP 段，绝不能整文件执行（否则会连 DOWN 的撤表/回滚一起跑）。
+#      week_team_menu 的 UP 仅补 3043 权限定义（不授权），有效同码跳过、冲突显式报错；DOWN 不在此执行。
 echo "===== migrate-main ====="
 python3 - "$ROOT_DIR" > "$QA_EVIDENCE_DIR/migrate-main.log" 2>&1 <<'PY'
 import os, re, sys
 sys.path.insert(0, os.getcwd())
 from lib import sql, DB_NAME
 root = sys.argv[1]
-for rel in ("sql/mysql/foray_procurement_reconcile.sql", "sql/mysql/foray_attendance_rule_grades.sql"):
+for rel in ("sql/mysql/foray_procurement_reconcile.sql", "sql/mysql/foray_attendance_rule_grades.sql", "sql/mysql/foray_attendance_week_team_menu.sql"):
     with open(os.path.join(root, rel), encoding="utf-8") as f:
         text = f.read()
     m = re.search(r"(?m)^-- DOWN", text)

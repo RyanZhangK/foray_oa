@@ -288,6 +288,10 @@ VALUES (990002,990001,2,1,'qa','QA','发布演练历史站内信',2,'{}','NOTICE
 ON DUPLICATE KEY UPDATE template_content='发布演练历史站内信', category='NOTICE', business_type='NOTICE', business_id='990001', event_key='qa-history', deleted=b'0';
 INSERT IGNORE INTO foray_attendance_request (id,tenant_id,user_id,request_key,type,reason,status,approver_id,create_time,update_time,deleted)
 VALUES (990001,1,990001,'drill-key','LEAVE','发布演练归档申请','APPROVED',1,NOW(),NOW(),0);
+-- 3043 预存菜单与合成角色授权：迁移 UP/DOWN 必须保持原样（不新增/不删除真实角色授权）。
+INSERT INTO system_role_menu (role_id,menu_id,creator,create_time,updater,update_time,deleted,tenant_id)
+SELECT 990001,3043,'drill',NOW(),'drill',NOW(),b'0',1 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM system_role_menu WHERE role_id=990001 AND menu_id=3043 AND tenant_id=1 AND deleted=b'0');
 SQL
 }
 
@@ -334,6 +338,10 @@ check_oa_up_state() {
   else
     assert_eq "$label OA-18 分类深链夹具存在" 1 "$(q "$db" "SELECT COUNT(*) FROM system_notify_message WHERE id=990002 AND category='NOTICE' AND business_type='NOTICE' AND business_id='990001' AND event_key='qa-history'")"
   fi
+  assert_eq "$label 3043 全队查看权限唯一有效" 1 "$(q "$db" "SELECT COUNT(*) FROM system_menu WHERE id=3043 AND permission='foray:attendance:week:team:query' AND deleted=b'0'")"
+  assert_eq "$label 3043 权限码无重复" 1 "$(q "$db" "SELECT COUNT(*) FROM system_menu WHERE permission='foray:attendance:week:team:query' AND deleted=b'0'")"
+  assert_eq "$label 3043 预存菜单仍由 system 持有" 1 "$(q "$db" "SELECT COUNT(*) FROM system_menu WHERE id=3043 AND creator='system'")"
+  assert_eq "$label 3043 预存授权保留" 1 "$(q "$db" "SELECT COUNT(*) FROM system_role_menu WHERE role_id=990001 AND menu_id=3043 AND deleted=b'0'")"
   log "$label OA-10/11a/15/18 UP 状态/归档/夹具核对通过"
 }
 
@@ -366,6 +374,8 @@ check_oa_down_state() {
     assert_eq "$label OA-18 现表已撤" 0 "$(q "$db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND TABLE_NAME='foray_notify_event'")"
   fi
   assert_eq "$label OA-18 历史站内信行保留" 1 "$(q "$db" "SELECT COUNT(*) FROM system_notify_message WHERE id=990002 AND template_content='发布演练历史站内信'")"
+  assert_eq "$label 3043 预存菜单 DOWN 后保留" 1 "$(q "$db" "SELECT COUNT(*) FROM system_menu WHERE id=3043 AND permission='foray:attendance:week:team:query' AND deleted=b'0' AND creator='system'")"
+  assert_eq "$label 3043 预存授权 DOWN 后保留" 1 "$(q "$db" "SELECT COUNT(*) FROM system_role_menu WHERE role_id=990001 AND menu_id=3043 AND deleted=b'0'")"
   log "$label OA-10/11a/15/18 DOWN 归档/隐藏/菜单移除核对通过"
 }
 
@@ -394,12 +404,14 @@ admin_users="$(mysql_exec "$DB" -N -B -e "SELECT COUNT(*) FROM system_users WHER
 log "平台表/种子校验通过（admin 种子存在，不登录）"
 
 # 增量迁移清单：
-#   combined:<file>  旧式合并文件，按 `-- DOWN` 分段（foray_attendance_rule_grades / foray_procurement_reconcile）
+#   combined:<file>  旧式合并文件，按 `-- DOWN` 分段（foray_attendance_rule_grades /
+#                    foray_attendance_week_team_menu / foray_procurement_reconcile）
 #   pair:<prefix>    #6 新增的分离 up/down 文件：<prefix>-up.sql / <prefix>-down.sql
 #                    OA-10/15/18 在 sql/mysql；OA-11a 在 attendance 模块 resources/sql
 ATT_SQL_DIR="$ROOT_DIR/yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql"
 MIGRATION_SPECS=(
   "combined:$ROOT_DIR/sql/mysql/foray_attendance_rule_grades.sql"
+  "combined:$ROOT_DIR/sql/mysql/foray_attendance_week_team_menu.sql"
   "combined:$ROOT_DIR/sql/mysql/foray_procurement_reconcile.sql"
   "pair:$ROOT_DIR/sql/mysql/oa-10"
   "pair:$ATT_SQL_DIR/oa11a"

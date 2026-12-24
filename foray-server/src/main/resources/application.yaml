@@ -84,8 +84,9 @@ mybatis-plus:
     banner: false # 关闭控制台的 Banner 打印
   type-aliases-package: ${yudao.info.base-package}.module.*.dal.dataobject
   encryptor:
-    # 加解密密钥只从环境变量注入，仓库不留默认密钥；首次使用加密字段且未配置时框架会直接失败。
-    # 历史库中曾用默认密钥加密的数据需先用旧密钥解密重写，轮换见交付报告。
+    # 加解密密钥只从环境变量注入，仓库不留默认值；非空、非占位、UTF-8 字节长度 16/24/32
+    # 由 ForayEncryptorConfigValidator 在启动时校验（不输出密钥值）。
+    # 既有密文必须用原密钥解密后重写才能换钥；轮换前置与边界见 README「安全边界与已知限制」。
     password: ${FORAY_ENCRYPTOR_PASSWORD:}
 
 mybatis-plus-join:
@@ -115,7 +116,8 @@ xxl:
     executor:
       appname: ${spring.application.name} # 执行器 AppName
       logpath: ${user.home}/logs/xxl-job/${spring.application.name} # 执行器运行日志文件存储磁盘路径
-    # 执行器通讯 TOKEN 只从环境变量注入；xxl.job.enabled=true 时为空/占位值会在启动校验失败
+    # 执行器通讯 TOKEN 只从环境变量注入；xxl.job.enabled=true 时为空/占位值/上游历史公开默认值
+    # 会在启动校验失败；xxl.job.enabled=false 时不做令牌校验
     accessToken: ${FORAY_XXL_JOB_ACCESS_TOKEN:}
 
 --- #################### 验证码相关配置 ####################
