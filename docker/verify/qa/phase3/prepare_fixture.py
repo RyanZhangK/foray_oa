@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qa_api import (EVIDENCE, TOKENS, TODAY, amount, as_num, call, create_and_approve_application,
-                    dbvals, dstr, one, sql, week_monday)
+                    dbvals, dstr, one, redis_evict_qa_permission_caches, sql, week_monday)
 
 PW = "$2a$04$.vd8nPeLwxt6hnSzmAoAyul8BOLX7Cib6QhcxRe30rfvrIPQHH1OG"  # synthetic qa default: admin123
 USERS = {
@@ -27,6 +27,7 @@ USERS = {
     9109: ("qa9109", "QA7成员丁", 7101),
     9110: ("qa9110", "QA7二部负责人", 7102),
     9112: ("qa9112", "QA7全队与本人双角色", 7101),
+    9113: ("qa9113", "QA7无权限反例", 7102),
 }
 # role_id: (code, name, data_scope, menus)
 ROLES = {
@@ -43,12 +44,14 @@ ROLES = {
     9161: ("qa7_all3043", "QA7全队3043", 1, [3040, 3043]),
     9162: ("qa7_self", "QA7本人week查询", 5, [3040]),
     9163: ("qa7_temp3043", "QA7临时3043(7101)", 3, [3040, 3043]),
+    9164: ("qa7_no_perm", "QA7无任何菜单权限(反例)", 5, []),
 }
 # user -> roles (fund roles 25701-25704 are product seed roles, read-only)
 USER_ROLES = {
     9101: [25704, 9151], 9102: [25704, 9152], 9103: [9153], 9104: [25701, 9160],
     9105: [25702, 9154], 9106: [25703, 9155], 9107: [9156], 9108: [25704, 9157],
     9109: [25704, 9158], 9110: [9159], 9112: [9161, 9162],
+    9113: [9164],
 }
 
 
@@ -247,14 +250,36 @@ def seed_attendance():
             "cross_year_in": "2025-12-31", "cross_year_out": "2026-01-01", "leap_day": "2024-02-29"}
 
 
+def evict_permission_caches():
+    """Evict only QA-owned permission cache keys after direct SQL seeding.
+
+    This is the AUD-02 fix: system_role_menu/system_user_role inserts bypass the
+    service-layer @CacheEvict hooks, so a warm `menu_role_ids:3040` from earlier
+    Issue-5 suites would keep new roles (e.g. 9151) unauthorized.  Never flush
+    the whole Redis DB - unrelated keys must survive.
+    """
+    menu_ids = sorted({m for r in ROLES.values() for m in r[3]} | {179, 180})
+    result = redis_evict_qa_permission_caches(
+        user_ids=list(USERS), role_ids=list(ROLES), menu_ids=menu_ids, dept_ids=[7101, 7102])
+    with open(os.path.join(EVIDENCE, "fixture-cache-eviction.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=1)
+    print("QA7 fixture: targeted permission cache eviction deleted=%d guardIntact=%s" %
+          (result["deleted"], result["guardIntact"]), flush=True)
+    return result
+
+
 def main():
     print("QA7 fixture: cleanup", flush=True)
     cleanup()
     seed_identity()
     dates = seed_attendance()
+    eviction = evict_permission_caches()
     # Applications are created lazily by finance_api_qa; prepare only base data + IDs.
     meta = {"users": list(USERS), "roles": list(ROLES), "depts": [7101, 7102],
-            "attendanceCalendar": dates, "generatedAt": datetime.utcnow().isoformat() + "Z"}
+            "attendanceCalendar": dates,
+            "cacheEviction": {"deleted": eviction["deleted"], "guardIntact": eviction["guardIntact"],
+                              "families": {k: len(v) for k, v in eviction["families"].items()}},
+            "generatedAt": datetime.utcnow().isoformat() + "Z"}
     with open(os.path.join(EVIDENCE, "fixture-meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)
     print("QA7 fixture ready:", json.dumps(dates, ensure_ascii=False), flush=True)

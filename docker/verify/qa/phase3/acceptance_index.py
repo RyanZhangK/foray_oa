@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Aggregate phase3 QA evidence into acceptance-index.json + report.md (A4 §7.2).
 
-Never upgrades missing evidence to pass: missing result group / browser report =>
-verdict not_run with reason. Inputs are produced by the sibling QA scripts.
+Strict gate: never upgrades missing evidence to pass.  A missing/corrupt report,
+zero executed assertions, a required (non-informational) skip, an index error,
+or incomplete six-viewport matrix evidence all yield a failed verdict and a
+non-zero exit code.  Only `informational` skipped entries are exempt.
 """
 import json
 import os
@@ -15,6 +17,7 @@ SHA = os.environ.get("GITHUB_SHA") or os.environ.get("QA_GIT_SHA") or "local"
 RUN_ID = os.environ.get("GITHUB_RUN_ID") or os.environ.get("QA_RUN_ID") or "local"
 ATTEMPT = os.environ.get("GITHUB_RUN_ATTEMPT") or "1"
 SEED = os.environ.get("PHASE3_SEED_VERSION") or "qa7-seed-v1"
+SIX_VIEWPORTS = ["360", "390", "430", "768", "1366", "1920"]
 
 ITEMS = [
     ("OA-25", "实际采购登记录实际支付/多人多笔/分摊=本次实付，审批金额不替代", ["G1", "G6", "G10"],
@@ -44,34 +47,129 @@ ITEMS = [
 ]
 
 
-def load(rel):
+def load_json(rel):
     p = os.path.join(E, rel)
     try:
         with open(p, "r", encoding="utf-8") as f:
-            return json.load(f), p
-    except Exception:
-        return None, p
+            return json.load(f), p, None
+    except FileNotFoundError:
+        return None, p, "缺报告：%s 不存在" % rel
+    except Exception as e:  # malformed JSON / unreadable
+        return None, p, "索引错误：%s 无法解析（%s）" % (rel, e)
+
+
+def validate_suite(data, suite, errors):
+    """Validate one API results file; returns (items, ok)."""
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        errors.append("索引错误：%s 结果结构非法（缺少 results 列表）" % suite)
+        return []
+    items = data["results"]
+    if not items:
+        errors.append("零执行：%s 未产生任何断言" % suite)
+    for i, x in enumerate(items):
+        if not isinstance(x, dict) or not isinstance(x.get("ok"), bool) or "name" not in x or "group" not in x:
+            errors.append("索引错误：%s results[%d] 结构非法" % (suite, i))
+        elif x.get("skipped") and not x.get("informational"):
+            errors.append("必测跳过：%s %s/%s" % (suite, x.get("group"), x.get("name")))
+    if isinstance(data.get("summary"), dict):
+        summary = data["summary"]
+        if summary.get("failed", 0) or summary.get("skipped", 0):
+            errors.append("索引错误：%s summary 含 failed=%s skipped=%s" % (suite, summary.get("failed"), summary.get("skipped")))
+    return items
+
+
+def validate_browser(br, errors):
+    """Validate browser report: shape, zero execution, required skips, six-size evidence."""
+    if not isinstance(br, dict) or not isinstance(br.get("checks"), list):
+        errors.append("索引错误：browser/report.json 结构非法（缺少 checks 列表）")
+        return []
+    checks = br["checks"]
+    info_skips = 0
+    for i, c in enumerate(checks):
+        if not isinstance(c, dict) or not isinstance(c.get("ok"), bool) or "name" not in c:
+            errors.append("索引错误：browser checks[%d] 结构非法" % i)
+            continue
+        if c.get("skipped"):
+            if c.get("informational"):
+                info_skips += 1
+            else:
+                errors.append("必测跳过：browser %s/%s" % (c.get("scenario"), c.get("name")))
+        elif c.get("ok") is False:
+            errors.append("浏览器断言失败：%s/%s" % (c.get("scenario"), c.get("name")))
+    passed = [c for c in checks if isinstance(c, dict) and c.get("ok") is True and not c.get("skipped")]
+    if not checks:
+        errors.append("零执行：browser 未采集到任何断言")
+    if not passed:
+        errors.append("零执行：browser 无任何通过断言")
+    manifest = br.get("manifest")
+    if not isinstance(manifest, dict):
+        errors.append("索引错误：browser/report.json 缺少 manifest（无法核对六尺寸证据）")
+        return checks
+    pages = manifest.get("pages")
+    vps = manifest.get("viewports")
+    if not isinstance(pages, list) or not pages:
+        errors.append("索引错误：browser manifest.pages 缺失或为空")
+        return checks
+    if not isinstance(vps, list):
+        errors.append("索引错误：browser manifest.viewports 缺失")
+        return checks
+    required = manifest.get("requiredMatrixViewports") or SIX_VIEWPORTS
+    for vp in SIX_VIEWPORTS:
+        if vp not in [str(v) for v in vps]:
+            errors.append("索引错误：browser manifest 缺少六尺寸视口 %s" % vp)
+    for page in pages:
+        pk = page.get("key") if isinstance(page, dict) else (page if isinstance(page, str) else None)
+        if not pk:
+            errors.append("索引错误：browser manifest.pages 项缺少 key")
+            continue
+        for vp in required:
+            ok = any(isinstance(c, dict) and c.get("scenario") == "matrix" and c.get("page") == pk
+                     and str(c.get("vp")) == str(vp) and c.get("ok") is True and not c.get("skipped") for c in checks)
+            if not ok:
+                errors.append("六尺寸证据缺失：matrix/%s/%s" % (pk, vp))
+    for sc in ("matrix", "states", "finance-ui", "attendance-ui", "print", "a11y", "refresh"):
+        if any(isinstance(c, dict) and c.get("scenario") == sc for c in checks):
+            if not any(isinstance(c, dict) and c.get("scenario") == sc and not c.get("skipped") for c in checks):
+                errors.append("零执行：browser 场景 %s 无执行断言" % sc)
+    if isinstance(br.get("summary"), dict):
+        for key in ("failed",):
+            if br["summary"].get(key, 0):
+                errors.append("索引错误：browser summary.%s=%s" % (key, br["summary"].get(key)))
+        if not br["summary"].get("total"):
+            errors.append("零执行：browser summary.total 为 0")
+    return checks
 
 
 def main():
-    fin, fin_path = load("finance/results_finance.json")
-    att, att_path = load("attendance/results_attendance.json")
-    br, br_path = load("browser/report.json")
-    fin_items = (fin or {}).get("results") or []
-    att_items = (att or {}).get("results") or []
-    br_checks = (br or {}).get("checks") or []
-    br_failed = sum(1 for c in br_checks if not c.get("ok") and not c.get("skipped"))
-    br_skipped = sum(1 for c in br_checks if c.get("skipped"))
+    errors = []
+    fin, fin_path, fin_err = load_json("finance/results_finance.json")
+    att, att_path, att_err = load_json("attendance/results_attendance.json")
+    auth, auth_path, auth_err = load_json("auth/results_auth.json")
+    br, br_path, br_err = load_json("browser/report.json")
+    for err in (fin_err, att_err, auth_err, br_err):
+        if err:
+            errors.append(err)
+    fin_items = validate_suite(fin, "finance", errors) if fin is not None else []
+    att_items = validate_suite(att, "attendance", errors) if att is not None else []
+    auth_items = validate_suite(auth, "auth", errors) if auth is not None else []
+    br_checks = validate_browser(br, errors) if br is not None else []
+    br_failed = sum(1 for c in br_checks if isinstance(c, dict) and not c.get("ok") and not c.get("skipped"))
+    br_skipped = sum(1 for c in br_checks if isinstance(c, dict) and c.get("skipped"))
+    br_info_skipped = sum(1 for c in br_checks if isinstance(c, dict) and c.get("skipped") and c.get("informational"))
 
-    def suite_checks(items, groups, suite, path, command):
+    def suite_checks(items, groups, suite, path, command, present):
         out = []
         for g in groups:
-            sel = [x for x in items if str(x.get("group")) == g]
+            if not present:
+                out.append({"name": "%s %s" % (suite, g), "status": "failed", "evidence": [os.path.relpath(path, E)],
+                            "command": command, "detail": "索引错误：报告缺失或无法解析"})
+                continue
+            sel = [x for x in items if isinstance(x, dict) and str(x.get("group")) == g]
             if not sel:
-                out.append({"name": "%s %s" % (suite, g), "status": "not_run", "evidence": [os.path.relpath(path, E)],
-                            "command": command, "detail": "结果组缺失（脚本未覆盖或未运行）"})
+                out.append({"name": "%s %s" % (suite, g), "status": "failed", "evidence": [os.path.relpath(path, E)],
+                            "command": command, "detail": "零执行：结果组缺失（脚本未覆盖或未运行）"})
             else:
-                bad = [x for x in sel if not x.get("ok")]
+                bad = [x for x in sel if not x.get("ok") or (x.get("skipped") and not x.get("informational"))]
                 out.append({"name": "%s %s (%d 断言)" % (suite, g, len(sel)),
                             "status": "failed" if bad else "passed",
                             "evidence": [os.path.relpath(path, E)], "command": command,
@@ -81,12 +179,17 @@ def main():
     def browser_checks(rules):
         out = []
         for scenario, pages in rules:
-            sel = [c for c in br_checks if c.get("scenario") == scenario and (pages is None or c.get("page") in pages)]
-            if not sel:
-                out.append({"name": "browser %s %s" % (scenario, ",".join(pages or ["all"])), "status": "not_run",
-                            "evidence": ["browser/report.json"], "command": "node docker/verify/qa/phase3/browser/phase3.mjs", "detail": "浏览器断言缺失"})
+            if br is None:
+                out.append({"name": "browser %s %s" % (scenario, ",".join(pages or ["all"])), "status": "failed",
+                            "evidence": ["browser/report.json"], "command": "node docker/verify/qa/phase3/browser/phase3.mjs",
+                            "detail": "索引错误：浏览器报告缺失或无法解析"})
                 continue
-            bad = [c for c in sel if not c.get("ok") and not c.get("skipped")]
+            sel = [c for c in br_checks if isinstance(c, dict) and c.get("scenario") == scenario and (pages is None or c.get("page") in pages)]
+            if not sel:
+                out.append({"name": "browser %s %s" % (scenario, ",".join(pages or ["all"])), "status": "failed",
+                            "evidence": ["browser/report.json"], "command": "node docker/verify/qa/phase3/browser/phase3.mjs", "detail": "零执行：浏览器断言缺失"})
+                continue
+            bad = [c for c in sel if not c.get("ok") or (c.get("skipped") and not c.get("informational"))]
             out.append({"name": "browser %s %s (%d 断言)" % (scenario, ",".join(pages or ["all"]), len(sel)),
                         "status": "failed" if bad else "passed",
                         "evidence": ["browser/report.json", "browser/report.md"], "command": "node docker/verify/qa/phase3/browser/phase3.mjs",
@@ -97,9 +200,9 @@ def main():
     n_pass = n_fail = n_not = 0
     for oid, desc, fgroups, brules in ITEMS:
         checks = suite_checks(fin_items, [g for g in fgroups if g.startswith("G")], "finance", fin_path,
-                              "python3 docker/verify/qa/phase3/finance_api_qa.py")
+                              "python3 docker/verify/qa/phase3/finance_api_qa.py", fin is not None)
         checks += suite_checks(att_items, [g for g in fgroups if g.startswith("A")], "attendance", att_path,
-                               "python3 docker/verify/qa/phase3/attendance_api_qa.py")
+                               "python3 docker/verify/qa/phase3/attendance_api_qa.py", att is not None)
         checks += browser_checks(brules)
         if any(c["status"] == "failed" for c in checks):
             verdict = "fail"; n_fail += 1
@@ -111,21 +214,34 @@ def main():
             "id": oid, "acceptance": desc, "checks": checks, "verdict": verdict,
             "notes": "evidence under artifacts/qa/phase3/ (hosted) or local QA run; sha=%s" % SHA,
         })
+    auth_groups = sorted({str(x.get("group")) for x in auth_items if isinstance(x, dict)})
+    auth_summary = {"present": auth is not None, "groups": auth_groups, "total": len(auth_items),
+                    "failed": sum(1 for x in auth_items if isinstance(x, dict) and not x.get("ok"))}
     out = {
-        "schema": "phase3-acceptance-index/1.0",
+        "schema": "phase3-acceptance-index/2.0",
         "sha": SHA, "run_id": RUN_ID, "attempt": ATTEMPT,
         "generated_at": datetime.utcnow().isoformat() + "Z", "seed_version": SEED,
         "mode": "hosted" if os.environ.get("GITHUB_ACTIONS") == "true" else "local",
-        "items": items, "summary": {"passed": n_pass, "failed": n_fail, "not_run": n_not},
-        "browser": {"reportPresent": bool(br), "total": len(br_checks), "failed": br_failed, "skipped": br_skipped},
-        "sources": {"finance": bool(fin), "attendance": bool(att), "browser": bool(br)},
+        "items": items, "summary": {"passed": n_pass, "failed": n_fail, "not_run": n_not, "errors": len(errors)},
+        "errors": errors,
+        "auth": auth_summary,
+        "browser": {"reportPresent": bool(br), "total": len(br_checks), "failed": br_failed,
+                    "skipped": br_skipped, "informationalSkipped": br_info_skipped,
+                    "sixViewports": SIX_VIEWPORTS},
+        "sources": {"finance": bool(fin), "attendance": bool(att), "browser": bool(br), "auth": bool(auth)},
     }
     with open(os.path.join(E, "acceptance-index.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
     lines = ["# Phase3 验收索引（%s）" % out["generated_at"], "",
              "- SHA：%s；run_id：%s；attempt：%s；mode：%s" % (SHA, RUN_ID, ATTEMPT, out["mode"]),
-             "- 汇总：pass %d / fail %d / not_run %d" % (n_pass, n_fail, n_not),
-             "- browser：report=%s，total=%d，failed=%d，skipped=%d" % (bool(br), len(br_checks), br_failed, br_skipped), ""]
+             "- 汇总：pass %d / fail %d / not_run %d / index_errors %d" % (n_pass, n_fail, n_not, len(errors)),
+             "- auth(AUD-02)：present=%s，groups=%s，total=%d，failed=%d" % (auth_summary["present"], ",".join(auth_groups), auth_summary["total"], auth_summary["failed"]),
+             "- browser：report=%s，total=%d，failed=%d，skipped=%d（informational=%d）" % (bool(br), len(br_checks), br_failed, br_skipped, br_info_skipped), ""]
+    if errors:
+        lines.append("## 门禁错误（%d）" % len(errors))
+        for err in errors:
+            lines.append("- [failed] %s" % err)
+        lines.append("")
     for it in items:
         lines.append("## %s — %s" % (it["id"], it["verdict"]))
         lines.append(it["acceptance"])
@@ -134,8 +250,10 @@ def main():
         lines.append("")
     with open(os.path.join(E, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
-    print("acceptance-index: pass=%d fail=%d not_run=%d -> %s" % (n_pass, n_fail, n_not, os.path.join(E, "acceptance-index.json")))
-    return 0
+    ok = not errors and n_fail == 0 and n_not == 0
+    print("acceptance-index: %s pass=%d fail=%d not_run=%d errors=%d -> %s" %
+          ("PASS" if ok else "FAIL", n_pass, n_fail, n_not, len(errors), os.path.join(E, "acceptance-index.json")))
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

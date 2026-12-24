@@ -96,6 +96,107 @@ def dbvals(query, db=None):
     return [line.split("\t") for line in out.split("\n")] if out else []
 
 
+# ---------------------------------------------------------------------------
+# Redis permission-cache maintenance (QA isolated cache only).
+#
+# The fixture writes system_user_role / system_role_menu directly via SQL, which
+# bypasses the service-layer @CacheEvict hooks.  We therefore evict only the
+# QA-owned cache keys (four cache families x QA ids) after seeding.  Never
+# FLUSHDB / FLUSHALL: a sentinel key proves unrelated entries survive.
+# Redis is reachable either directly (QA_REDIS_HOST/QA_REDIS_PORT, local stack)
+# or through the isolated Compose project (CI: `docker compose exec redis`).
+# ---------------------------------------------------------------------------
+CACHE_FAMILIES = ("menu_role_ids", "user_role_ids", "role", "dept_children_ids")
+
+
+def _redis_base(args):
+    db = str(os.environ.get("QA_REDIS_DB") or os.environ.get("FORAY_REDIS_DATABASE") or "0")
+    password = os.environ.get("QA_REDIS_PASSWORD")
+    if password is None:
+        password = os.environ.get("FORAY_REDIS_PASSWORD") or ""
+    host = os.environ.get("QA_REDIS_HOST")
+    if host:
+        client = os.environ.get("QA_REDIS_BIN") or "redis-cli"
+        if not shutil.which(client):
+            raise RuntimeError("QA_REDIS_HOST is set but redis client %r is unavailable" % client)
+        argv = [client, "--no-auth-warning", "--raw", "-h", host,
+                "-p", str(os.environ.get("QA_REDIS_PORT") or "6379"), "-n", db] + list(args)
+        env = dict(os.environ)
+        if password:
+            env["REDISCLI_AUTH"] = password
+        else:
+            env.pop("REDISCLI_AUTH", None)
+        return argv, env
+    project = os.environ.get("COMPOSE_PROJECT_NAME") or os.environ.get("PROJECT")
+    if not project:
+        raise RuntimeError("redis client not addressed: set QA_REDIS_HOST/QA_REDIS_PORT or PROJECT for compose fallback")
+    env_file = os.environ.get("ENV_FILE")
+    script = ('if [ -n "${FORAY_REDIS_PASSWORD:-}" ]; then export REDISCLI_AUTH="$FORAY_REDIS_PASSWORD"; fi; '
+              'exec redis-cli --no-auth-warning --raw -n "$1" "$2" "${@:3}"')
+    argv = ["docker", "compose", "-p", project]
+    if env_file:
+        argv += ["--env-file", env_file]
+    argv += ["exec", "-T", "redis", "sh", "-c", script, "sh", db] + list(args)
+    return argv, dict(os.environ)
+
+
+def redis_run(*args):
+    argv, env = _redis_base(args)
+    p = subprocess.run(argv, capture_output=True, text=True, env=env)
+    if p.returncode != 0:
+        raise RuntimeError("Redis command %s failed (rc=%s): %s" % (args[0], p.returncode, p.stderr[-800:]))
+    return p.stdout.strip("\n")
+
+
+def redis_scan(pattern):
+    out = redis_run("--scan", "--pattern", pattern)
+    return [line for line in out.split("\n") if line]
+
+
+def _cache_key_matches(key, family, ids):
+    """Match `<[prefix:]family[:tenant]:<id>` without touching other keys."""
+    parts = key.split(":")
+    if len(parts) < 2 or parts[-1] not in ids:
+        return False
+    body = parts[:-1]
+    if family not in body:
+        return False
+    idx = len(body) - 1 - body[::-1].index(family)
+    middle = body[idx + 1:]
+    return len(middle) <= 1 and all(part.isdigit() for part in middle)
+
+
+def redis_evict_qa_permission_caches(user_ids=(), role_ids=(), menu_ids=(), dept_ids=()):
+    """Delete only QA-owned permission cache keys; verify a sentinel survives."""
+    guard_key = os.environ.get("QA_REDIS_GUARD_KEY") or "foray:qa7:cache-guard"
+    guard_value = "guard-%d" % os.getpid()
+    redis_run("SET", guard_key, guard_value, "EX", "3600")
+    specs = [("menu_role_ids", menu_ids), ("user_role_ids", user_ids),
+             ("role", role_ids), ("dept_children_ids", dept_ids)]
+    targets = set()
+    families = {}
+    for family, raw_ids in specs:
+        ids = {str(i) for i in raw_ids}
+        if not ids:
+            continue
+        matched = [k for k in redis_scan("*%s*" % family) if _cache_key_matches(k, family, ids)]
+        families[family] = sorted(matched)
+        targets.update(matched)
+    ordered = sorted(targets)
+    for start in range(0, len(ordered), 100):
+        redis_run("DEL", *ordered[start:start + 100])
+    alive = redis_run("GET", guard_key)
+    if alive != guard_value:
+        raise RuntimeError("Redis guard key %s missing after eviction: global cache clear is forbidden" % guard_key)
+    return {
+        "guardKey": guard_key,
+        "guardIntact": True,
+        "deleted": len(ordered),
+        "keys": ordered,
+        "families": families,
+    }
+
+
 def dstr(d):
     return d.strftime("%Y-%m-%d") if hasattr(d, "strftime") else str(d)
 

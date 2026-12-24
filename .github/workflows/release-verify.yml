@@ -166,28 +166,12 @@ jobs:
       - name: 校验资金 IT/Guard 全执行（29 IT + 4 Guard，0 skipped）
         run: |
           set -euo pipefail
-          python3 - <<'PY' | tee artifacts/fund-it-counts.log
-          import glob, sys, xml.etree.ElementTree as ET
-          expected = {"FundMysqlConcurrencyTest": 29, "FundItGuardTest": 4}
-          found = {}
-          for path in glob.glob("**/target/surefire-reports/TEST-*.xml", recursive=True):
-              root = ET.parse(path).getroot()
-              name = root.attrib.get("name", "").split(".")[-1]
-              if name in expected:
-                  found[name] = (path, int(root.attrib.get("tests", 0)), int(root.attrib.get("skipped", 0)),
-                                 int(root.attrib.get("failures", 0)), int(root.attrib.get("errors", 0)))
-          ok = True
-          for name, count in expected.items():
-              if name not in found:
-                  print("MISSING " + name); ok = False; continue
-              path, tests, skipped, failures, errors = found[name]
-              print(f"{name}: tests={tests} skipped={skipped} failures={failures} errors={errors} report={path}")
-              if tests != count or skipped != 0 or failures != 0 or errors != 0:
-                  ok = False
-          if not ok:
-              sys.exit(1)
-          print("PASS 资金 IT/Guard 报告完整且 0 skipped")
-          PY
+          python3 docker/verify/qa/phase3/junit_gate.py --reports . 2>&1 | tee artifacts/fund-it-counts.log
+
+      - name: QA/索引门禁失败注入自检（缺报告/零执行/必测跳过/六尺寸/重复报告）
+        run: |
+          set -euo pipefail
+          python3 docker/verify/qa/phase3/selftest.py 2>&1 | tee artifacts/qa-gate-selftest.log
 
       - name: 前端 ci / typecheck / lint / build
         working-directory: foray-ui
