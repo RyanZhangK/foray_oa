@@ -13,6 +13,9 @@ import subprocess
 import sys
 import tempfile
 
+# Keep the QA gate self-test from leaving __pycache__ in the working tree.
+sys.dont_write_bytecode = True
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX = os.path.join(HERE, "acceptance_index.py")
 JUNIT = os.path.join(HERE, "junit_gate.py")
