@@ -163,10 +163,10 @@ jobs:
           done < <(find . -path '*/target/surefire-reports/*' \( -name '*.txt' -o -name '*.xml' \) -type f)
           mvn -B -ntp -pl foray-server -am -DskipTests package 2>&1 | tee artifacts/backend-package.log
 
-      - name: 校验资金 IT/Guard 全执行（29 IT + 4 Guard，0 skipped）
+      - name: 校验资金 IT/Guard 全执行（从同 SHA 源码索引用例清单，0 skipped）
         run: |
           set -euo pipefail
-          python3 docker/verify/qa/phase3/junit_gate.py --reports . 2>&1 | tee artifacts/fund-it-counts.log
+          python3 docker/verify/qa/phase3/junit_gate.py --reports . --source-root . 2>&1 | tee artifacts/fund-it-counts.log
 
       - name: QA/索引门禁失败注入自检（缺报告/零执行/必测跳过/六尺寸/重复报告）
         run: |
@@ -308,6 +308,9 @@ jobs:
             echo "FORAY_DB_PASSWORD=$(openssl rand -hex 24)"
             echo "MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24)"
             echo "FORAY_REDIS_PASSWORD=$(openssl rand -hex 24)"
+            # 加密口令启动校验要求的 32 位 ASCII 十六进制；同栈恢复/重启复用同一 ENV_FILE，
+            # 不打印、不写日志/证据，清理时随 ENV_FILE 删除
+            echo "FORAY_ENCRYPTOR_PASSWORD=$(openssl rand -hex 16)"
             echo "FORAY_HTTP_BIND=127.0.0.1"
             echo "FORAY_HTTP_PORT=18080"
             echo "FORAY_SERVER_BIND=127.0.0.1"
@@ -323,6 +326,11 @@ jobs:
             echo "DRILL_ADMIN_PASSWORD=$(openssl rand -hex 6)"
           } > "$ENV_FILE"
           chmod 600 "$ENV_FILE"
+          enc_count="$(grep -cE '^FORAY_ENCRYPTOR_PASSWORD=[0-9a-f]{32}$' "$ENV_FILE" || true)"
+          if [ "$enc_count" != "1" ]; then
+            echo "FORAY_ENCRYPTOR_PASSWORD 必须恰好为一行 32 位 ASCII 十六进制" >&2
+            exit 1
+          fi
           docker compose -p "$PROJECT" --env-file "$ENV_FILE" config -q
           echo "隔离 compose config -q 通过（project=$PROJECT）" | tee artifacts/isolated-compose-config.log
 
