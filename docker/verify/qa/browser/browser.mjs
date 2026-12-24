@@ -661,7 +661,8 @@ async function scenarioOverview() {
   await page.click('.ov-panel__foot .ov-reset')
   await page.waitFor(`!!document.querySelector('[data-card="reminder"]')`, { label: '重置后最近提醒恢复' })
   const resetLayout = await page.eval(`JSON.parse(localStorage.getItem('foray:overview.layout') || 'null')`)
-  check('OA08 重置恢复默认布局并清空隐藏', Boolean(resetLayout && Array.isArray(resetLayout.hidden) && resetLayout.hidden.length === 0 && resetLayout.order?.[0] === 'hours'), show(resetLayout))
+  const defaultOrder = ['todayAttendance', 'hours', 'advance', 'heatmap', 'todo', 'duty', 'reminder', 'announcement', 'procurement']
+  check('OA08 重置恢复默认布局（9 卡）并清空隐藏', Boolean(resetLayout && resetLayout.version === 2 && Array.isArray(resetLayout.hidden) && resetLayout.hidden.length === 0 && JSON.stringify(resetLayout.order) === JSON.stringify(defaultOrder)), show(resetLayout))
 }
 
 
@@ -1180,12 +1181,12 @@ async function scenarioFaults() {
     await page.waitFor(`(() => { const card = document.querySelector('[data-card="procurement"]'); return !!(card?.querySelector('.empty__title') && card?.querySelector('.empty__desc') && card?.querySelector('.empty__action')); })()`, { label: '采购卡失败空态渲染' })
     const proc = await readCard('procurement')
     eq('采购卡失败空态标题', proc.emptyTitle, '采购在途暂未取到。')
-    eq('采购卡失败空态描述含后端原文', proc.emptyDesc, '在途接口挂了（没取到不等于没有在途单据）')
+    eq('采购卡失败空态描述=统一降级模板（不泄漏后端原文）', proc.emptyDesc, '服务暂时不可用，请稍后重试（没取到不等于没有在途单据）')
     eq('采购卡失败空态动作=重试', proc.emptyAction, '重试')
     const todo = await readCard('todo')
     eq('待办卡失败 meta 不冒充 0', todo.meta, '— 个未完成')
     eq('待办卡失败空态标题', todo.emptyTitle, '今天待办暂未取到。')
-    eq('待办卡失败空态描述含后端原文', todo.emptyDesc, '日程接口挂了（没取到不等于没有待办）')
+    eq('待办卡失败空态描述=统一降级模板（不泄漏后端原文）', todo.emptyDesc, '服务暂时不可用，请稍后重试（没取到不等于没有待办）')
     eq('待办卡失败空态动作=重试', todo.emptyAction, '重试')
     const reminder = await readCard('reminder')
     eq('提醒卡失败空态标题', reminder.emptyTitle, '最近提醒暂未取到。')
@@ -1370,7 +1371,7 @@ async function scenarioWorkbench() {
       active: nav.filter((a) => a.querySelector('.el-button--primary')).map((a) => norm(a.textContent)),
       ids: Array.from(document.querySelectorAll('article [data-task-id]')).map((el) => el.dataset.taskId),
       labels: Array.from(document.querySelectorAll('article')).map((a) => norm(a.textContent)),
-      empty: norm(document.querySelector('.el-empty__description')?.textContent),
+      empty: norm(document.querySelector('.empty__title, .el-empty__description')?.textContent),
       total: norm(document.querySelector('.el-pagination__total')?.textContent),
       alert: norm(document.querySelector('.el-alert')?.textContent),
     };
@@ -1396,7 +1397,8 @@ async function scenarioWorkbench() {
     eq(`OA09 ${label}：页面呈现接口任务编号`, ids.every((id) => dom.labels.some((t) => t.includes('#' + id))), true)
     eq(`OA09 ${label}：页面呈现接口任务名`, names.every((name) => dom.labels.join(' ').includes(String(name).replace(/\s+/g, ' ').trim())), true)
     eq(`OA09 ${label}：空态与接口一致`, [dom.empty === '暂无记录', dom.ids.length], [!ids.length, ids.length])
-    eq(`OA09 ${label}：分页总数与接口一致`, totalOf(dom.total), response.total)
+    /* WorkPage 空列表不渲染分页（DsEmptyState 接管空态），空态时 total=0 由接口契约保证 */
+    eq(`OA09 ${label}：分页总数与接口一致`, ids.length ? totalOf(dom.total) : (dom.total ? totalOf(dom.total) : 0), response.total)
     check(`OA09 ${label}：无加载错误`, !dom.alert, dom.alert)
   }
   const firstTodoRequest = reqs('/bpm/task/todo-page').filter((r) => searchParamsOf(r.url).get('pageSize') === '10')

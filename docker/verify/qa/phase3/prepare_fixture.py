@@ -62,8 +62,8 @@ DELETE FROM foray_procurement_reconciliation WHERE application_id IN ({apps}) OR
 DELETE FROM foray_procurement_receivable_return_item WHERE return_id IN (SELECT id FROM foray_procurement_receivable_return WHERE payer_user_id BETWEEN 9100 AND 9199);
 DELETE FROM foray_procurement_receivable_return WHERE payer_user_id BETWEEN 9100 AND 9199;
 DELETE FROM foray_procurement_fund_ledger WHERE application_id IN ({apps}) OR operator_id BETWEEN 9100 AND 9199;
-DELETE FROM foray_procurement_refund_item WHERE refund_id IN (SELECT id FROM foray_procurement_refund WHERE application_id IN ({apps}) OR id IN (SELECT refund_id FROM foray_procurement_refund_item WHERE payer_user_id BETWEEN 9100 AND 9199));
 DELETE FROM foray_procurement_refund WHERE application_id IN ({apps}) OR id IN (SELECT refund_id FROM foray_procurement_refund_item WHERE payer_user_id BETWEEN 9100 AND 9199);
+DELETE FROM foray_procurement_refund_item WHERE payer_user_id BETWEEN 9100 AND 9199 OR application_id IN ({apps});
 DELETE FROM foray_procurement_repayment_item WHERE repayment_id IN (SELECT id FROM foray_procurement_repayment WHERE payer_user_id BETWEEN 9100 AND 9199) OR application_id IN ({apps});
 DELETE FROM foray_procurement_repayment WHERE payer_user_id BETWEEN 9100 AND 9199 OR handler_user_id BETWEEN 9100 AND 9199;
 DELETE FROM foray_procurement_payment WHERE application_id IN ({apps}) OR payer_user_id BETWEEN 9100 AND 9199;
