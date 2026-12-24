@@ -2282,3 +2282,188 @@ test('A17 热力图：thisYear 下打开另一年份日期切到指定年并重�
   assert.equal(query, otherDate, '日期仍保留在路由中')
   assertNoPageErrors(page)
 })
+
+/* ───────────────────────── A37 归还确认 / 异议 / 撤回（repaymentId 契约） ───────────────────────── */
+
+function registerRepaymentRoutes(mock, state) {
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({
+    data: {
+      pendingReturnAmount: 0,
+      unsettledCount: 0,
+      pendingConfirmAmount: 100,
+      pendingConfirmCount: 1,
+      confirmedReturnedAmount: 0,
+      netAdvance: 0,
+      disputedAmount: 0,
+      refundTotal: 0,
+      repaidAmount: 0,
+    },
+  }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  // 默认身份 permissions 为空时 hasPermission 为 true，归还页会走管理列表接口。
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/application/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 0, inFlightCount: 0, approvedCount: 0, approvedAmount: 0, statusCounts: [] },
+  }))
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/repayment/page', (req) => {
+    const status = req.query.status
+    const rowStatus = state.row.status
+    const match =
+      status === 'pending_confirm'
+        ? rowStatus === 'PENDING_CONFIRM' || rowStatus === 'PARTIAL_CONFIRM'
+        : status === 'objected'
+          ? rowStatus === 'OBJECTED'
+          : true
+    return { data: { list: match ? [{ ...state.row }] : [], total: match ? 1 : 0 } }
+  })
+  mock.on('GET', '/foray/procurement/repayment/get', () => ({ data: { ...state.row } }))
+}
+
+function repaymentRow(overrides = {}) {
+  return {
+    id: 701,
+    repaymentNo: 'GH-701',
+    totalAmount: '100.00',
+    pendingAmount: '100.00',
+    status: 'PENDING_CONFIRM',
+    ...overrides,
+  }
+}
+
+test('A37 归还确认：列表与详情入口均 POST repaymentId，成功后重载并更新状态', async () => {
+  const { mock, page } = h
+  const listState = { row: repaymentRow({ id: 701, repaymentNo: 'GH-701' }) }
+  registerRepaymentRoutes(mock, listState)
+  mock.on('POST', '/foray/procurement/repayment/confirm', () => {
+    listState.row.status = 'CONFIRMED'
+    return { data: {} }
+  })
+
+  await openAs(page, '/procurement?tab=advances&status=pending_confirm')
+  await waitUntil(() => hasText(page, null, 'GH-701'), { label: '待确认归还列表' })
+  const listCalls = mock.calls('GET', '/foray/procurement/repayment/page').length
+  await clickRowAction(page, 'GH-701', '确认到账', { selector: '.el-table__body tr' })
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/confirm').length === 1, {
+    label: '列表确认到账请求',
+  })
+  const listPost = mock.calls('POST', '/foray/procurement/repayment/confirm')[0]
+  assert.deepEqual(listPost.body, { repaymentId: 701 }, '确认请求体发送 repaymentId')
+  assert.ok(!Object.prototype.hasOwnProperty.call(listPost.body, 'id'), '确认请求体不再发送旧 id 字段')
+  await waitUntil(() => hasText(page, null, '已确认到账。'), { label: '列表确认成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/page').length > listCalls, {
+    label: '确认后重载归还列表',
+  })
+  await waitUntil(() => hasText(page, null, '没有待确认/异议的归还单'), { label: '确认后列表移除已确认单' })
+  assertNoPageErrors(page)
+
+  // 详情入口：同一接口与同一处理器，POST body 也必须是 repaymentId；成功后重载详情并更新状态
+  mock.reset()
+  const detailState = { row: repaymentRow({ id: 702, repaymentNo: 'GH-702' }) }
+  registerRepaymentRoutes(mock, detailState)
+  mock.on('POST', '/foray/procurement/repayment/confirm', () => {
+    detailState.row.status = 'CONFIRMED'
+    return { data: {} }
+  })
+  await openAs(page, '/procurement?tab=advances&returnId=702')
+  await waitVisible(page, '.el-dialog', { includes: '归还详情' })
+  await waitUntil(() => hasText(page, '.el-dialog', 'GH-702'), { label: '归还详情内容' })
+  const detailCalls = mock.calls('GET', '/foray/procurement/repayment/get').length
+  await click(page, '.el-dialog', '确认到账')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/confirm').length === 1, {
+    label: '详情确认到账请求',
+  })
+  const detailPost = mock.calls('POST', '/foray/procurement/repayment/confirm')[0]
+  assert.deepEqual(detailPost.body, { repaymentId: 702 }, '详情确认请求体发送 repaymentId')
+  await waitUntil(() => hasText(page, null, '已确认到账。'), { label: '详情确认成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/get').length > detailCalls, {
+    label: '确认后重载归还详情',
+  })
+  await waitUntil(() => hasText(page, '.el-dialog', '状态 已确认'), { label: '详情状态更新为已确认' })
+  assert.ok(!(await hasAction(page, '.el-dialog', '确认到账')), '已确认详情不再显示确认按钮')
+  assertNoPageErrors(page)
+})
+
+test('A37 归还异议与撤回：列表入口 POST repaymentId+reason，成功后刷新并由有异议列表撤回', async () => {
+  const { mock, page } = h
+  const state = { row: repaymentRow({ id: 703, repaymentNo: 'GH-703' }) }
+  registerRepaymentRoutes(mock, state)
+  mock.on('POST', '/foray/procurement/repayment/object', () => {
+    state.row.status = 'OBJECTED'
+    return { data: {} }
+  })
+  mock.on('POST', '/foray/procurement/repayment/objection/withdraw', () => {
+    state.row.status = 'PENDING_CONFIRM'
+    return { data: {} }
+  })
+
+  await openAs(page, '/procurement?tab=advances&status=pending_confirm')
+  await waitUntil(() => hasText(page, null, 'GH-703'), { label: '待确认归还列表' })
+  const listCalls = mock.calls('GET', '/foray/procurement/repayment/page').length
+  await clickRowAction(page, 'GH-703', '有异议', { selector: '.el-table__body tr' })
+  await waitVisible(page, '.el-message-box', { includes: '提出异议' })
+  await fillPlaceholder(page, '原因', '金额有误', { within: '.el-message-box' })
+  await answerMessageBox(page, true)
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/object').length === 1, {
+    label: '列表提出异议请求',
+  })
+  const objectPost = mock.calls('POST', '/foray/procurement/repayment/object')[0]
+  assert.deepEqual(objectPost.body, { repaymentId: 703, reason: '金额有误' }, '异议请求体发送 repaymentId 与原因')
+  await waitUntil(() => hasText(page, null, '已提出异议，待财务核对。'), { label: '异议成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/page').length > listCalls, {
+    label: '异议后重载归还列表',
+  })
+  await waitUntil(() => hasText(page, null, '没有待确认/异议的归还单'), { label: '异议单离开待确认筛选' })
+
+  // 切到有异议筛选，同一行显示撤回按钮；撤回同样必须发送 repaymentId 并刷新
+  await click(page, '.toolbar.no-print', '有异议')
+  await waitUntil(() => hasText(page, null, 'GH-703'), { label: '有异议列表显示该归还单' })
+  const objectedCalls = mock.calls('GET', '/foray/procurement/repayment/page').length
+  await clickRowAction(page, 'GH-703', '撤回异议', { selector: '.el-table__body tr' })
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/objection/withdraw').length === 1, {
+    label: '列表撤回异议请求',
+  })
+  const withdrawPost = mock.calls('POST', '/foray/procurement/repayment/objection/withdraw')[0]
+  assert.deepEqual(withdrawPost.body, { repaymentId: 703 }, '撤回异议请求体发送 repaymentId')
+  assert.ok(!Object.prototype.hasOwnProperty.call(withdrawPost.body, 'id'), '撤回异议不再发送旧 id 字段')
+  await waitUntil(() => hasText(page, null, '异议已撤回。'), { label: '撤回成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/page').length > objectedCalls, {
+    label: '撤回后重载归还列表',
+  })
+  await waitUntil(() => hasText(page, null, '没有待确认/异议的归还单'), { label: '撤回单离开有异议筛选' })
+  assertNoPageErrors(page)
+})
+
+test('A37 归还异议与撤回：详情入口撤回 POST repaymentId，成功后重载详情并切换按钮', async () => {
+  const { mock, page } = h
+  const state = { row: repaymentRow({ id: 704, repaymentNo: 'GH-704', status: 'OBJECTED' }) }
+  registerRepaymentRoutes(mock, state)
+  mock.on('POST', '/foray/procurement/repayment/objection/withdraw', () => {
+    state.row.status = 'PENDING_CONFIRM'
+    return { data: {} }
+  })
+
+  await openAs(page, '/procurement?tab=advances&returnId=704')
+  await waitVisible(page, '.el-dialog', { includes: '归还详情' })
+  await waitUntil(() => hasText(page, '.el-dialog', 'GH-704'), { label: '归还详情内容' })
+  await waitUntil(() => hasText(page, '.el-dialog', '已提出异议，等待核对。'), { label: '详情显示异议状态' })
+  assert.ok(await hasAction(page, '.el-dialog', '撤回异议'), '异议详情显示撤回按钮')
+  const getCalls = mock.calls('GET', '/foray/procurement/repayment/get').length
+
+  await click(page, '.el-dialog', '撤回异议')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/objection/withdraw').length === 1, {
+    label: '详情撤回异议请求',
+  })
+  const withdrawPost = mock.calls('POST', '/foray/procurement/repayment/objection/withdraw')[0]
+  assert.deepEqual(withdrawPost.body, { repaymentId: 704 }, '详情撤回请求体发送 repaymentId')
+  await waitUntil(() => hasText(page, null, '异议已撤回。'), { label: '详情撤回成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/get').length > getCalls, {
+    label: '撤回后重载归还详情',
+  })
+  await waitUntil(() => hasAction(page, '.el-dialog', '确认到账'), { label: '撤回后详情恢复确认按钮' })
+  assert.ok(!(await hasText(page, '.el-dialog', '已提出异议，等待核对。')), '撤回后详情不再显示异议提示')
+  assertNoPageErrors(page)
+})

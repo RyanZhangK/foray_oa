@@ -261,7 +261,7 @@ function goPage(p: number) {
 }
 async function confirmHeader(row: FinanceRow) {
   try {
-    await confirmRepaymentApi({ id: n(row, 'id') })
+    await confirmRepaymentApi({ repaymentId: n(row, 'id') })
     ElMessage({ type: 'success', message: '已确认到账。' })
     await reload()
   } catch (e) {
@@ -271,7 +271,7 @@ async function confirmHeader(row: FinanceRow) {
 async function objectHeader(row: FinanceRow) {
   try {
     const { value } = await ElMessageBox.prompt('请填写异议原因', '提出异议', { inputPlaceholder: '原因' })
-    await objectRepaymentApi({ id: n(row, 'id'), reason: value })
+    await objectRepaymentApi({ repaymentId: n(row, 'id'), reason: value })
     ElMessage({ type: 'success', message: '已提出异议，待财务核对。' })
     await reload()
   } catch (e) {
@@ -280,7 +280,7 @@ async function objectHeader(row: FinanceRow) {
 }
 async function withdrawHeader(row: FinanceRow) {
   try {
-    await withdrawRepaymentApi({ id: n(row, 'id') })
+    await withdrawRepaymentApi({ repaymentId: n(row, 'id') })
     ElMessage({ type: 'success', message: '异议已撤回。' })
     await reload()
   } catch (e) {

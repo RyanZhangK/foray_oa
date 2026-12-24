@@ -140,13 +140,31 @@ export function getRepaymentApi(id: number) {
 export function getRepaymentPageApi(params: Record<string, unknown>) {
   return get<PageResult<FinanceRow>>('/foray/procurement/repayment/page', params)
 }
-export function confirmRepaymentApi(data: FinanceRow) {
+/** 付款人确认到账请求体（FundRepaymentService.confirm 读取 repaymentId） */
+export interface RepaymentConfirmPayload {
+  repaymentId: number
+}
+
+/** 付款人提出异议请求体（reason 必填；evidenceFileIds 为可选凭证） */
+export interface RepaymentObjectPayload {
+  repaymentId: number
+  reason: string
+  evidenceFileIds?: number[]
+}
+
+/** 付款人撤回异议请求体 */
+export interface RepaymentWithdrawPayload {
+  repaymentId: number
+  reason?: string
+}
+
+export function confirmRepaymentApi(data: RepaymentConfirmPayload) {
   return financePost('/foray/procurement/repayment/confirm', data)
 }
-export function objectRepaymentApi(data: FinanceRow) {
+export function objectRepaymentApi(data: RepaymentObjectPayload) {
   return financePost('/foray/procurement/repayment/object', data)
 }
-export function withdrawRepaymentApi(data: FinanceRow) {
+export function withdrawRepaymentApi(data: RepaymentWithdrawPayload) {
   return financePost('/foray/procurement/repayment/objection/withdraw', data)
 }
 export function voidRepaymentApi(data: FinanceRow) {
