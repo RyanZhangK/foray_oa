@@ -712,7 +712,7 @@ function summaryValues(sum) {
   return sum.map((x) => x.value)
 }
 function procSummaryHints(sum, todoOk) {
-  return [todoOk ? '本人采购待办（todo-page，限采购流程）' : '待办没取到', sum[1].hint, sum[2].hint, sum[3].hint]
+  return [todoOk ? '本人采购待办（仅采购流程）' : '待办没取到', sum[1].hint, sum[2].hint, sum[3].hint]
 }
 function expectedProcSummary(stats, todoRes) {
   const todoTotal = todoRes.ok ? (todoRes.data?.total ?? null) : null
@@ -1055,7 +1055,7 @@ async function scenarioRace() {
     eq('最新统计失败：待我改 hint', sum[2].hint, '统计没取到')
     eq('最新统计失败：在途 hint', sum[1].hint, '已提交 — · 审批中 —')
     eq('旧待办失败不污染最新待办（值）', sum[0].value, real.todo)
-    eq('旧待办失败不污染最新待办（hint）', sum[0].hint, '本人采购待办（todo-page，限采购流程）', { meta: apiMeta(todoRes) })
+    eq('旧待办失败不污染最新待办（hint）', sum[0].hint, '本人采购待办（仅采购流程）', { meta: apiMeta(todoRes) })
     check('D5 UI 待我审批 = 真实待办 total（非零）', sum[0].value === String(todoRes.data?.total) && sum[0].value !== '0', { ui: sum[0].value, total: todoRes.data?.total, meta: apiMeta(todoRes) })
     const tb = await readToolbar()
     eq('未知态显示重试按钮', tb.retryVisible, true)
@@ -1109,7 +1109,7 @@ async function scenarioRoles() {
     eq(`${key} 待我审批 hint`, sum[0].hint, procSummaryHints(sum, todoRes.ok)[0])
     if (canQueryTodo) {
       check(`${key} UI 待我审批 = 真实待办 total`, sum[0].value === String(todoRes.data?.total), { ui: sum[0].value, total: todoRes.data?.total, meta: apiMeta(todoRes) })
-      eq(`${key} 待我审批 hint（有权限真实待办）`, sum[0].hint, '本人采购待办（todo-page，限采购流程）', { meta: apiMeta(todoRes) })
+      eq(`${key} 待我审批 hint（有权限真实待办）`, sum[0].hint, '本人采购待办（仅采购流程）', { meta: apiMeta(todoRes) })
     } else {
       eq(`${key} 待我审批显示未知 —（不是 0）`, sum[0].value, '—')
       eq(`${key} 待我审批 hint（无权限显示 待办没取到）`, sum[0].hint, '待办没取到')

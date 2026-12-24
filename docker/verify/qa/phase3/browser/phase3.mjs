@@ -692,6 +692,13 @@ async function runFinanceActions() {
   }
 
   // 3) 资金台账真实待归还行：qa9104 对 seed 采购行点“登记归还”，prompt 填 100，API 校验待确认/待归还。
+  let newRepayment = null
+  const paymentId = fin.payments[0]?.id
+  const repaymentPending = async () => {
+    const r = await apiCall('GET', '/admin-api/foray/procurement/repayment/page', tokenApp, { params: { status: 'PENDING_CONFIRM', pageNo: '1', pageSize: '100' } })
+    return r?.code === 0 ? (r.data?.list || []) : []
+  }
+  const beforeRepayIds = new Set((await repaymentPending()).map((x) => x.id))
   await ensureRole('qa9104')
   await page.goto('/procurement?tab=finance')
   await sleep(900)
@@ -709,12 +716,14 @@ async function runFinanceActions() {
       check('登记归还成功提示', true)
     } catch (e) { check('登记归还成功提示', false, e instanceof Error ? e.message : String(e)) }
     try { await page.waitSettled({ quietMs: 450, timeout: 10000 }) } catch { await sleep(600) }
-    const paymentId = fin.payments[0]?.id
     const adv = await apiWait(() => apiCall('GET', '/admin-api/foray/procurement/advance/get', tokenFin, { params: { paymentId: String(paymentId) } }),
       (r) => r?.code === 0 && Math.abs(Number(r.data?.pendingConfirmAmount) - 100) < 0.001)
     // 登记归还后资金进入待确认；确认前 outstanding（净待归还）仍为原净额 800。
     check('归还 100 后 API 待确认=100/待归还=800', adv?.code === 0 && Math.abs(Number(adv.data?.pendingConfirmAmount) - 100) < 0.001 && Math.abs(Number(adv.data?.outstandingAmount) - 800) < 0.001,
       adv && { code: adv.code, pending: adv.data?.pendingConfirmAmount, outstanding: adv.data?.outstandingAmount, paymentId })
+    const created = await apiWait(repaymentPending, (list) => list.some((x) => !beforeRepayIds.has(x.id)), 10000)
+    newRepayment = created.find((x) => !beforeRepayIds.has(x.id)) || null
+    check('登记归还生成新的待确认归还单', !!newRepayment, created.map((x) => ({ id: x.id, no: x.repaymentNo, amount: x.totalAmount, status: x.status })))
   }
 
   // 4) 拒绝反例：非申请人/非财务角色 qa9113 调用登记接口被拒，不产生新购买。
@@ -727,10 +736,111 @@ async function runFinanceActions() {
   const afterDeny = await purchaseTotal(tokenFin, approvedId)
   check('无权角色登记被拒（非 0 业务码/非 2xx 且不落账）', deny.http >= 400 || deny.code !== 0, { http: deny.http, code: deny.code, msg: deny.msg })
   check('无权登记不改变购买数', afterDeny === beforeDeny, { beforeDeny, afterDeny })
+
+  // 5) 付款人真实点击确认到账：qa9101 在“我的垫付 → 待确认”点击新归还单的「确认到账」。
+  //    确认动作只走真实 UI 点击（不走 API 代点）；随后用新幂等键重放确认，验证重复拒绝且金额不重复变化。
+  current.page = 'my-advances'; current.vp = '1366'
+  await openPage({ ...pagesByKey['my-advances'], role: 'qa9101' }, { theme: 'light', vp })
+  const statusClicked = await page.eval(`(() => {
+    const seg = document.querySelector('[role="radiogroup"][aria-label="垫付状态"]');
+    if (!seg) return 'missing';
+    const b = Array.from(seg.querySelectorAll('button')).find((x) => (x.innerText || '').trim() === '待确认');
+    if (!b) return 'button-missing';
+    b.scrollIntoView({ block: 'center' }); b.click(); return 'clicked';
+  })()`)
+  check('我的垫付状态筛选「待确认」可点', statusClicked === 'clicked', statusClicked)
+  let rowReady = false
+  if (newRepayment) {
+    try {
+      await page.waitFor(`Array.from(document.querySelectorAll('.el-table__row')).some((r) => (r.innerText || '').includes(${JSON.stringify(newRepayment.repaymentNo)}))`, { timeout: 12000, label: '付款人待确认归还行' })
+      rowReady = true
+    } catch { /* 下方 check 给出失败证据 */ }
+  }
+  check('付款人待确认列表含新归还单', !!newRepayment && rowReady, { no: newRepayment?.repaymentNo || null, rowReady })
+  if (newRepayment && rowReady) {
+    const tokenPayer = await apiLogin('qa9101')
+    const summaryReq = () => apiCall('GET', '/admin-api/foray/procurement/advance/my-summary', tokenPayer)
+    const beforeSummary = await summaryReq()
+    const cardValue = () => page.eval(`(() => {
+      const li = Array.from(document.querySelectorAll('.cards li')).find((x) => (x.innerText || '').includes('待确认到账'));
+      return li ? (li.querySelector('b')?.textContent || '').trim() : null;
+    })()`)
+    const beforeCard = await cardValue()
+    const confirmCap = { value: null }
+    const offConfirm = net.hook(
+      (url, method) => method === 'POST' && url.includes('/foray/procurement/repayment/confirm'),
+      (url, method, paused) => {
+        const headers = paused.request?.headers || {}
+        let body = null
+        try { body = JSON.parse(paused.request?.postData || '{}') } catch { body = paused.request?.postData || null }
+        confirmCap.value = { body, idem: idemHeader(headers) }
+        return { continue: true }
+      },
+    )
+    let clickErr = null
+    try {
+      const clickRes = await page.eval(`(() => {
+        const row = Array.from(document.querySelectorAll('.el-table__row')).find((r) => (r.innerText || '').includes(${JSON.stringify(newRepayment.repaymentNo)}));
+        if (!row) return 'row-missing';
+        const b = Array.from(row.querySelectorAll('button')).find((x) => (x.innerText || '').trim() === '确认到账');
+        if (!b) return 'button-missing';
+        b.scrollIntoView({ block: 'center' }); b.click(); return 'clicked';
+      })()`)
+      if (clickRes !== 'clicked') clickErr = `click=${clickRes}`
+      else await page.waitFor(`document.body.innerText.includes('已确认到账。')`, { timeout: 15000, label: '确认到账成功提示' })
+    } catch (e) { clickErr = e instanceof Error ? e.message : String(e) } finally { offConfirm() }
+    check('付款人真实点击「确认到账」成功提示', !clickErr, clickErr || 'ok')
+    const capBody = confirmCap.value?.body
+    check('确认到账 UI 请求体携带 repaymentId（非错字段 id）',
+      !!capBody && Number(capBody.repaymentId) === Number(newRepayment.id) && capBody.id === undefined,
+      confirmCap.value)
+    check('确认到账 UI 请求带 Idempotency-Key', Boolean(confirmCap.value?.idem), confirmCap.value && { hasIdem: Boolean(confirmCap.value.idem) })
+    const afterAdv = await apiWait(() => apiCall('GET', '/admin-api/foray/procurement/advance/get', tokenPayer, { params: { paymentId: String(paymentId) } }),
+      (r) => r?.code === 0 && Math.abs(Number(r.data?.pendingConfirmAmount ?? -1)) < 0.001, 6000)
+    check('确认到账后 API 待确认=0/已确认=100/待归还=700',
+      afterAdv?.code === 0 && Math.abs(Number(afterAdv.data?.pendingConfirmAmount)) < 0.001 && Math.abs(Number(afterAdv.data?.confirmedReturnedAmount) - 100) < 0.001 && Math.abs(Number(afterAdv.data?.outstandingAmount) - 700) < 0.001,
+      afterAdv && { code: afterAdv.code, pending: afterAdv.data?.pendingConfirmAmount, confirmed: afterAdv.data?.confirmedReturnedAmount, outstanding: afterAdv.data?.outstandingAmount })
+    const expectedSummary = Number(beforeSummary?.data?.pendingConfirmAmount) - 100
+    const afterSummary = await apiWait(summaryReq, (r) => r?.code === 0 && Math.abs(Number(r.data?.pendingConfirmAmount) - expectedSummary) < 0.001, 6000)
+    check('确认后我的垫付汇总待确认金额减少 100',
+      beforeSummary?.code === 0 && afterSummary?.code === 0 && Math.abs(Number(afterSummary.data?.pendingConfirmAmount) - expectedSummary) < 0.001,
+      { before: beforeSummary?.data?.pendingConfirmAmount, after: afterSummary?.data?.pendingConfirmAmount, expectedSummary })
+    let rowGone = false
+    try {
+      await page.waitFor(`!Array.from(document.querySelectorAll('.el-table__row')).some((r) => (r.innerText || '').includes(${JSON.stringify(newRepayment.repaymentNo)}))`, { timeout: 10000, label: '确认后待确认行移除' })
+      rowGone = true
+    } catch { /* 下方 check 给出失败证据 */ }
+    check('确认到账后 UI 待确认行移除', rowGone, newRepayment.repaymentNo)
+    const afterCard = await cardValue()
+    const parseAmount = (text) => { if (!text) return null; const v = Number(String(text).replace(/[^\d.-]/g, '')); return Number.isFinite(v) ? v : null }
+    const afterCardNum = parseAmount(afterCard)
+    const expectedPending = afterSummary?.code === 0 ? Number(afterSummary.data?.pendingConfirmAmount) : null
+    check('确认到账后 UI「待确认到账」卡片金额随刷新',
+      afterCardNum !== null && expectedPending !== null && Math.abs(afterCardNum - expectedPending) < 0.001,
+      { beforeCard, afterCard, expectedPending })
+    const dup = await apiCall('POST', '/admin-api/foray/procurement/repayment/confirm', tokenPayer, {
+      idem: `qa7-dup-confirm-${Date.now()}`,
+      body: { repaymentId: newRepayment.id },
+    })
+    const dupAdv = await apiCall('GET', '/admin-api/foray/procurement/advance/get', tokenPayer, { params: { paymentId: String(paymentId) } })
+    check('重复确认到账被拒（新幂等键）且金额不重复变化',
+      (dup.http >= 400 || dup.code !== 0)
+      && dupAdv?.code === 0 && Math.abs(Number(dupAdv.data?.pendingConfirmAmount)) < 0.001 && Math.abs(Number(dupAdv.data?.confirmedReturnedAmount) - 100) < 0.001 && Math.abs(Number(dupAdv.data?.outstandingAmount) - 700) < 0.001,
+      { dup: { http: dup.http, code: dup.code, msg: dup.msg }, pending: dupAdv?.data?.pendingConfirmAmount, confirmed: dupAdv?.data?.confirmedReturnedAmount, outstanding: dupAdv?.data?.outstandingAmount })
+  }
 }
 
 async function runAttendanceUi() {
   current.scenario = 'attendance-ui'
+  const spanText = (minutes) => {
+    if (minutes === null || minutes === undefined || Number.isNaN(minutes)) return '—'
+    const total = Math.abs(Math.round(Number(minutes)))
+    const hours = Math.floor(total / 60)
+    const mins = total % 60
+    if (!hours) return `${mins}m`
+    if (!mins) return `${hours}h`
+    return `${hours}h ${mins}m`
+  }
   for (const [key, vpKey, theme] of [['attendance-heatmap', '1366', 'light'], ['attendance-heatmap', '390', 'light'], ['attendance-today', '1366', 'light'], ['attendance-day', '390', 'light'], ['requests', '1366', 'light']]) {
     const def = pagesByKey[key]
     const vp = viewports.find((v) => v.key === vpKey)
@@ -739,8 +849,24 @@ async function runAttendanceUi() {
     await page.screenshot(shot(`att-${def.key}-${vpKey}.png`), { fullPage: true }).catch(() => {})
     const text = await page.eval(`document.body.innerText`)
     if (key === 'attendance-heatmap') {
-      const cells = await page.count('[data-testid="heatmap-cell"], .heatmap__cell, .heatmap-cell, [data-level]')
-      check(`热力图含日格 (${vpKey})`, cells > 0, cells)
+      // 候选 UI 日格为 button.hcell[data-date]；图例里的 .hcell 是 span，不计入日格。
+      const dayCells = await page.eval(`(() => Array.from(document.querySelectorAll('button.hcell[data-date]')).map((el) => ({
+        date: el.getAttribute('data-date') || '',
+        label: (el.getAttribute('aria-label') || '').trim(),
+        text: (el.innerText || '').trim(),
+      })))()`)
+      const validDates = dayCells.every((c) => /^\d{4}-\d{2}-\d{2}$/.test(c.date))
+      check(`热力图含真实日格 (${vpKey})`, dayCells.length > 0 && validDates, { count: dayCells.length, sample: dayCells.slice(0, 3), invalid: dayCells.filter((c) => !/^\d{4}-\d{2}-\d{2}$/.test(c.date)).slice(0, 2) })
+      const heat = await apiCall('GET', '/admin-api/foray/attendance/heatmap/my', await apiLogin(def.role))
+      const byDate = new Map((heat?.data?.days || []).map((d) => [String(d.date), d]))
+      const matched = dayCells.filter((c) => byDate.has(c.date))
+      const sample = matched.find((c) => Number(byDate.get(c.date)?.actualMinutes) > 0) || matched[0]
+      const d = sample ? byDate.get(sample.date) : null
+      const expectedParts = d ? [`实际 ${spanText(d.actualMinutes)}`, `有效 ${spanText(d.effectiveMinutes)}`] : []
+      check(`热力图日格内容与 API 真数据一致 (${vpKey})`,
+        !!sample && heat?.code === 0 && expectedParts.every((p) => sample.label.includes(p)) && sample.label.includes(sample.date)
+        && (!d.hasLeave || sample.label.includes('有请假')) && (!d.hasException || sample.label.includes('有异常')),
+        { matched: matched.length, sample: sample && { date: sample.date, label: sample.label }, expectedParts, apiCode: heat?.code, day: d && { actualMinutes: d.actualMinutes, effectiveMinutes: d.effectiveMinutes, hasLeave: d.hasLeave, hasException: d.hasException } })
       check(`热力图图例五档文案 (${vpKey})`, /119|120|239|240|359|360|≥360/.test(text), text.slice(0, 160))
     }
     if (key === 'attendance-day') {
@@ -785,7 +911,13 @@ async function runStates() {
             hook: () => {
               if (state === 'loading') net.hook((url, method) => method === 'GET' && url.includes('/admin-api/'), async () => ({ delay: 2500, then: 'continue' }))
               if (state === 'error') net.hook((url, method) => method === 'GET' && url.includes('/admin-api/'), () => ({ fail: { status: 500, code: 500, msg: '模拟服务异常' } }))
-              if (state === 'empty') net.hook((url, method) => method === 'GET' && /\/admin-api\/.*\/(page|my-page)(\?|$)/.test(url), () => ({ body: { list: [], total: 0 } }))
+              if (state === 'empty') net.hook(
+                (url, method) => method === 'GET' && (/\/admin-api\/.*\/(page|my-page)(\?|$)/.test(url) || /\/admin-api\/.*\/stats\/(summary|trend|breakdown|aging)(\?|$)/.test(url)),
+                (url) => {
+                  if (/\/stats\/summary(\?|$)/.test(url)) return { body: {} }
+                  if (/\/stats\/(trend|breakdown|aging)(\?|$)/.test(url)) return { body: [] }
+                  return { body: { list: [], total: 0 } }
+                })
             },
             action: async () => {
               await page.goto(resolveRoute(def.route))
@@ -793,13 +925,13 @@ async function runStates() {
               await page.screenshot(shot(`s-${def.key}-${state}-${vpKey}.png`), { fullPage: true }).catch(() => {})
               const probe = await page.eval(`(() => {
                 const text = document.body ? document.body.innerText : '';
-                const sel = '[data-state],[class*="state"],[class*="skeleton"],[class*="empty"],[class*="error"],[aria-busy="true"]';
-                return { text: text.slice(0, 500), markers: Array.from(document.querySelectorAll(sel)).map((e) => ({ cls: String(e.className || '').slice(0, 80), state: e.getAttribute('data-state'), busy: e.getAttribute('aria-busy') })).slice(0, 8) };
+                const sel = '[data-state],[class*="state"],[class*="skeleton"],[class*="empty"],[class*="error"],[class*="loading"],.el-loading-mask,.el-loading-spinner,[aria-busy="true"]';
+                return { text: text.slice(0, 4000), markers: Array.from(document.querySelectorAll(sel)).map((e) => ({ cls: String(e.className || '').slice(0, 80), state: e.getAttribute('data-state'), busy: e.getAttribute('aria-busy') })).slice(0, 8) };
               })()`)
               const t = probe.text
               let ok = false
               if (state === 'loading') ok = /加载中|请稍候|Loading|skeleton/i.test(t) || probe.markers.some((m) => m.busy === 'true' || /loading/.test(m.cls))
-              if (state === 'empty') ok = /暂无|没有数据|无数据|还没有|空空如也|暂无数据/.test(t) || probe.markers.some((m) => /empty/.test(m.state || '') || /empty/.test(m.cls))
+              if (state === 'empty') ok = /暂无|没有|无.{0,6}数据|空空如也/.test(t) || probe.markers.some((m) => /empty/.test(m.state || '') || /empty/.test(m.cls))
               if (state === 'error') ok = /失败|异常|错误|重试|稍后再试/.test(t) || probe.markers.some((m) => /error/.test(m.state || '') || /error/.test(m.cls))
               check(`${def.key} ${state} 态可见 (${vpKey})`, ok, { text: t.slice(0, 200), markers: probe.markers.slice(0, 3) })
             },
