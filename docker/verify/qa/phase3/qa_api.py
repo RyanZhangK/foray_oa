@@ -131,8 +131,12 @@ def _redis_base(args):
     if not project:
         raise RuntimeError("redis client not addressed: set QA_REDIS_HOST/QA_REDIS_PORT or PROJECT for compose fallback")
     env_file = os.environ.get("ENV_FILE")
+    # POSIX sh only: Alpine's BusyBox ash treats the Bash-only "${@:3}" as a
+    # substring of the joined positional parameters, turning "0 --scan ..." into
+    # "-scan ...". Shift the db argument instead so every sh passes the client
+    # arguments through unchanged.
     script = ('if [ -n "${FORAY_REDIS_PASSWORD:-}" ]; then export REDISCLI_AUTH="$FORAY_REDIS_PASSWORD"; fi; '
-              'exec redis-cli --no-auth-warning --raw -n "$1" "$2" "${@:3}"')
+              'db="$1"; shift; exec redis-cli --no-auth-warning --raw -n "$db" "$@"')
     argv = ["docker", "compose", "-p", project]
     if env_file:
         argv += ["--env-file", env_file]

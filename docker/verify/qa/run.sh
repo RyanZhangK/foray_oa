@@ -124,7 +124,7 @@ capture_server_tail() {
   } > "$tmp" 2>/dev/null || true
   # 合成随机口令本身也整体替换（防止以非标准格式落日志）。
   local v
-  for v in "${MYSQL_ROOT_PASSWORD:-}" "${FORAY_DB_PASSWORD:-}" "${FORAY_REDIS_PASSWORD:-}"; do
+  for v in "${MYSQL_ROOT_PASSWORD:-}" "${FORAY_DB_PASSWORD:-}" "${FORAY_REDIS_PASSWORD:-}" "${FORAY_ENCRYPTOR_PASSWORD:-}"; do
     [ -n "$v" ] || continue
     v="$(escape_sed_replacement "$v")"
     sed -i "s|${v}|[REDACTED]|g" "$tmp" 2>/dev/null || true

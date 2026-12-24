@@ -145,22 +145,56 @@ def index_cases():
     expect("index zero browser checks fails", rc != 0 and any("零执行" in e for e in errs), out)
 
 
-def junit_xml(dirname, name, tests, skipped=0, failures=0, errors=0):
+JUNIT_BASE = ["base_%02d" % i for i in range(29)]
+JUNIT_NEW = ["aud09_14_%02d" % i for i in range(8)]
+JUNIT_GUARD = ["guard_%02d" % i for i in range(4)]
+
+
+def junit_source(root, methods_a, guard=JUNIT_GUARD, extra=""):
+    """Write a synthetic src/test/java tree with real @Test-shaped methods."""
+    def body(methods, extra_text=""):
+        lines = []
+        for m in methods:
+            lines.append("    @Test")
+            lines.append("    void %s() {" % m)
+            lines.append('        // fake @Test in comment must be ignored')
+            lines.append('        String url = "jdbc:mysql://host/db"; String fake = "@Test x";')
+            lines.append("    }")
+        lines.append(extra_text)
+        return "\n".join(lines)
+    base = os.path.join(root, "src", "test", "java", "com", "x")
+    os.makedirs(base, exist_ok=True)
+    with open(os.path.join(base, "FundMysqlConcurrencyTest.java"), "w", encoding="utf-8") as f:
+        f.write("package com.x;\nclass FundMysqlConcurrencyTest {\n%s\n}\n" % body(methods_a, extra))
+    with open(os.path.join(base, "FundItGuardTest.java"), "w", encoding="utf-8") as f:
+        f.write("package com.x;\nclass FundItGuardTest {\n%s\n}\n" % body(guard))
+
+
+def junit_xml(dirname, name, methods, tests=None, skipped=0, failures=0, errors=0):
     os.makedirs(dirname, exist_ok=True)
+    if tests is None:
+        tests = len(methods)
+    cases = "".join('<testcase name="%s" classname="com.x.%s"/>' % (m, name) for m in methods)
     with open(os.path.join(dirname, "TEST-%s.xml" % name), "w", encoding="utf-8") as f:
-        f.write('<testsuite name="com.x.%s" tests="%d" skipped="%d" failures="%d" errors="%d"></testsuite>' %
-                (name, tests, skipped, failures, errors))
+        f.write('<testsuite name="com.x.%s" tests="%d" skipped="%d" failures="%d" errors="%d">%s</testsuite>' %
+                (name, tests, skipped, failures, errors, cases))
 
 
-def run_junit(mutate=None):
+def run_junit(mutate=None, integration=False, source_a=None, report_a=None, extra_source=""):
     tmp = tempfile.mkdtemp(prefix="qa7-junit-selftest-")
     try:
+        if source_a is None:
+            source_a = JUNIT_BASE + (JUNIT_NEW if integration else [])
+        if report_a is None:
+            report_a = source_a
+        junit_source(tmp, source_a, extra=extra_source)
         base = os.path.join(tmp, "foray-server", "target", "surefire-reports")
-        junit_xml(base, "FundMysqlConcurrencyTest", 29)
-        junit_xml(base, "FundItGuardTest", 4)
+        junit_xml(base, "FundMysqlConcurrencyTest", report_a)
+        junit_xml(base, "FundItGuardTest", JUNIT_GUARD)
         if mutate:
             mutate(tmp, base)
-        p = subprocess.run([sys.executable, JUNIT, "--reports", tmp], capture_output=True, text=True)
+        p = subprocess.run([sys.executable, JUNIT, "--reports", tmp, "--source-root", tmp],
+                           capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -168,20 +202,40 @@ def run_junit(mutate=None):
 
 def junit_cases():
     rc, out = run_junit()
-    expect("junit complete passes", rc == 0 and "PASS" in out, out)
+    expect("junit baseline 29 matches source passes", rc == 0 and "PASS" in out, out)
+    rc, out = run_junit(integration=True)
+    expect("junit integration 37 matches source passes", rc == 0 and "PASS" in out, out)
+    rc, out = run_junit(integration=True, report_a=JUNIT_BASE)
+    expect("junit integration source 37 vs report 29 fails with all 8 new missing",
+           rc != 0 and "缺少用例" in out and "测试数不符" in out and
+           all(m in out for m in JUNIT_NEW), out)
+    rc, out = run_junit(report_a=JUNIT_BASE + JUNIT_NEW)
+    expect("junit baseline source 29 rejects unexpected 37 report",
+           rc != 0 and "多余用例" in out and all(m in out for m in JUNIT_NEW), out)
+    def one_missing_dup(t, b):
+        junit_xml(b, "FundMysqlConcurrencyTest", JUNIT_BASE[:-1] + [JUNIT_BASE[0]])
+    rc, out = run_junit(one_missing_dup)
+    expect("junit one source case missing (duplicate fills count) fails",
+           rc != 0 and "缺少用例" in out and "重复用例" in out and JUNIT_BASE[-1] in out, out)
+    def count_only(t, b):
+        junit_xml(b, "FundMysqlConcurrencyTest", [], tests=29)
+    rc, out = run_junit(count_only)
+    expect("junit count-only report without testcase names fails",
+           rc != 0 and "索引错误" in out and "testcase" in out, out)
     rc, out = run_junit(lambda t, b: os.remove(os.path.join(b, "TEST-FundMysqlConcurrencyTest.xml")))
     expect("junit missing expected class fails", rc != 0 and "MISSING" in out, out)
-    rc, out = run_junit(lambda t, b: junit_xml(b, "FundItGuardTest", 4, skipped=1))
+    rc, out = run_junit(lambda t, b: junit_xml(b, "FundItGuardTest", JUNIT_GUARD, skipped=1))
     expect("junit skipped test fails", rc != 0 and "必测跳过" in out, out)
-    rc, out = run_junit(lambda t, b: junit_xml(b, "FundMysqlConcurrencyTest", 28))
-    expect("junit wrong count fails", rc != 0 and "测试数不符" in out, out)
-    rc, out = run_junit(lambda t, b: junit_xml(b, "FundItGuardTest", 4, errors=1))
+    rc, out = run_junit(mutate=lambda t, b: junit_xml(b, "FundItGuardTest", JUNIT_GUARD[:-1]),
+                        report_a=JUNIT_BASE)
+    expect("junit wrong guard list fails", rc != 0 and "缺少用例" in out, out)
+    rc, out = run_junit(lambda t, b: junit_xml(b, "FundItGuardTest", JUNIT_GUARD, errors=1))
     expect("junit error count fails", rc != 0, out)
     rc, out = run_junit(lambda t, b: shutil.rmtree(b))
     expect("junit zero reports fails", rc != 0 and "零报告" in out, out)
     def dup(t, b):
         other = os.path.join(t, "other", "target", "surefire-reports")
-        junit_xml(other, "FundMysqlConcurrencyTest", 29)
+        junit_xml(other, "FundMysqlConcurrencyTest", JUNIT_BASE)
     rc, out = run_junit(dup)
     expect("junit duplicate report fails", rc != 0 and "重复报告" in out, out)
     def malformed(t, b):
@@ -189,6 +243,63 @@ def junit_cases():
             f.write("<testsuite")
     rc, out = run_junit(malformed)
     expect("junit malformed xml fails", rc != 0 and "索引错误" in out, out)
+    def missing_source(t, b):
+        os.remove(os.path.join(t, "src", "test", "java", "com", "x", "FundItGuardTest.java"))
+    rc, out = run_junit(missing_source)
+    expect("junit missing source fails", rc != 0 and "缺少源码" in out, out)
+    rc, out = run_junit(extra_source="    @ParameterizedTest\n    void param(String x) {\n    }")
+    expect("junit parameterized annotation cannot be indexed fails", rc != 0 and "不支持的测试注解" in out, out)
+    def zero_source(t, b):
+        with open(os.path.join(t, "src", "test", "java", "com", "x", "FundItGuardTest.java"), "w",
+                  encoding="utf-8") as f:
+            f.write("package com.x;\nclass FundItGuardTest {\n}\n")
+    rc, out = run_junit(zero_source)
+    expect("junit zero source tests fails", rc != 0 and "零执行" in out, out)
+
+
+def redis_compose_cases():
+    """The compose fallback runs inside POSIX sh (Alpine ash in CI); prove argv survives."""
+    tmp = tempfile.mkdtemp(prefix="qa7-redis-compose-")
+    old = dict(os.environ)
+    try:
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "docker"), "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\n'
+                    'while [ "$#" -gt 0 ] && [ "$1" != "exec" ]; do shift; done\n'
+                    '[ "$#" -gt 0 ] || { echo "docker stub: missing exec" >&2; exit 64; }\n'
+                    'shift\n'
+                    'while [ "$#" -gt 0 ]; do\n'
+                    '  case "$1" in -T) shift ;; -e) shift 2 ;; *) break ;; esac\n'
+                    'done\n'
+                    'shift\n'
+                    'exec "$@"\n')
+        with open(os.path.join(bindir, "redis-cli"), "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\n'
+                    'printf "ARGV"\n'
+                    'for a in "$@"; do printf "|%s" "$a"; done\n'
+                    'printf "\\n"\n'
+                    'if [ -n "${REDISCLI_AUTH:-}" ]; then echo "AUTH=set"; else echo "AUTH=unset"; fi\n')
+        for name in ("docker", "redis-cli"):
+            os.chmod(os.path.join(bindir, name), 0o755)
+        os.environ["PATH"] = bindir + os.pathsep + old.get("PATH", "")
+        for key in ("QA_REDIS_HOST", "QA_REDIS_PORT", "QA_REDIS_PASSWORD", "COMPOSE_PROJECT_NAME"):
+            os.environ.pop(key, None)
+        os.environ["PROJECT"] = "foray-qa-selftest"
+        os.environ["ENV_FILE"] = os.path.join(tmp, ".env.qa")
+        os.environ["QA_REDIS_DB"] = "2"
+        os.environ["FORAY_REDIS_PASSWORD"] = "compose-secret"
+        import qa_api
+        out = qa_api.redis_run("--scan", "--pattern", "*menu_role_ids*")
+        lines = out.splitlines()
+        expect("redis compose passes client argv unchanged through POSIX sh",
+               len(lines) == 2 and lines[0] == "ARGV|--no-auth-warning|--raw|-n|2|--scan|--pattern|*menu_role_ids*", out)
+        expect("redis compose passes auth via env only (not argv)", lines[-1] == "AUTH=set", out)
+        expect("redis compose does not expose password in output", "compose-secret" not in out, out)
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def browser_cases():
@@ -200,7 +311,7 @@ def browser_cases():
 
 
 def main():
-    for fn in (index_cases, junit_cases, browser_cases):
+    for fn in (index_cases, junit_cases, redis_compose_cases, browser_cases):
         fn()
     print("ALL GATE SELF-TESTS PASS")
     return 0
