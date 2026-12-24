@@ -69,6 +69,25 @@
   background: transparent;
 }
 
+/* ---------- 触控尺寸：窄屏/粗指针下按钮与输入控件不低于 44px ---------- */
+@media (max-width: 767px), (pointer: coarse) {
+  .el-button:not(.is-link):not(.is-text) {
+    min-height: 44px;
+  }
+
+  .el-input__wrapper,
+  .el-select__wrapper,
+  .el-textarea__inner {
+    min-height: 44px;
+  }
+
+  .el-dialog__headerbtn,
+  .el-drawer__close-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 /* ---------- 外壳：路由切换时内容不被压扁 ---------- */
 #app {
   min-height: 100vh;

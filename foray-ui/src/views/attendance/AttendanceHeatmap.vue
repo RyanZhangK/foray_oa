@@ -7,11 +7,13 @@
  * 权限与组织范围全部由后端决定：成员选择器只按 /heatmap/members 返回对象显示；
  * 403/服务异常显示空态且不回退显示本人或他人数据；不提供排名/排行榜/重算。
  *
- * 刷新（A3 §5.4，t9 前的内联等价实现）：
- *   同页 foray:data-changed 事件 / 跨标签 storage → 约 150ms 合并后立即重取；
- *   可见/聚焦距上次成功 ≥30s 才重取；可见页每 60s 低频重取；隐藏暂停；
- *   上海午夜定时器 + 每次触发比较 todayShanghai()，日期变化强制重取；
+ * 刷新：统一经 refreshBus（subscribeRefresh，domain=attendance）——写后事件/跨标签、
+ *   可见/聚焦（≥30s）、60s 低频、上海午夜都走同一个协调器，本页不再自建定时器或监听。
  *   同条件刷新保留旧值并显示「更新中」，失败保留旧值 + 可重试提示；显式 date 深链跨午夜不重置。
+ *   同条件请求允许并发，旧 token 的结果一律丢弃（防乱序覆盖）。
+ *
+ * 降级：membership.source=UNAVAILABLE 或 status=UNKNOWN 时，不把「无数据」呈现为权威的零出勤：
+ *   无数据日标「?」、汇总零值显示「—」、非零显示「≥」；悬浮/聚焦摘要与日详情同步给出说明。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -38,19 +40,18 @@ import {
   type HeatmapDayRespVO,
   type HeatmapExceptionEntry,
   type HeatmapMember,
+  type HeatmapMembership,
   type HeatmapRespVO,
   type HeatmapSession,
   type HeatmapStatus,
 } from '@/api/attendance'
 import { ApiError } from '@/api/request'
 import { useMockMode } from '@/mock/mode'
+import { toUserMessage } from '@/utils/error'
 import { formatSpan } from '@/utils/format'
+import { subscribeRefresh, todayShanghai } from '@/utils/refreshBus'
 
 const TIMEZONE = 'Asia/Shanghai'
-/** 可见页低频重取（A3 §5.4 默认 60s） */
-const REFRESH_INTERVAL_MS = 60_000
-/** 聚焦/可见时距上次成功至少 30s 才重取 */
-const FOCUS_REFRESH_MIN_MS = 30_000
 /** 热力图默认近 13 周：today-84 .. today（Asia/Shanghai） */
 const RECENT_WEEKS = 13
 const RECENT_SPAN_DAYS = RECENT_WEEKS * 7 - 1
@@ -60,17 +61,6 @@ const route = useRoute()
 const router = useRouter()
 
 /* ------------------------------- 日期工具 ------------------------------- */
-
-function todayShanghai(): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date())
-  const pick = (type: string) => parts.find(part => part.type === type)?.value ?? ''
-  return `${pick('year')}-${pick('month')}-${pick('day')}`
-}
 
 function isValidIsoDate(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
@@ -167,6 +157,16 @@ function isMasked(day: Pick<HeatmapDayItem, 'status'>): boolean {
   return day.status === 'FUTURE' || day.status === 'NOT_JOINED' || day.status === 'LEFT'
 }
 
+/** 成员关系读取失败/未知：日级与汇总都可能是本地降级值，不能当权威零展示 */
+function membershipDegraded(membership: Pick<HeatmapMembership, 'source' | 'status'> | null | undefined): boolean {
+  return membership?.source === 'UNAVAILABLE' || membership?.status === 'UNKNOWN'
+}
+
+/** 只有签退缺失的异常日：首签存在、末签为空 —— 用独立「未」标记，不混在普通异常里 */
+function isOpenCheckout(dayItem: Pick<HeatmapDayItem, 'hasException' | 'firstCheckInAt' | 'lastCheckOutAt'>): boolean {
+  return dayItem.hasException && !!dayItem.firstCheckInAt && !dayItem.lastCheckOutAt
+}
+
 function leaveKindLabel(kind: number): string {
   return LEAVE_KIND_LABEL[kind as 1 | 2 | 3 | 4] ?? '其他'
 }
@@ -180,8 +180,7 @@ function isForbidden(error: unknown): boolean {
 }
 
 function errorText(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message
-  return '请求没有完成，稍后再试。'
+  return toUserMessage(error)
 }
 
 /* ------------------------------ 路由/范围 ------------------------------ */
@@ -191,13 +190,35 @@ function queryFirst(raw: unknown): string {
   return typeof raw === 'string' ? raw : ''
 }
 
+type RangeMode = 'recent' | 'days365' | 'month' | 'thisYear' | 'pickYear' | 'custom'
+
 const today = ref(todayShanghai())
-const mode = ref<'recent' | 'month'>('recent')
+const mode = ref<RangeMode>('recent')
 const month = ref(today.value.slice(0, 7))
+const year = ref(today.value.slice(0, 4))
+const customStart = ref('')
+const customEnd = ref('')
+const customClamped = ref(false)
+
 const modeOptions: SegmentOption[] = [
   { label: '近 13 周', value: 'recent' },
+  { label: '近 365 天', value: 'days365' },
   { label: '按月', value: 'month' },
+  { label: '本年', value: 'thisYear' },
+  { label: '指定年', value: 'pickYear' },
+  { label: '自定义', value: 'custom' },
 ]
+
+/** 后端热力图单次最长 366 天（ForayAttendanceHeatmapServiceImpl MAX_RANGE_DAYS） */
+const MAX_RANGE_DAYS = 366
+
+function daysBetween(start: string, end: string): number {
+  const toUtc = (iso: string) => {
+    const [y, m, d] = iso.split('-').map(Number)
+    return Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1)
+  }
+  return Math.round((toUtc(end) - toUtc(start)) / 86_400_000)
+}
 
 const targetUserId = computed<number | null>(() => {
   const raw = queryFirst(route.query.userId)
@@ -211,21 +232,52 @@ const selectedDate = computed<string | null>(() => {
   return isValidIsoDate(raw) ? raw : null
 })
 
-const range = computed(() => {
-  if (mode.value === 'recent') {
-    return {
-      startDate: shiftIso(today.value, -RECENT_SPAN_DAYS),
-      endDate: today.value,
-    }
+const customRange = computed(() => {
+  if (isValidIsoDate(customStart.value) && isValidIsoDate(customEnd.value) && customStart.value <= customEnd.value) {
+    return { start: customStart.value, end: customEnd.value }
   }
-  const firstDay = `${month.value}-01`
-  const lastDay = lastDayOfMonth(month.value)
-  return { startDate: mondayOf(firstDay), endDate: shiftIso(mondayOf(lastDay), 6) }
+  return { start: shiftIso(today.value, -6), end: today.value }
 })
 
-/** 显式 date 不在当前窗口时：切到包含该日的月份，保证深链不静默丢日期 */
+const range = computed(() => {
+  switch (mode.value) {
+    case 'days365':
+      return { startDate: shiftIso(today.value, -(MAX_RANGE_DAYS - 1)), endDate: today.value }
+    case 'month': {
+      const firstDay = `${month.value}-01`
+      const lastDay = lastDayOfMonth(month.value)
+      return { startDate: mondayOf(firstDay), endDate: shiftIso(mondayOf(lastDay), 6) }
+    }
+    case 'thisYear':
+      return { startDate: `${today.value.slice(0, 4)}-01-01`, endDate: `${today.value.slice(0, 4)}-12-31` }
+    case 'pickYear':
+      return { startDate: `${year.value}-01-01`, endDate: `${year.value}-12-31` }
+    case 'custom':
+      return { startDate: customRange.value.start, endDate: customRange.value.end }
+    default:
+      return {
+        startDate: shiftIso(today.value, -RECENT_SPAN_DAYS),
+        endDate: today.value,
+      }
+  }
+})
+
+/** 显式 date 不在当前窗口时：切到能包含该日的范围，保证深链不静默丢日期 */
 function ensureDateInRange(date: string) {
   if (date >= range.value.startDate && date <= range.value.endDate) return
+  if (mode.value === 'month') {
+    month.value = date.slice(0, 7)
+    return
+  }
+  if (mode.value === 'thisYear' || mode.value === 'pickYear') {
+    year.value = date.slice(0, 4)
+    return
+  }
+  if (mode.value === 'custom') {
+    customStart.value = mondayOf(date)
+    customEnd.value = shiftIso(mondayOf(date), 6)
+    return
+  }
   mode.value = 'month'
   month.value = date.slice(0, 7)
 }
@@ -294,9 +346,10 @@ const refreshing = ref(false)
 const loadError = ref('')
 const forbidden = ref(false)
 let loadedKey = ''
-let heatBusy = false
-let heatQueued = false
-let lastHeatSuccessAt = 0
+const refreshFailed = ref(false)
+const lastRefreshError = ref('')
+/** 每次调用递增；只允许最新一次请求落盘，旧响应（含同条件刷新）一律丢弃 */
+let heatToken = 0
 
 function heatKey(): string {
   return `${targetUserId.value ?? 'me'}|${range.value.startDate}|${range.value.endDate}`
@@ -307,11 +360,6 @@ async function loadHeatmap() {
     loadError.value = '演示构建不提供热力图数据。'
     return
   }
-  if (heatBusy) {
-    heatQueued = true
-    return
-  }
-  heatBusy = true
   const key = heatKey()
   const token = ++heatToken
   const same = data.value !== null && loadedKey === key
@@ -334,9 +382,9 @@ async function loadHeatmap() {
     forbidden.value = false
     loadError.value = ''
     refreshFailed.value = false
-    lastHeatSuccessAt = Date.now()
+    lastRefreshError.value = ''
   } catch (error) {
-    if (token !== heatToken) return
+    if (token !== heatToken || heatKey() !== key) return
     if (isForbidden(error)) {
       data.value = null
       loadedKey = ''
@@ -354,20 +402,12 @@ async function loadHeatmap() {
       loadError.value = errorText(error)
     }
   } finally {
-    heatBusy = false
-    if (same) refreshing.value = false
-    loading.value = false
-    if (heatQueued) {
-      heatQueued = false
-      void loadHeatmap()
+    if (token === heatToken) {
+      if (same) refreshing.value = false
+      loading.value = false
     }
   }
 }
-
-/** 每次调用递增，用于丢弃「换条件后旧请求」的结果；同条件刷新仍保留旧值 */
-let heatToken = 0
-const refreshFailed = ref(false)
-const lastRefreshError = ref('')
 
 /* ------------------------------- 日详情抽屉 ------------------------------ */
 
@@ -379,8 +419,6 @@ const dayForbidden = ref(false)
 const dayRefreshFailed = ref(false)
 const dayRefreshError = ref('')
 let dayKey = ''
-let dayBusy = false
-let dayQueued = false
 let dayToken = 0
 
 async function loadDay() {
@@ -390,13 +428,9 @@ async function loadDay() {
     day.value = null
     return
   }
-  if (dayBusy) {
-    dayQueued = true
-    return
-  }
-  dayBusy = true
   const userId = targetUserId.value ?? undefined
   const key = `${date}|${userId ?? 'me'}`
+  const token = ++dayToken
   const same = day.value !== null && dayKey === key
   if (same) {
     dayRefreshing.value = true
@@ -406,7 +440,6 @@ async function loadDay() {
     dayKey = ''
     dayError.value = ''
   }
-  const token = ++dayToken
   try {
     const response = userId
       ? await getHeatmapDayApi({ date, userId })
@@ -417,6 +450,7 @@ async function loadDay() {
     dayForbidden.value = false
     dayError.value = ''
     dayRefreshFailed.value = false
+    dayRefreshError.value = ''
   } catch (error) {
     if (token !== dayToken || selectedDate.value !== date || (targetUserId.value ?? undefined) !== userId) return
     if (isForbidden(error)) {
@@ -435,12 +469,9 @@ async function loadDay() {
       dayError.value = errorText(error)
     }
   } finally {
-    dayBusy = false
-    if (same) dayRefreshing.value = false
-    dayLoading.value = false
-    if (dayQueued) {
-      dayQueued = false
-      void loadDay()
+    if (token === dayToken) {
+      if (same) dayRefreshing.value = false
+      dayLoading.value = false
     }
   }
 }
@@ -491,10 +522,6 @@ function goFix() {
 
 /* ------------------------------ 刷新协调 -------------------------------- */
 
-let refreshTimer: number | null = null
-let midnightTimer: number | null = null
-let forceTimer: number | null = null
-
 async function refreshAllNow() {
   await Promise.all([loadHeatmap(), selectedDate.value ? loadDay() : Promise.resolve()])
 }
@@ -507,72 +534,21 @@ function retryDay() {
   void loadDay()
 }
 
-function scheduleForceRefresh() {
+/** refreshBus 回调：午夜/轮询等可能跨日，先同步业务日期；范围变化由 watch 重取热力图 */
+function onRefresh(reason: string) {
   if (mockMode.value) return
-  if (forceTimer !== null) return
-  forceTimer = window.setTimeout(() => {
-    forceTimer = null
-    void refreshAllNow()
-  }, 150)
-}
-
-function todayChanged(): boolean {
-  const local = todayShanghai()
-  if (local !== today.value) {
-    today.value = local
-    return true
+  const before = `${range.value.startDate}|${range.value.endDate}`
+  if (reason === 'midnight' || reason === 'rollover' || reason === 'poll' || reason === 'visible' || reason === 'focus') {
+    const local = todayShanghai()
+    if (local !== today.value) today.value = local
   }
-  return false
-}
-
-function onVisibilityChange() {
-  if (document.visibilityState !== 'visible') return
-  if (todayChanged()) {
-    scheduleForceRefresh()
+  const after = `${range.value.startDate}|${range.value.endDate}`
+  if (before !== after) {
+    // 范围随跨日变化：热力图由 watch([targetUserId, range]) 重取；日详情独立刷新
+    if (selectedDate.value) void loadDay()
     return
   }
-  const now = Date.now()
-  if (now - lastHeatSuccessAt >= FOCUS_REFRESH_MIN_MS) scheduleForceRefresh()
-}
-
-function onFocus() {
-  if (document.visibilityState !== 'visible') return
-  if (todayChanged()) {
-    scheduleForceRefresh()
-    return
-  }
-  if (Date.now() - lastHeatSuccessAt >= FOCUS_REFRESH_MIN_MS) scheduleForceRefresh()
-}
-
-function onAttendanceChanged() {
-  scheduleForceRefresh()
-}
-
-function onStorage(event: StorageEvent) {
-  if (event.key === 'foray:data-changed') scheduleForceRefresh()
-}
-
-function onPeriodic() {
-  if (document.visibilityState !== 'visible') return
-  if (todayChanged()) {
-    void refreshAllNow()
-    return
-  }
-  if (Date.now() - lastHeatSuccessAt >= REFRESH_INTERVAL_MS - 1_000) void refreshAllNow()
-}
-
-function msUntilNextShanghaiMidnight(): number {
-  const shifted = new Date(Date.now() + 8 * 60 * 60 * 1000)
-  const next = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() + 1) - 8 * 60 * 60 * 1000
-  return Math.max(1_000, next - Date.now())
-}
-
-function scheduleMidnight() {
-  if (midnightTimer !== null) window.clearTimeout(midnightTimer)
-  midnightTimer = window.setTimeout(() => {
-    if (todayChanged() && document.visibilityState === 'visible') void refreshAllNow()
-    scheduleMidnight()
-  }, msUntilNextShanghaiMidnight())
+  void refreshAllNow()
 }
 
 /* ------------------------------ 视图派生 -------------------------------- */
@@ -595,11 +571,29 @@ const requestWeekStart = computed(() => {
   return mondayOf(date ?? today.value)
 })
 
+const degradedMembership = computed(() => membershipDegraded(data.value?.membership))
+const dayDegraded = computed(() => membershipDegraded(day.value?.membership ?? data.value?.membership))
+
+/** 降级时不确定的零/汇总：不显示为权威 0，用「—」；非零用「≥」表示下界 */
+function uncertainCount(value: number): string {
+  if (!degradedMembership.value) return String(value)
+  return value > 0 ? `≥${value}` : '—'
+}
+
+function uncertainSpan(minutes: number): string {
+  if (!degradedMembership.value) return formatSpan(minutes)
+  return minutes > 0 ? `≥${formatSpan(minutes)}` : '—'
+}
+
 const membershipNotice = computed(() => {
   const membership = data.value?.membership
   if (!membership) return ''
-  if (membership.source === 'UNAVAILABLE') return '成员身份信息暂不可用，部分日期可能按无数据处理。'
-  if (membership.status === 'UNKNOWN') return '未能确认成员当前状态，部分日期可能按无数据处理。'
+  if (membership.source === 'UNAVAILABLE') {
+    return '成员身份信息暂不可用，以下统计可能不完整：标「?」的日期不是确定的无出勤记录，带「≥」或「—」的汇总不能当作最终结果。'
+  }
+  if (membership.status === 'UNKNOWN') {
+    return '未能确认成员当前状态，以下统计可能不完整：标「?」的日期不是确定的无出勤记录，带「≥」或「—」的汇总不能当作最终结果。'
+  }
   if (membership.status === 'NOT_JOINED') return '该成员在所选日期范围内尚未加入。'
   if (membership.status === 'LEFT') {
     return membership.leftAt ? `该成员已于 ${membership.leftAt} 离队，离队后的日期不参与统计。` : '该成员已离队，离队后的日期不参与统计。'
@@ -676,6 +670,9 @@ function cellClass(dayItem: HeatmapDayItem) {
     `hcell--tone-${statusTone(dayItem.status)}`,
     {
       'hcell--masked': isMasked(dayItem),
+      'hcell--rest': dayItem.restDay && !isMasked(dayItem),
+      'hcell--open': isOpenCheckout(dayItem),
+      'hcell--unknown': degradedMembership.value && dayItem.status === 'NO_DATA',
       'hcell--today': dayItem.date === displayToday.value,
       'hcell--selected': dayItem.date === selectedDate.value,
       'hcell--diff': dayItem.reconciled === false,
@@ -685,10 +682,22 @@ function cellClass(dayItem: HeatmapDayItem) {
 
 function cellMark(dayItem: HeatmapDayItem): string {
   if (isMasked(dayItem)) return ''
+  if (degradedMembership.value && dayItem.status === 'NO_DATA') return '?'
+  if (isOpenCheckout(dayItem)) return '未'
   if (dayItem.hasException) return '!'
   if (dayItem.hasLeave) return '假'
   if (dayItem.hasCorrection) return '补'
   return ''
+}
+
+function printMark(dayItem: HeatmapDayItem): string {
+  const mark = cellMark(dayItem)
+  if (!mark) return '—'
+  if (mark === '未') return '未签退'
+  if (mark === '!') return '异常'
+  if (mark === '假') return '请假'
+  if (mark === '补') return '补卡记录'
+  return '身份不可用（不确定）'
 }
 
 const gridRef = ref<HTMLElement | null>(null)
@@ -696,17 +705,48 @@ const gridRef = ref<HTMLElement | null>(null)
 function dayAria(dayItem: HeatmapDayItem): string {
   const parts = [
     `${dayItem.date} ${weekdayLabel(dayItem.weekday)}`,
+  ]
+  if (degradedMembership.value && dayItem.status === 'NO_DATA') parts.push('数据可能不完整')
+  parts.push(
     `实际 ${formatSpan(dayItem.actualMinutes)}`,
     `有效 ${formatSpan(dayItem.effectiveMinutes)}`,
     statusLabel(dayItem.status),
-  ]
+  )
   if (!isMasked(dayItem)) {
-    if (dayItem.hasException) parts.push('有异常')
+    parts.push(`打卡 ${dayItem.punchCount} 次`)
+    parts.push(
+      dayItem.firstCheckInAt ? `首次签到 ${formatTime(dayItem.firstCheckInAt)}` : '无首次签到',
+      dayItem.lastCheckOutAt ? `最后签退 ${formatTime(dayItem.lastCheckOutAt)}` : '无最后签退',
+    )
+    if (dayItem.restDay) parts.push('休息日')
+    if (isOpenCheckout(dayItem)) parts.push('未签退')
+    else if (dayItem.hasException) parts.push('有异常')
     if (dayItem.hasLeave) parts.push('有请假')
     if (dayItem.hasCorrection) parts.push('有补卡记录')
     if (dayItem.reconciled === false) parts.push('与结算快照不一致')
   }
   return parts.join('，')
+}
+
+/* ------------------------------ 悬停/聚焦摘要 ------------------------------ */
+
+const hoverDay = ref<HeatmapDayItem | null>(null)
+const tipStyle = ref<Record<string, string>>({})
+
+function showHover(event: Event, dayItem: HeatmapDayItem) {
+  const current = event.currentTarget as HTMLElement | null
+  if (!current) return
+  const rect = current.getBoundingClientRect()
+  const width = Math.min(280, (typeof window !== 'undefined' ? window.innerWidth : 360) - 16)
+  const below = rect.bottom + 12
+  const top = below + 160 > (typeof window !== 'undefined' ? window.innerHeight : 800) ? Math.max(8, rect.top - 12) : below
+  const left = Math.max(8, Math.min(rect.left, (typeof window !== 'undefined' ? window.innerWidth : 360) - width - 8))
+  tipStyle.value = { left: `${left}px`, top: `${top}px`, width: `${width}px` }
+  hoverDay.value = dayItem
+}
+
+function hideHover() {
+  hoverDay.value = null
 }
 
 function onGridKeydown(event: KeyboardEvent) {
@@ -802,19 +842,54 @@ function sessionText(session: HeatmapSession): string {
 
 const printTime = ref('')
 
+function printPage() {
+  printTime.value = new Date().toLocaleString('zh-CN', { timeZone: TIMEZONE, hour12: false })
+  window.print()
+}
+
 /* ----------------------------- 生命周期/监听 ----------------------------- */
 
 function onModeChange(value: string | number) {
-  const next = value === 'month' ? 'month' : 'recent'
+  const next = value as RangeMode
   if (next === mode.value) return
-  mode.value = next
   if (next === 'month') month.value = (selectedDate.value ?? today.value).slice(0, 7)
+  if (next === 'pickYear') year.value = (selectedDate.value ?? today.value).slice(0, 4)
+  if (next === 'custom') {
+    customStart.value = shiftIso(today.value, -29)
+    customEnd.value = today.value
+    customClamped.value = false
+  }
+  mode.value = next
 }
 
 function onMonthChange(value: string | null) {
   if (!value) return
   month.value = value
   mode.value = 'month'
+}
+
+function onYearChange(value: string | null) {
+  if (!value) return
+  year.value = String(value).slice(0, 4)
+  mode.value = 'pickYear'
+}
+
+function onCustomChange(value: unknown) {
+  if (!Array.isArray(value) || value.length !== 2) return
+  const [rawStart, rawEnd] = value as [string | null, string | null]
+  if (!isValidIsoDate(rawStart) || !isValidIsoDate(rawEnd)) return
+  let start = rawStart
+  let end = rawEnd
+  if (start > end) [start, end] = [end, start]
+  if (daysBetween(start, end) > MAX_RANGE_DAYS - 1) {
+    end = shiftIso(start, MAX_RANGE_DAYS - 1)
+    customClamped.value = true
+  } else {
+    customClamped.value = false
+  }
+  customStart.value = start
+  customEnd.value = end
+  mode.value = 'custom'
 }
 
 watch([targetUserId, range], () => {
@@ -838,6 +913,8 @@ watch(selectedDate, (date) => {
   void loadDay()
 })
 
+let unsubscribeRefresh: (() => void) | null = null
+
 onMounted(() => {
   printTime.value = new Date().toLocaleString('zh-CN', { timeZone: TIMEZONE, hour12: false })
   if (mockMode.value) {
@@ -847,22 +924,18 @@ onMounted(() => {
   void loadMembers()
   void loadHeatmap()
   if (selectedDate.value) void loadDay()
-  document.addEventListener('visibilitychange', onVisibilityChange)
-  window.addEventListener('focus', onFocus)
-  window.addEventListener('foray:data-changed', onAttendanceChanged)
-  window.addEventListener('storage', onStorage)
-  refreshTimer = window.setInterval(onPeriodic, REFRESH_INTERVAL_MS)
-  scheduleMidnight()
+  // 写后刷新/跨标签/可见聚焦/60s 低频/上海午夜统一走 refreshBus
+  unsubscribeRefresh = subscribeRefresh({
+    domain: 'attendance',
+    onRefresh: (payload) => onRefresh(payload.reason),
+  })
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('visibilitychange', onVisibilityChange)
-  window.removeEventListener('focus', onFocus)
-  window.removeEventListener('foray:data-changed', onAttendanceChanged)
-  window.removeEventListener('storage', onStorage)
-  if (refreshTimer !== null) window.clearInterval(refreshTimer)
-  if (midnightTimer !== null) window.clearTimeout(midnightTimer)
-  if (forceTimer !== null) window.clearTimeout(forceTimer)
+  unsubscribeRefresh?.()
+  unsubscribeRefresh = null
+  heatToken++
+  dayToken++
 })
 
 /* ------------------------------- 模板用计算 ------------------------------ */
@@ -906,6 +979,29 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
             class="hm-month"
             @update:model-value="onMonthChange"
           />
+          <el-date-picker
+            v-if="mode === 'pickYear'"
+            :model-value="year"
+            type="year"
+            value-format="YYYY"
+            aria-label="选择年份"
+            :clearable="false"
+            class="hm-month"
+            @update:model-value="onYearChange"
+          />
+          <el-date-picker
+            v-if="mode === 'custom'"
+            :model-value="[customStart, customEnd]"
+            type="daterange"
+            value-format="YYYY-MM-DD"
+            range-separator="至"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+            aria-label="选择自定义日期范围"
+            class="hm-daterange"
+            @update:model-value="onCustomChange"
+          />
+          <el-button class="no-print" size="small" @click="printPage">打印</el-button>
           <DsStatusTag
             v-if="data"
             :tone="data.dataSource === 'SETTLED' ? 'ok' : data.dataSource === 'REALTIME' ? 'progress' : 'neutral'"
@@ -916,6 +1012,9 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
       <template #below>
         <div class="hm-meta">
           <p class="hm-range">{{ rangeLabel }}</p>
+          <p v-if="mode === 'custom' && customClamped" class="hm-muted no-print">
+            自定义范围最长 366 天，已截到 {{ formatMonthDay(customRange.end) }}。
+          </p>
           <el-select
             v-if="showMemberSelect"
             :model-value="memberSelectValue"
@@ -964,28 +1063,34 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
         <span>更新失败，当前显示的是上次数据。</span>
         <el-button link @click="retryHeatmap">重试</el-button>
       </div>
+      <p v-if="degradedMembership" class="hm-banner hm-banner--warn no-print" role="note">
+        <span>成员身份信息暂不可用：标「?」的日期不是确定的「无记录」，带「≥」或「—」的汇总可能不完整，请稍后刷新再确认。</span>
+      </p>
 
       <section class="hm-stats" aria-label="区间统计">
         <div class="hm-stat">
-          <DsMetric label="出勤天数" :value="data.summary.attendanceDays" unit="天" />
+          <DsMetric label="出勤天数" :value="uncertainCount(data.summary.attendanceDays)" unit="天" />
+        </div>
+        <div class="hm-stat">
+          <DsMetric label="累计有效工时" :value="uncertainSpan(data.summary.effectiveMinutes)" />
         </div>
         <div class="hm-stat">
           <DsMetric
-            label="累计有效工时"
-            :value="formatSpan(data.summary.effectiveMinutes)"
-            :hint="`日均 ${formatSpan(data.summary.averageDailyMinutes)}`"
+            label="日均有效工时"
+            :value="uncertainSpan(data.summary.averageDailyMinutes)"
+            hint="按出勤天数折算"
           />
         </div>
         <div class="hm-stat">
-          <DsMetric label="当前连续出勤" :value="data.summary.currentStreak" unit="天" :hint="currentStreakHint" />
+          <DsMetric label="当前连续出勤" :value="uncertainCount(data.summary.currentStreak)" unit="天" :hint="currentStreakHint" />
         </div>
         <div class="hm-stat">
-          <DsMetric label="最长连续" :value="data.summary.longestStreak" unit="天" />
+          <DsMetric label="最长连续" :value="uncertainCount(data.summary.longestStreak)" unit="天" />
         </div>
         <div class="hm-stat">
           <DsMetric
             label="达标周"
-            :value="data.summary.qualifiedWeeks"
+            :value="uncertainCount(data.summary.qualifiedWeeks)"
             unit="周"
             :hint="`已结算 ${data.summary.settledWeeks} 周 · 未结算 ${data.summary.unsettledWeeks} 周`"
           />
@@ -993,9 +1098,9 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
         <div class="hm-stat">
           <DsMetric
             :label="monthMetricsLabel"
-            :value="data.summary.monthAttendanceDays"
+            :value="uncertainCount(data.summary.monthAttendanceDays)"
             unit="天"
-            :hint="`有效 ${formatSpan(data.summary.monthEffectiveMinutes)}`"
+            :hint="`有效 ${uncertainSpan(data.summary.monthEffectiveMinutes)}`"
           />
         </div>
       </section>
@@ -1016,6 +1121,9 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
           <span class="hm-legend__item"><span class="hm-mark" aria-hidden="true">!</span>异常</span>
           <span class="hm-legend__item"><span class="hm-mark" aria-hidden="true">假</span>请假</span>
           <span class="hm-legend__item"><span class="hm-mark" aria-hidden="true">补</span>补卡</span>
+          <span class="hm-legend__item"><span class="hm-mark" aria-hidden="true">未</span>未签退</span>
+          <span class="hm-legend__item"><span class="hm-mark" aria-hidden="true">?</span>身份不可用（不确定）</span>
+          <span class="hm-legend__item"><span class="hcell hcell--rest hm-legend__swatch" aria-hidden="true"></span>休息日</span>
           <span class="hm-legend__item"><span class="hm-dot" aria-hidden="true"></span>与快照不一致</span>
         </div>
 
@@ -1057,7 +1165,12 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
                       :aria-label="dayAria(cell.day)"
                       :aria-pressed="cell.day.date === selectedDate"
                       :aria-current="cell.day.date === displayToday ? 'date' : undefined"
+                      :aria-describedby="hoverDay && hoverDay.date === cell.day.date ? 'hm-hover-tip' : undefined"
                       @click="openDay(cell.day.date)"
+                      @mouseenter="showHover($event, cell.day)"
+                      @mouseleave="hideHover"
+                      @focus="showHover($event, cell.day)"
+                      @blur="hideHover"
                     >
                       <span v-if="cellMark(cell.day)" class="hcell__mark" aria-hidden="true">
                         {{ cellMark(cell.day) }}
@@ -1071,6 +1184,22 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
           </div>
         </div>
 
+        <div v-if="hoverDay" id="hm-hover-tip" class="hm-tip" role="tooltip" :style="tipStyle">
+          <p class="hm-tip__title">{{ hoverDay.date }} {{ weekdayLabel(hoverDay.weekday) }} · {{ statusLabel(hoverDay.status) }}</p>
+          <p class="hm-tip__row">有效 {{ formatSpan(hoverDay.effectiveMinutes) }} · 实际 {{ formatSpan(hoverDay.actualMinutes) }}</p>
+          <p v-if="!isMasked(hoverDay)" class="hm-tip__row">
+            首签 {{ hoverDay.firstCheckInAt ? formatTime(hoverDay.firstCheckInAt) : '—' }} ·
+            末签 {{ hoverDay.lastCheckOutAt ? formatTime(hoverDay.lastCheckOutAt) : '—' }} ·
+            打卡 {{ hoverDay.punchCount }} 次
+          </p>
+          <p v-if="hoverDay && degradedMembership && hoverDay.status === 'NO_DATA'" class="hm-tip__warn">
+            身份信息暂不可用，这一天不是确定的无记录。
+          </p>
+          <p v-if="!isMasked(hoverDay) && cellMark(hoverDay)" class="hm-tip__row">
+            标记：{{ cellMark(hoverDay) === '未' ? '未签退' : cellMark(hoverDay) === '!' ? '异常' : cellMark(hoverDay) === '假' ? '请假' : cellMark(hoverDay) === '补' ? '补卡' : '身份不可用（不确定）' }}
+          </p>
+        </div>
+
         <p class="hm-hint">
           用方向键在日期间移动，回车或空格打开日详情。{{ displayToday === today ? '' : `业务日期 ${displayToday}。` }}
         </p>
@@ -1078,7 +1207,10 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
 
       <section class="hm-print print-only" aria-label="每日明细（打印）">
         <h2 class="hm-print__title">每日明细</h2>
-        <p class="hm-print__meta">统计范围 {{ data.startDate }} 至 {{ data.endDate }}；打印时间：{{ printTime }}</p>
+        <p class="hm-print__meta">
+          统计范围 {{ data.startDate }} 至 {{ data.endDate }}；打印时间：{{ printTime }}
+          <template v-if="degradedMembership">；成员身份信息暂不可用，标「?」的日期不是确定的无记录，带「≥」或「—」的汇总可能不完整</template>
+        </p>
         <table class="hm-print__table">
           <thead>
             <tr>
@@ -1087,6 +1219,7 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
               <th scope="col">实际工时</th>
               <th scope="col">有效工时</th>
               <th scope="col">状态</th>
+              <th scope="col">标记</th>
             </tr>
           </thead>
           <tbody>
@@ -1096,6 +1229,7 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
               <td>{{ formatSpan(item.actualMinutes) }}</td>
               <td>{{ formatSpan(item.effectiveMinutes) }}</td>
               <td>{{ statusLabel(item.status) }}</td>
+              <td>{{ printMark(item) }}</td>
             </tr>
           </tbody>
         </table>
@@ -1137,6 +1271,10 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
             <h3 class="day__date">{{ day.date }} {{ weekdayLabel(day.weekday) }}</h3>
             <DsStatusTag :tone="dayTone" :label="statusLabel(day.status)" />
           </div>
+
+          <p v-if="dayDegraded" class="hm-banner hm-banner--warn" role="note">
+            成员身份信息暂不可用：这一天的「无数据」不代表确定没有出勤，请稍后刷新再确认。
+          </p>
 
           <p v-if="isMasked(day)" class="hm-banner hm-banner--info" role="note">
             该日期为「{{ statusLabel(day.status) }}」，不参与统计；下面保留可能的原始记录。
@@ -1266,6 +1404,11 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
   max-width: 100%;
 }
 
+.hm-daterange {
+  width: min(260px, 100%);
+  max-width: 100%;
+}
+
 .hm-meta {
   display: flex;
   flex-wrap: wrap;
@@ -1314,6 +1457,12 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
 
 .hm-banner--info {
   border-color: var(--color-line-strong);
+}
+
+.hm-banner--warn {
+  border-color: var(--color-state-attention);
+  background: var(--color-state-attention-soft, var(--color-surface-raised));
+  color: var(--color-fg);
 }
 
 .hm-stats {
@@ -1536,6 +1685,31 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
   cursor: pointer;
 }
 
+.hcell--rest {
+  background: var(--color-surface);
+  border-color: var(--color-line);
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0,
+    transparent 4px,
+    var(--color-line) 4px,
+    var(--color-line) 5px
+  );
+  color: var(--color-fg-secondary);
+}
+
+.hcell--open {
+  border-style: solid;
+  border-color: var(--color-state-attention);
+}
+
+.hcell--unknown {
+  background: var(--color-surface-raised);
+  border-style: dotted;
+  border-color: var(--color-line-strong);
+  color: var(--color-fg-secondary);
+}
+
 .hcell--today {
   box-shadow: 0 0 0 2px var(--color-fg);
 }
@@ -1568,6 +1742,38 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
 .hcell:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: 2px;
+}
+
+.hm-tip {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-fg);
+  box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.16));
+  font-size: var(--font-size-12);
+  line-height: var(--line-height-body);
+  pointer-events: none;
+}
+
+.hm-tip__title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.hm-tip__row,
+.hm-tip__warn {
+  margin: 0;
+  color: var(--color-fg-secondary);
+}
+
+.hm-tip__warn {
+  color: var(--color-state-attention);
 }
 
 .hm-hint {
@@ -1731,6 +1937,10 @@ const monthMetricsLabel = computed(() => `本月出勤 · ${data.value?.summary.
 @media print {
   .hm-print {
     display: block;
+  }
+
+  .hm-tip {
+    display: none !important;
   }
 }
 

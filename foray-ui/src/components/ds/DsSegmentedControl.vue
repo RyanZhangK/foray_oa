@@ -105,15 +105,17 @@ function onKeydown(e: KeyboardEvent, index: number) {
 <style scoped lang="scss">
 .seg {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 2px;
   border-radius: var(--radius-pill);
   background: var(--color-surface-sunken);
   border: 1px solid var(--color-line);
-  /* 细分段不放横向滚动：三四个选项必须整体可见（滚动会把「本周」挤出去半截） */
+  /* 选项多时换行而不是撑破页面：窄屏上 8 个筛选项曾把 390px 视口顶出 469px。 */
   width: fit-content;
   max-width: 100%;
+  min-width: 0;
   flex: none;
 }
 
@@ -168,6 +170,27 @@ function onKeydown(e: KeyboardEvent, index: number) {
     height: 28px;
     padding: 0 12px;
     font-size: var(--font-size-13);
+  }
+}
+
+/*
+ * 触控/窄屏：44px 最小命中高度（WCAG 2.5.5）。桌面鼠标端保留 24/28 的紧凑档位，
+ * 但选项换行对所有尺寸生效，不再依赖横向滚动或截断。
+ */
+@media (max-width: 767px), (pointer: coarse) {
+  .seg {
+    align-items: stretch;
+    border-radius: var(--radius-md, 12px);
+  }
+
+  .seg__item,
+  .seg--md .seg__item {
+    height: auto;
+    min-height: 44px;
+    padding: 0 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
   }
 }
 </style>

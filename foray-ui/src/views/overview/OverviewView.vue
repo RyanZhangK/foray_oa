@@ -1228,6 +1228,9 @@ const HEATMAP_LEGEND: { level: 0 | 1 | 2 | 3 | 4; label: string }[] = [
   { level: 4, label: '≥360' },
 ]
 const heatmapNotJoined = computed(() => heatmap.value?.membership?.status === 'NOT_JOINED')
+const heatmapDegraded = computed(
+  () => heatmap.value?.membership?.source === 'UNAVAILABLE' || heatmap.value?.membership?.status === 'UNKNOWN',
+)
 const heatmapSummary = computed(() => {
   const summary = heatmap.value?.summary
   if (!summary) return null
@@ -1245,6 +1248,11 @@ const heatmapSummary = computed(() => {
 const heatmapMetaText = computed(() => {
   const summary = heatmapSummary.value
   if (!summary) return ''
+  if (heatmapDegraded.value) {
+    const days = summary.attendanceDays > 0 ? `≥${summary.attendanceDays}` : '—'
+    const hours = Number(summary.effectiveHours) > 0 ? `≥${summary.effectiveHours}` : '—'
+    return `本月出勤 ${days} 天 · 有效工时 ${hours}h（身份信息暂不可用）`
+  }
   return `本月出勤 ${summary.attendanceDays} 天 · 有效工时 ${summary.effectiveHours}h`
 })
 
@@ -1255,6 +1263,7 @@ interface HeatmapCell {
   today?: boolean
   /** 在 13 周窗口内才给日期深链；窗口外的空白格只占位 */
   linkable: boolean
+  uncertain?: boolean
 }
 const heatmapColumns = computed<HeatmapCell[][]>(() => {
   const days = heatmap.value?.days ?? []
@@ -1268,8 +1277,11 @@ const heatmapColumns = computed<HeatmapCell[][]>(() => {
       const date = toISODate(addDays(start, week * 7 + weekday))
       const item = byDate.get(date)
       const linkable = date <= todayIso.value && date >= days[0].date
+      const uncertain = !!item && heatmapDegraded.value && item.status === 'NO_DATA'
       const cellLabel = item
-        ? `${date} ${formatWeekday(date)} ${formatSpan(item.effectiveMinutes)}`
+        ? uncertain
+          ? `${date} ${formatWeekday(date)} 数据可能不完整（身份信息暂不可用）`
+          : `${date} ${formatWeekday(date)} ${formatSpan(item.effectiveMinutes)}`
         : linkable
           ? `${date} 无出勤数据`
           : undefined
@@ -1279,6 +1291,7 @@ const heatmapColumns = computed<HeatmapCell[][]>(() => {
         label: cellLabel,
         today: date === todayIso.value,
         linkable,
+        uncertain,
       })
     }
     cols.push(col)
@@ -1687,6 +1700,9 @@ const gridStyle = computed(() => {
           </p>
           <p v-else-if="!heatmapColumns.length" class="hm__state">暂无出勤数据。</p>
           <div v-else class="hm">
+            <p v-if="heatmapDegraded" class="hm__state" role="note">
+              成员身份信息暂不可用：汇总可能不完整，「?」日期不是确定的无记录。
+            </p>
             <div class="hm__chart" role="group" aria-label="近 13 周每日有效工时">
               <div v-for="(col, ci) in heatmapColumns" :key="ci" class="hm__col">
                 <template v-for="cell in col" :key="cell.date">
@@ -1694,7 +1710,7 @@ const gridStyle = computed(() => {
                     v-if="cell.linkable"
                     :to="{ path: '/attendance', query: { view: 'heatmap', date: cell.date } }"
                     class="hm__cell"
-                    :class="[`hm__cell--l${cell.level ?? 0}`, { 'is-today': cell.today }]"
+                    :class="[`hm__cell--l${cell.level ?? 0}`, { 'is-today': cell.today, 'is-uncertain': cell.uncertain }]"
                     :title="cell.label"
                     :aria-label="cell.label"
                     :aria-current="cell.today ? 'date' : undefined"
@@ -2823,6 +2839,23 @@ a.hm__cell:hover {
 
 .hm__cell--l4 {
   background: var(--foray-fill-success-3);
+}
+
+.hm__cell.is-uncertain {
+  background: var(--color-surface-raised);
+  border: 1px dotted var(--color-line-strong);
+  color: var(--color-fg-secondary);
+}
+
+.hm__cell.is-uncertain::after {
+  content: '?';
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 10px;
+  line-height: 1;
 }
 
 .hm__cell.is-today {

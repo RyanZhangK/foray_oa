@@ -7,6 +7,7 @@
  *   - payload/路径变化即换新键；成功后新写换新键。
  */
 import { get, post } from './request'
+import { notifyDataChanged } from '@/utils/refreshBus'
 import type { PageResult } from './schedule'
 
 export type FinanceRow = Record<string, unknown>
@@ -26,12 +27,8 @@ interface InFlight {
 let inflight: InFlight | null = null
 
 function signalChanged() {
-  try {
-    window.dispatchEvent(new CustomEvent('foray:data-changed', { detail: { scope: 'finance' } }))
-    localStorage.setItem('foray:finance-changed', String(Date.now()))
-  } catch {
-    // 非浏览器环境（如有）忽略
-  }
+  // 统一走 refreshBus 的事件契约 {domain, at, nonce}，同页 / 跨标签 / BroadcastChannel 一起广播。
+  notifyDataChanged('finance', { reason: 'mutation', source: 'finance-api' })
 }
 
 function runIdem<T>(path: string, data: unknown, upload = false): Promise<T> {

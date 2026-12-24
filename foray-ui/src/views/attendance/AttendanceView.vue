@@ -50,6 +50,7 @@ import {
 } from '@/mock'
 import { useMockMode } from '@/mock/mode'
 import { addDays, formatSpan, startOfWeek, toISODate } from '@/utils/format'
+import { notifyDataChanged } from '@/utils/refreshBus'
 import AttendanceToday from './AttendanceToday.vue'
 import AttendanceWeekTable from './AttendanceWeekTable.vue'
 import AttendanceHistory from './AttendanceHistory.vue'
@@ -445,12 +446,7 @@ function refreshAttendance() {
 function notifyAttendanceChanged() {
   if (mockMode.value) return
   try {
-    const detail = { domain: 'attendance', at: Date.now(), reason: 'mutation' }
-    window.dispatchEvent(new CustomEvent('foray:data-changed', { detail }))
-    localStorage.setItem(
-      'foray:data-changed',
-      JSON.stringify({ ...detail, nonce: `${Date.now()}-${Math.random().toString(36).slice(2)}` }),
-    )
+    notifyDataChanged('attendance', { reason: 'mutation', source: 'attendance' })
   } catch {
     // 广播失败不影响本页刷新
   }
@@ -563,7 +559,7 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
           :title="weekFailed ? '这一周的工时没取到。' : '这一周还没有工时记录。'"
           :description="
             weekFailed
-              ? '接口没有返回数据，上方提示里是原因。切到「本周」或稍后重新加载再看。'
+              ? '暂时没有取到数据，上方提示里是原因。切到「本周」或稍后重新加载再看。'
               : '周结算在周日 23:59 生成；之后每天有打卡才会出现在这张表里。'
           "
         />

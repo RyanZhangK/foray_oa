@@ -37,6 +37,7 @@ import {
 } from '@/components/ds'
 import { getRuleEffectPreviewApi, type EffectPreviewRowVO, type EffectPreviewVO } from '@/api/attendance'
 import { ApiError } from '@/api/request'
+import { toUserMessage } from '@/utils/error'
 import { formatRequiredMinutes, formatWorkedMinutes, gradeLabel, thisWeekStartIso } from './helpers'
 
 const viewMode = ref<'all' | 'changed' | 'adjusted'>('all')
@@ -56,7 +57,7 @@ function previousWeekStart(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-const NOT_DEPLOYED = '后端还没提供效果预览接口。接口上线后点「重新获取」。'
+const NOT_DEPLOYED = '效果预览暂时看不了，请稍后点「重新获取」再试。'
 
 async function load() {
   loading.value = true
@@ -65,7 +66,7 @@ async function load() {
     const data = await getRuleEffectPreviewApi(weekStart.value)
     if (!data || !Array.isArray(data.rows) || !data.summary) {
       preview.value = null
-      errorMessage.value = '预览接口返回的结构不对：缺少 rows 或 summary。后端可能还是旧版本。'
+      errorMessage.value = '预览结果暂时读不出来，请稍后点「重新获取」再试。'
       return
     }
     preview.value = data
@@ -82,13 +83,11 @@ async function load() {
  * 原始 msg 放小字里（排查时还要看），不把 UnsupportedOperationException 甩给队长。
  */
 function friendlyError(error: unknown): string {
-  const message = error instanceof Error && error.message ? error.message : ''
   if (error instanceof ApiError) {
     if (error.status === 404 || error.code === 404 || error.status === 501) return NOT_DEPLOYED
-    if (error.code === 403 || error.status === 403)
-      return '当前账号没有查看效果预览的权限，找管理员开通 foray:attendance:rule:query。'
+    if (error.code === 403 || error.status === 403) return '当前账号没有查看效果预览的权限，请联系管理员开通。'
   }
-  return message || '请求没有完成，稍后再试。'
+  return toUserMessage(error)
 }
 
 function onViewChange(value: string | number) {
