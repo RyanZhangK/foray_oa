@@ -10,7 +10,7 @@
  *   - 行高 44px（DsDataGrid 合同值），分隔只靠明度差，不画竖线。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { DsDataGrid, DsStatusTag, procurementToneOf, type DsGridColumn } from '@/components/ds'
+import { DsDataGrid, DsEmptyState, DsStatusTag, procurementToneOf, type DsGridColumn } from '@/components/ds'
 import type { ProcurementApplicationVO } from '@/api/procurement'
 import { formatAmount } from '@/utils/format'
 import { settleTextOf, subtitleOf, timeTextOf, totalOf } from './helpers'
@@ -81,7 +81,15 @@ function onRowClick(row: Record<string, unknown>) {
 
 <template>
   <div class="plist" :class="{ 'is-loading': loading }">
-    <ul v-if="compact" class="rows" aria-label="采购单据">
+    <DsEmptyState
+      v-if="compact && !loading && !rows.length"
+      :title="emptyTitle"
+      :description="emptyDescription"
+      :action-text="filtered ? '' : '发起采购'"
+      icon="none"
+      @action="emit('create')"
+    />
+    <ul v-else-if="compact" class="rows" aria-label="采购单据">
       <li v-for="row in rows" :key="String(row.applicationNo)">
         <button type="button" class="row" @click="onRowClick(row)">
           <span class="row__line">
@@ -98,7 +106,6 @@ function onRowClick(row: Record<string, unknown>) {
         </button>
       </li>
     </ul>
-
     <DsDataGrid
       v-else
       :columns="columns"

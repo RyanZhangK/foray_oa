@@ -2221,6 +2221,104 @@ test('A31 采购登记入口：资金台账顶部按权限显示登记采购/登
   assertNoPageErrors(page)
 })
 
+test('t40 采购：360/390/430 多页可分页，触屏命中可用且空态可辨', async () => {
+  const { mock, page } = h
+  const rows = Array.from({ length: 47 }, (_, i) => ({
+    id: i + 1,
+    applicationNo: `P-${String(i + 1).padStart(3, '0')}`,
+    title: `移动采购单据 ${String(i + 1).padStart(2, '0')}`,
+    businessStatus: 1,
+    totalAmount: 1200 + i,
+    startUserId: 7,
+    startUserName: '陈小北',
+    createTime: '2026-06-01 10:00:00',
+  }))
+  const pageCalls = []
+  mock.on('GET', '/foray/procurement/application/page', ({ query }) => {
+    pageCalls.push(Number(query.pageNo || 1))
+    const no = Number(query.pageNo || 1), size = Number(query.pageSize || 20)
+    return { data: { list: rows.slice((no - 1) * size, no * size), total: rows.length } }
+  })
+  mock.on('GET', '/foray/procurement/application/stats', () => ({ data: {} }))
+  for (const width of [360, 390, 430]) {
+    await page.conn.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+    await openAs(page, '/procurement')
+    await waitUntil(() => hasText(page, '.procurement', 'P-001'), { label: `${width}px采购页` })
+    const before = await page.eval(`(() => ({ overflow: document.documentElement.scrollWidth - window.innerWidth, pager: !!document.querySelector('.pager'), buttons: Array.from(document.querySelectorAll('.pager button, .pager .el-pager li')).filter(x => x.getBoundingClientRect().width > 0).map(x => x.getBoundingClientRect().height) }))()`)
+    assert.ok(before.overflow <= 1, `${width}px第一页无横向溢出: ${before.overflow}`)
+    assert.ok(before.pager, `${width}px多页有分页`)
+    assert.ok(before.buttons.length && Math.min(...before.buttons) >= 44, `${width}px分页触控高度≥44: ${before.buttons}`)
+    const clickedPageTwo = await page.eval(`(() => { const pager = document.querySelector('.pager'); const target = Array.from(pager?.querySelectorAll('button,[role=button],li') || []).find(el => (el.innerText || '').trim() === '2' && el.getBoundingClientRect().width > 0); if (!target) return false; target.click(); return true })()`)
+    assert.ok(clickedPageTwo, `${width}px找到第二页按钮`)
+    await waitUntil(() => hasText(page, '.procurement', 'P-021'), { label: `${width}px切至第二页` })
+    assert.ok(pageCalls.includes(2), `${width}px第二页向服务端请求`)
+    const after = await page.eval(`document.documentElement.scrollWidth - window.innerWidth`)
+    assert.ok(after <= 1, `${width}px第二页无横向溢出: ${after}`)
+    await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  }
+  mock.on('GET', '/foray/procurement/application/page', () => ({ data: { list: [], total: 0 } }))
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+  await openAs(page, '/procurement')
+  await waitUntil(() => hasText(page, '.procurement', '本周还没有采购单'), { label: '采购空态可辨' })
+  const empty = await page.eval(`(() => ({ text: document.querySelector('.procurement')?.innerText || '', overflow: document.documentElement.scrollWidth - window.innerWidth }))()`)
+  assert.match(empty.text, /本周还没有采购单/)
+  assert.ok(empty.overflow <= 1, `390px采购空态无横向溢出: ${empty.overflow}`)
+  await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  assertNoPageErrors(page)
+})
+
+test('t40 无障碍：九项目标逐项验证标签、触控和对比度', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({ data: { pendingReturnAmount: 0, unsettledCount: 0, pendingConfirmAmount: 0, pendingConfirmCount: 0, confirmedReturnedAmount: 0, netAdvance: 0, disputedAmount: 0, refundTotal: 0, repaidAmount: 0 } }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/advance/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/stats/summary', () => ({ data: {} }))
+  mock.on('GET', '/foray/procurement/stats/trend', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/stats/breakdown', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/stats/aging', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/repayment/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/stats/summary', () => ({ data: {} }))
+  mock.on('GET', '/foray/procurement/stats/trend', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/stats/breakdown', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/stats/aging', () => ({ data: [] }))
+
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({ error: { code: 500, msg: '故障注入：采购概览失败' } }))
+  await openAs(page, '/overview')
+  await waitUntil(() => hasText(page, 'h1', '概览'), { label: '工作台就绪' })
+  const overview = await page.eval(`(() => { const b = Array.from(document.querySelectorAll('button')).find(x => x.getAttribute('aria-label') === '重新加载考勤热力图'); if (!b) return null; const r=b.getBoundingClientRect(); return { h:r.height, label:b.getAttribute('aria-label') } })()`)
+  assert.ok(overview && overview.h >= 44 && overview.label, `overview retry: ${JSON.stringify(overview)}`)
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({ data: { totalCount: 0, inFlightCount: 0, approvedCount: 0, approvedAmount: 0, statusCounts: [] } }))
+
+  await openAs(page, '/procurement?tab=stats')
+  await waitUntil(() => hasText(page, '.finance', '采购支付'), { label: '资金统计就绪' })
+  const fund = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('button')).find(x=>x.innerText.includes('新建单据')); const label=document.querySelector('.cards .label'); const r=b?.getBoundingClientRect(); const cs=b?getComputedStyle(b.querySelector('span')||b):null; const bg=b?getComputedStyle(b).backgroundColor:''; const fg=cs?.color||''; function rgb(x){return (x.match(/[\\d.]+/g)||[]).map(Number)} function lum(c){const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]} return {h:r?.height, text:label?.innerText, ratio:bg&&fg?(Math.max(lum(bg),lum(fg))+.05)/(Math.min(lum(bg),lum(fg))+.05):0} })()`)
+  assert.ok(fund.h >= 44, `fund-stats action touch: ${fund.h}`)
+  assert.ok(fund.ratio >= 4.5, `fund-stats contrast: ${fund.ratio}`)
+
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({ data: {} }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [{ id: 81, payerUserId: 7, receivableAmount: 50, purchaseNo: 'ADV-81' }], total: 1 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  await openAs(page, '/procurement?tab=advances', { permissions: ['foray:procurement:receivable:return:create'], id: 7 })
+  await waitUntil(() => hasText(page, '.finance', 'ADV-81'), { label: '返还表格就绪' })
+  const returnButton = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('button')).find(x=>x.innerText.includes('登记应退返还')); if (!b) return null; return {height:b.getBoundingClientRect().height} })()`)
+  assert.ok(returnButton && returnButton.height >= 44, `returns touch target: ${JSON.stringify(returnButton)}`)
+  await click(page, null, '登记应退返还')
+  const returns = await page.eval(`Array.from(document.querySelectorAll('.el-dialog input')).map(x => x.getAttribute('aria-label'))`)
+  assert.ok(returns.includes('应退返还金额') && returns.includes('应退返还凭证文件') && returns.includes('应退返还备注'), `actual return controls labels: ${JSON.stringify(returns)}`)
+
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/bpm/task/done-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/bpm/task/copy-page', () => ({ data: { list: [], total: 0 } }))
+  await openAs(page, '/approvals')
+  await waitUntil(() => hasText(page, 'h1', '审批中心'), { label: '审批中心就绪' })
+  const approvals = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('button')).find(x => x.getAttribute('aria-label') === '待办审批'); const r=b?.getBoundingClientRect(); const bg=b?getComputedStyle(b).backgroundColor:''; const fg=b?getComputedStyle(b.querySelector('span')||b).color:''; function rgb(x){return (x.match(/[\\d.]+/g)||[]).map(Number)} function lum(c){const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]} return {h:r?.height,ratio:bg&&fg?(Math.max(lum(bg),lum(fg))+.05)/(Math.min(lum(bg),lum(fg))+.05):0} })()`)
+  assert.ok(approvals.h >= 44, `approvals target ${approvals.h}`)
+  assert.ok(approvals.ratio >= 4.5, `approvals contrast ${approvals.ratio}`)
+  assertNoPageErrors(page)
+})
+
 test('A17 热力图降级：不把不确定连续天数显示成「暂无连续出勤」', async () => {
   const { mock, page } = h
   registerHeatmapRoutes(mock, (_req, startDate, endDate) => ({ data: heatmapResp(startDate, endDate, {

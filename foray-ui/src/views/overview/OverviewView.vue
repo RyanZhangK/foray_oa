@@ -1372,7 +1372,7 @@ const gridStyle = computed(() => {
 
     <p v-if="retainedFailures.length" class="overview__stale" role="status">
       更新失败，当前显示的是上次数据（{{ retainedFailures.join('、') }}）。
-      <button type="button" class="overview__link overview__retry" @click="refreshOverview">重试</button>
+      <button type="button" class="overview__link overview__retry" aria-label="重新加载工作台数据" @click="refreshOverview">重试</button>
     </p>
 
     <div
@@ -1424,7 +1424,7 @@ const gridStyle = computed(() => {
 
           <div v-if="heatmapError && !heatmap" class="today-att">
             <p class="today-att__state">{{ heatmapError }}</p>
-            <button type="button" class="overview__link overview__retry" @click="loadHeatmap">
+            <button type="button" class="overview__link overview__retry" aria-label="重新加载考勤热力图" @click="loadHeatmap">
               重试
             </button>
           </div>
@@ -1607,7 +1607,7 @@ const gridStyle = computed(() => {
 
           <div v-if="advanceError && !advance" class="advance">
             <p class="advance__state">{{ advanceError }}</p>
-            <button type="button" class="overview__link overview__retry" @click="loadAdvance">
+            <button type="button" class="overview__link overview__retry" aria-label="重新加载待归还数据" @click="loadAdvance">
               重试
             </button>
           </div>
@@ -1690,7 +1690,7 @@ const gridStyle = computed(() => {
 
           <div v-if="heatmapError && !heatmap" class="hm hm--state">
             <p class="hm__state">{{ heatmapError }}</p>
-            <button type="button" class="overview__link overview__retry" @click="loadHeatmap">
+            <button type="button" class="overview__link overview__retry" aria-label="重新加载考勤热力图" @click="loadHeatmap">
               重试
             </button>
           </div>
@@ -1862,6 +1862,7 @@ const gridStyle = computed(() => {
             <button
               type="button"
               class="overview__link overview__retry"
+              aria-label="重新加载采购概览"
               :title="statsError"
               @click="retryProcurementBlock"
             >
@@ -2698,7 +2699,8 @@ const gridStyle = computed(() => {
 
 /* 卡片底部的「重试」做成链接样式，和旁边的「去采购看」同权重，不抢按钮焦点 */
 .overview__retry {
-  padding: 0;
+  min-height: 44px;
+  padding: 0 8px;
   border: 0;
   background: none;
   font: inherit;

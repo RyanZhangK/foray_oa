@@ -602,9 +602,17 @@ async function revokeDesignation(row: FinanceRow) {
         </el-table>
       </section>
 
-      <div v-if="!isRepaymentList && total > pageSize" class="pager no-print">
-        <el-pagination background layout="prev, pager, next" :total="total" :page-size="pageSize" :current-page="pageNo" @current-change="goPage" />
-      </div>
+      <el-pagination
+        v-if="!isRepaymentList && total > pageSize"
+        class="pager no-print"
+        aria-label="资金记录分页"
+        background
+        layout="prev, pager, next"
+        :total="total"
+        :page-size="pageSize"
+        :current-page="pageNo"
+        @current-change="goPage"
+      />
 
       <section class="panel">
         <h3>应退返还</h3>
@@ -752,9 +760,9 @@ async function revokeDesignation(row: FinanceRow) {
 
     <el-dialog v-model="returnDialogOpen" title="登记应退返还" width="420px">
       <p class="muted">登记后为待财务确认，不减应收；确认实际归还后才减少。</p>
-      <label class="field">金额 <el-input v-model="returnAmount" placeholder="不超过可返还金额" /></label>
-      <label class="field">凭证文件 <input ref="upload" type="file" accept=".pdf,.jpg,.jpeg,.png" @change="onReturnFile" /></label>
-      <label class="field">备注 <el-input v-model="returnRemark" /></label>
+      <label class="field">金额 <el-input v-model="returnAmount" placeholder="不超过可返还金额" aria-label="应退返还金额" /></label>
+      <label class="field">凭证文件 <input ref="upload" type="file" accept=".pdf,.jpg,.jpeg,.png" aria-label="应退返还凭证文件" @change="onReturnFile" /></label>
+      <label class="field">备注 <el-input v-model="returnRemark" aria-label="应退返还备注" /></label>
       <template #footer>
         <el-button @click="returnDialogOpen = false">取消</el-button>
         <el-button type="primary" @click="submitReturnCreate">提交</el-button>
@@ -773,13 +781,19 @@ async function revokeDesignation(row: FinanceRow) {
 .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
 .cards li { display: flex; flex-direction: column; gap: 2px; padding: 12px; border: 1px solid var(--el-border-color-lighter, #ebeef5); border-radius: 8px; }
 .cards b { font-size: 20px; font-variant-numeric: tabular-nums; }
-.label { font-size: 12px; color: var(--el-text-color-secondary); }
-.hint { font-size: 12px; color: var(--el-text-color-secondary); }
-.muted { color: var(--el-text-color-secondary); font-size: 12px; }
+.label { font-size: 12px; color: var(--color-fg-secondary); }
+.hint { font-size: 12px; color: var(--color-fg-secondary); }
+.muted { color: var(--color-fg-secondary); font-size: 12px; }
 .err { display: flex; align-items: center; gap: 8px; color: var(--el-color-danger); }
 .panel { min-width: 0; overflow-x: auto; }
 .panel h3 { margin: 8px 0; font-size: 14px; }
-.pager { display: flex; justify-content: flex-end; }
+.pager { display: flex; justify-content: center; width: 100%; min-width: 0; padding: 8px 0; }
+.pager :deep(.el-pager) { flex-wrap: wrap; justify-content: center; min-width: 0; }
+.pager :deep(button), .pager :deep(.el-pager li) { min-width: 44px; min-height: 44px; }
+.finance :deep(.el-button) { min-height: 44px; padding-top: 10px; padding-bottom: 10px; }
+.finance :deep(.el-button--primary) { --el-button-text-color: var(--color-on-signal); --el-button-bg-color: var(--color-blue); --el-button-border-color: var(--color-blue); --el-button-hover-bg-color: #0055b3; --el-button-hover-border-color: #0055b3; }
+.finance :deep(.el-button.is-link) { min-height: 44px; }
+.field :deep(.el-input__inner), .field :deep(.el-input__wrapper) { min-height: 44px; }
 .detail { padding: 8px 0; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; font-size: 13px; }
 @media (max-width: 767px) { .cards { grid-template-columns: 1fr; } }

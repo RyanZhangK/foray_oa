@@ -345,6 +345,7 @@ function goPage(next: number) {
   if (target === pageNo.value) return
   pageNo.value = target
   void load()
+  document.querySelector('.procurement__list-top')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 /** 重试：重触发当前筛选的全部加载（列表 + 统计 + 待办），不叠加并发请求（旧响应被 token 丢弃） */
@@ -712,7 +713,7 @@ function onFilter(value: string | number) {
     >
       <template #actions>
         <DsSegmentedControl v-model="view" :options="viewOptions" aria-label="视图" />
-        <el-button size="small" type="primary" class="ds-btn--signal" @click="openCreate">新建单据</el-button>
+        <el-button size="small" type="primary" class="ds-btn--signal procurement__create" @click="openCreate">新建单据</el-button>
       </template>
     </DsPageHeader>
 
@@ -768,7 +769,7 @@ function onFilter(value: string | number) {
         </el-button>
       </div>
 
-      <section v-if="view === 'list'" class="panel" aria-label="单据列表">
+      <section v-if="view === 'list'" class="panel procurement__list-top" aria-label="单据列表">
         <!-- 列表取数失败：错误条 + 「没取到」空态，绝不拿本地假数据顶（见 §4.4 验收） -->
         <div v-if="loadError" class="load-error" role="alert">
           <span class="load-error__text">单据没取到：{{ loadError }}</span>
@@ -795,6 +796,7 @@ function onFilter(value: string | number) {
       <el-pagination
         v-if="view !== 'finance' && !loadError && filterTotal > 0"
         class="pager"
+        aria-label="采购单据分页"
         background
         layout="total, prev, pager, next"
         :total="filterTotal"
@@ -902,6 +904,10 @@ function onFilter(value: string | number) {
   color: var(--color-fg-secondary);
 }
 
+.procurement__create {
+  min-height: 44px;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -950,6 +956,30 @@ function onFilter(value: string | number) {
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-line);
   background: var(--color-surface);
+}
+
+.pager {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 0;
+}
+
+.pager :deep(.el-pagination__total) {
+  margin-right: auto;
+}
+
+.pager :deep(.el-pager) {
+  flex-wrap: wrap;
+  justify-content: center;
+  min-width: 0;
+}
+
+.pager :deep(button),
+.pager :deep(.el-pager li) {
+  min-width: 44px;
+  min-height: 44px;
 }
 
 /* 看板四栏在窄屏换成两栏、手机一栏（scoped 媒体查询在本工程里不稳，用父类判断） */

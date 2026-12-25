@@ -74,12 +74,12 @@ function openProcurement(applicationNo: string) {
     </section>
     <el-space wrap>
       <RouterLink v-for="[key, label] in boxes" :key="key" :to="{ query: { box: key } }">
-        <el-button :type="box[0] === key ? 'primary' : 'default'">{{ label }}</el-button>
+        <el-button :type="box[0] === key ? 'primary' : 'default'" :aria-label="`${label}审批`">{{ label }}</el-button>
       </RouterLink>
     </el-space>
     <!-- @vue-generic {Row} -->
     <WorkPage v-slot="{ row }" :path="'/bpm/' + box[2]" :version="version" :by-task="box[0] !== 'mine'">
-      <el-button :data-task-id="row.id" link type="primary" @click="select(row)">
+      <el-button :data-task-id="row.id" link type="primary" :aria-label="`打开${row.processInstance?.name ?? row.processInstanceName ?? row.name ?? '审批'}，任务 ${row.id}`" @click="select(row)">
         {{ row.processInstance?.name ?? row.processInstanceName ?? row.name }} #{{ row.id }}
       </el-button>
       {{ row.name }} {{ row.assigneeUser?.nickname }}
@@ -109,7 +109,7 @@ function openProcurement(applicationNo: string) {
             user.permissions.includes('bpm:task:update')
           "
         >
-          <el-input v-model="reason" placeholder="审批意见" type="textarea" />
+          <el-input v-model="reason" placeholder="审批意见" type="textarea" aria-label="审批意见" />
           <el-button :disabled="busy || !reason.trim()" @click="decide('approve')">通过</el-button>
           <el-button :disabled="busy || !reason.trim()" @click="decide('reject')">驳回</el-button>
         </template>
@@ -117,3 +117,15 @@ function openProcurement(applicationNo: string) {
     </el-drawer>
   </div>
 </template>
+
+<style scoped lang="scss">
+.page :deep(.el-button) { min-height: 44px; }
+.page :deep(.el-button--primary) {
+  --el-button-text-color: var(--color-on-signal);
+  --el-button-bg-color: var(--color-blue);
+  --el-button-border-color: var(--color-blue);
+  --el-button-hover-bg-color: #0055b3;
+  --el-button-hover-border-color: #0055b3;
+}
+.page :deep(.el-input__wrapper) { min-height: 44px; }
+</style>
