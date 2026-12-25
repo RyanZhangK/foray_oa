@@ -222,6 +222,13 @@ def main():
                                "detail": "零执行：工作台 UI/直链/动作后刷新专项未运行"})
             else:
                 checks += browser_checks([("workbench", ["overview"])])
+            for action in ("repayment confirmation", "refund", "correction approval", "settlement recalculation"):
+                name = "OA32 API-triggered %s: open overview automatically refetches and matches changed API" % action
+                found = [c for c in br_checks if isinstance(c, dict) and c.get("scenario") == "workbench-actions" and c.get("name") == name and not c.get("skipped")]
+                checks.append({"name": name, "status": "passed" if found and all(c.get("ok") is True for c in found) else "failed",
+                               "evidence": ["browser/report.json"], "command": "node docker/verify/qa/phase3/browser/phase3.mjs --scenarios=full",
+                               "detail": "真实外部 API 写后自然刷新" if found else "零执行：缺少实际动作后工作台刷新证据"})
+
         if any(c["status"] == "failed" for c in checks):
             verdict = "fail"; n_fail += 1
         elif any(c["status"] == "not_run" for c in checks) or not checks:

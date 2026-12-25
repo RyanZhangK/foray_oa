@@ -64,6 +64,8 @@ def browser_report():
             continue
         for page in sorted(pages):
             checks.append({"scenario": sc, "page": page, "name": "%s %s" % (sc, page), "ok": True})
+    for action in ("repayment confirmation", "refund", "correction approval", "settlement recalculation"):
+        checks.append({"scenario": "workbench-actions", "page": "overview", "name": "OA32 API-triggered %s: open overview automatically refetches and matches changed API" % action, "ok": True})
     return {"summary": {"total": len(checks), "failed": 0, "skipped": 0},
             "manifest": {"pages": PAGES, "viewports": SIX + ["1440"], "requiredMatrixViewports": SIX},
             "checks": checks}
@@ -125,6 +127,11 @@ def index_cases():
         ]
     rc, out, errs = run_index(None, mutate=missing_workbench)
     expect("index missing OA-32 browser workbench fails", rc != 0, out)
+    for action in ("repayment confirmation", "refund", "correction approval", "settlement recalculation"):
+        def missing_action(ev, action=action):
+            ev["browser/report.json"]["checks"] = [x for x in ev["browser/report.json"]["checks"] if not x.get("name", "").startswith("OA32 API-triggered " + action + ":")]
+        rc, out, errs = run_index(None, mutate=missing_action)
+        expect("index missing real workbench action fails: " + action, rc != 0, out)
     for rel in ("finance/results_finance.json", "attendance/results_attendance.json",
                 "auth/results_auth.json", "browser/report.json"):
         rc, out, errs = run_index(None, mutate=lambda ev, r=rel: ev.pop(r))

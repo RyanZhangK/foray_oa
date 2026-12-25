@@ -1224,6 +1224,83 @@ async function runWorkbench() {
   await capture(def, 'workbench-live-1366.png', '1366')
 }
 
+// External API writes deliberately do not emit frontend events. The open overview
+// must discover them through its real refresh subscription/polling, without goto/reload.
+async function runWorkbenchActions() {
+  current.scenario = 'workbench-actions'; current.page = 'overview'; current.vp = '1366'
+  const vp = viewports.find((v) => v.key === '1366')
+  const fin = meta().browserFinance
+  const payer = await apiLogin('qa9101'), finance = await apiLogin('qa9104')
+  const member = await apiLogin('qa9102'), leader = await apiLogin('qa9103'), admin = await apiLogin('admin')
+  const today = shanghaiToday()
+  const nonce = () => `qa7-wb-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const must = (r, label) => { check(label, r?.code === 0, r); if (r?.code !== 0) throw new Error(label + ' failed'); return r.data }
+  const summary = () => apiCall('GET', '/admin-api/foray/procurement/advance/my-summary', payer)
+  const moneyDom = async (data) => {
+    const state = await page.eval(`({text:document.body.innerText, amount:document.querySelector('.advance__amount')?.textContent || ''})`)
+    return Number(String(state.amount).replace(/[^0-9.-]/g, '')) === Number(data.pendingReturnAmount) && state.text.includes(`未结垫付 ${data.unsettledCount} 笔`)
+  }
+  const observe = async (name, endpoint, read, matches, changed) => {
+    const base = page.requests.filter((r) => r.url.includes(endpoint)).length
+    const deadline = Date.now() + 75000
+    let last, equal = false, hits = base
+    while (Date.now() < deadline) {
+      last = await read()
+      hits = page.requests.filter((r) => r.url.includes(endpoint)).length
+      if (last?.code === 0 && hits > base && changed(last.data) && await matches(last.data)) { equal = true; break }
+      await sleep(500)
+    }
+    check(`OA32 API-triggered ${name}: open overview automatically refetches and matches changed API`, equal, { base, hits, code:last?.code })
+  }
+  if (!fin?.paid?.id || !fin?.payments?.[0]?.id) throw new Error('OA32 missing browserFinance paid payment fixture')
+  const paymentId = fin.payments[0].id
+  const repayment = must(await apiCall('POST', '/admin-api/foray/procurement/repayment/create', finance, {
+    idem:nonce(), body:{payerUserId:9101, repaymentDate:today, totalAmount:'1.00', items:[{paymentId,amount:'1.00'}],remark:'QA7 workbench external action'}
+  }), 'OA32 prepare real pending repayment')
+  await openPage({...pagesByKey.overview,role:'qa9101'}, {vp})
+  const before = must(await summary(), 'OA32 before confirmation summary')
+  must(await apiCall('POST','/admin-api/foray/procurement/repayment/confirm',payer,{idem:nonce(),body:{repaymentId:repayment.id}}),'OA32 real external repayment confirmation')
+  await observe('repayment confirmation','/advance/my-summary',summary,moneyDom,(d)=>Number(d.pendingReturnAmount)===Number(before.pendingReturnAmount)-1)
+  const preRefund = must(await summary(), 'OA32 before refund summary')
+  must(await apiCall('POST','/admin-api/foray/procurement/refund/create',finance,{idem:nonce(),body:{applicationId:fin.paid.id,refundDate:today,totalAmount:'1.00',reason:'QA7 external workbench refund',allocations:[{paymentId,amount:'1.00',sourceType:'PERSONAL'}]}}),'OA32 real external refund')
+  await observe('refund','/advance/my-summary',summary,moneyDom,(d)=>Number(d.pendingReturnAmount)===Number(preRefund.pendingReturnAmount)-1)
+
+  await openPage(pagesByKey.overview,{vp})
+  const day = shDate(new Date(`${today}T12:00:00+08:00`).getTime()-7*86400000)
+  const date = new Date(`${day}T12:00:00+08:00`)
+  const weekday = new Intl.DateTimeFormat('en-US',{timeZone:SHANGHAI_TZ,weekday:'short'}).format(date)
+  const week = shDate(date.getTime()-({Mon:0,Tue:1,Wed:2,Thu:3,Fri:4,Sat:5,Sun:6}[weekday])*86400000)
+  const heat = () => apiCall('GET','/admin-api/foray/attendance/heatmap/my',member,{params:{startDate:shDate(new Date(`${today}T12:00:00+08:00`).getTime()-84*86400000),endDate:today}})
+  const dayRow = (d) => d.days?.find((x)=>x.date===day)
+  const heatDom = async (d) => {
+    const row = dayRow(d), sum = d.summary || {}
+    const dom = await page.eval(`({cell:document.querySelector('.hm__chart a[href*="date=${day}"]')?.getAttribute('title'),text:document.body.innerText})`)
+    const mins = row?.effectiveMinutes
+    const duration = mins >= 60 ? `${Math.floor(mins/60)}h${mins%60 ? ' '+mins%60+'m' : ''}` : `${mins}m`
+    return !!row && !!dom.cell && dom.cell.includes(duration) && dom.text.includes(`本月出勤 ${sum.monthAttendanceDays} 天`) && dom.text.includes(`有效工时 ${(sum.monthEffectiveMinutes/60).toFixed(1)}h`)
+  }
+  const correction = async (time, type) => {
+    const rid = must(await apiCall('POST','/admin-api/foray/attendance/request/submit',member,{body:{type:'CORRECTION',punchType:type,punchTime:`${day} ${time}`,reason:'QA7 workbench correction',requestKey:nonce()}}),'OA32 submit real correction')
+    const detail = must(await apiCall('GET','/admin-api/foray/attendance/request/get',member,{params:{id:String(rid)}}),'OA32 correction detail')
+    const tasks = must(await apiCall('GET','/admin-api/bpm/task/todo-page',leader,{params:{pageNo:'1',pageSize:'100'}}),'OA32 leader real tasks')
+    const task = tasks.list?.find((x)=>x.processInstanceId===detail.processInstanceId)
+    check('OA32 correction has matching real BPM task',!!task,{rid,processInstanceId:detail.processInstanceId})
+    if (!task) throw new Error('missing real correction task')
+    must(await apiCall('PUT','/admin-api/bpm/task/approve',leader,{body:{id:task.id,reason:'QA7 workbench approval'}}),'OA32 real correction approval')
+  }
+  const preCorrection = must(await heat(),'OA32 before correction heatmap')
+  const beforePunches = dayRow(preCorrection)?.punchCount
+  await correction('20:00:00',1)
+  await observe('correction approval','/attendance/heatmap/my',heat,heatDom,(d)=>dayRow(d)?.punchCount>beforePunches)
+  must(await apiCall('POST','/admin-api/foray/attendance/week/settle',admin,{body:{weekStartDate:week,userId:9102}}),'OA32 initial real settlement')
+  const preRecalc = must(await heat(),'OA32 before recalculation heatmap')
+  const minutesBefore = dayRow(preRecalc)?.effectiveMinutes
+  await correction('21:00:00',2)
+  must(await apiCall('POST','/admin-api/foray/attendance/week/settle',admin,{body:{weekStartDate:week,userId:9102}}),'OA32 real changed settlement recalculation')
+  await observe('settlement recalculation','/attendance/heatmap/my',heat,heatDom,(d)=>dayRow(d)?.effectiveMinutes!==minutesBefore && dayRow(d)?.settled===true)
+  await capture(pagesByKey.overview,'workbench-after-api-actions-1366.png','1366')
+}
+
 async function runRefresh() {
   current.scenario = 'refresh'
   const def = pagesByKey.overview
@@ -1360,7 +1437,7 @@ async function runRefresh() {
 
 const SCENARIOS = {
   matrix: runMatrix, states: runStates, 'finance-ui': runFinanceUi, 'finance-actions': runFinanceActions,
-  'attendance-ui': runAttendanceUi, workbench: runWorkbench, print: runPrint, a11y: runA11y, refresh: runRefresh,
+  'attendance-ui': runAttendanceUi, workbench: runWorkbench, 'workbench-actions': runWorkbenchActions, print: runPrint, a11y: runA11y, refresh: runRefresh,
 }
 
 // Six required viewport widths for every manifest page in the matrix scenario.
