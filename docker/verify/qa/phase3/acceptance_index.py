@@ -198,12 +198,30 @@ def main():
 
     items = []
     n_pass = n_fail = n_not = 0
+    # OA-32 requires both the API contract (A15) and real browser evidence for
+    # its three blocks, deep links, and post-action refresh.
+    a15_ran = any(isinstance(x, dict) and str(x.get("group")) == "A15" for x in att_items)
+
     for oid, desc, fgroups, brules in ITEMS:
         checks = suite_checks(fin_items, [g for g in fgroups if g.startswith("G")], "finance", fin_path,
                               "python3 docker/verify/qa/phase3/finance_api_qa.py", fin is not None)
         checks += suite_checks(att_items, [g for g in fgroups if g.startswith("A")], "attendance", att_path,
                                "python3 docker/verify/qa/phase3/attendance_api_qa.py", att is not None)
         checks += browser_checks(brules)
+        if oid == "OA-32":
+            if not a15_ran:
+                checks.append({"name": "attendance A15 workbench API contract", "status": "failed",
+                               "evidence": ["attendance/results_attendance.json"],
+                               "command": "python3 docker/verify/qa/phase3/attendance_api_qa.py",
+                               "detail": "零执行：attendance A15 工作台数据契约未运行"})
+            oa32_browser = [c for c in br_checks if isinstance(c, dict) and c.get("scenario") == "workbench"]
+            if not oa32_browser:
+                checks.append({"name": "browser workbench overview interaction", "status": "failed",
+                               "evidence": ["browser/report.json"],
+                               "command": "node docker/verify/qa/phase3/browser/phase3.mjs",
+                               "detail": "零执行：工作台 UI/直链/动作后刷新专项未运行"})
+            else:
+                checks += browser_checks([("workbench", ["overview"])])
         if any(c["status"] == "failed" for c in checks):
             verdict = "fail"; n_fail += 1
         elif any(c["status"] == "not_run" for c in checks) or not checks:

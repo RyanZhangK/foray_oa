@@ -1184,6 +1184,46 @@ async function runPrint() {
   }
 }
 
+// OA-32: compare live API projections with the actual overview, not schedule cards.
+async function runWorkbench() {
+  current.scenario = 'workbench'; current.page = 'overview'; current.vp = '1366'
+  const def = pagesByKey.overview
+  const vp = viewports.find((v) => v.key === '1366')
+  await openPage(def, { vp })
+  const token = await apiLogin(def.role)
+  const today = shanghaiToday()
+  const start = shDate(new Date(`${today}T12:00:00+08:00`).getTime() - 84 * 86400000)
+  const advance = await apiCall('GET', '/admin-api/foray/procurement/advance/my-summary', token)
+  const heat = await apiCall('GET', '/admin-api/foray/attendance/heatmap/my', token, { params: { startDate: start, endDate: today } })
+  check('OA32 advance live API succeeds', advance.code === 0, advance)
+  check('OA32 heatmap live API succeeds', heat.code === 0, heat)
+  const amount = String(advance.data?.pendingReturnAmount ?? '')
+  const count = advance.data?.unsettledCount
+  const summary = heat.data?.summary || {}
+  const text = await page.eval('document.body.innerText')
+  const displayed = await page.eval(`({ amount: document.querySelector('.advance__amount')?.textContent.trim(), columns: document.querySelectorAll('.hm__col').length, cells: document.querySelectorAll('.hm__chart a').length })`)
+  check('OA32 own pending amount and count match API', amount !== '' && Number.isInteger(count) &&
+    (count === 0 && Number(amount) === 0 ? text.includes('当前没有待归还') : Number(String(displayed.amount).replace(/[^0-9.-]/g, '')) === Number(amount) && text.includes('未结垫付 ' + count + ' 笔')), { displayed, amount, count })
+  check('OA32 recent thirteen week heatmap matches API', heat.data?.startDate === start && heat.data?.endDate === today && heat.data?.days?.length === 85 && displayed.columns === 13 && displayed.cells > 0, displayed)
+  check('OA32 month attendance summary matches API', Number.isInteger(summary.monthAttendanceDays) && Number.isInteger(summary.monthEffectiveMinutes) && text.includes(`本月出勤 ${summary.monthAttendanceDays} 天`) && text.includes(`有效工时 ${(summary.monthEffectiveMinutes / 60).toFixed(1)}h`), summary)
+  // Follow actual anchors and require the receiving page to retain the filter/date.
+  for (const [selector, path, query] of [
+    ['.advance a[href*="tab=advances"]', '/procurement', 'tab=advances'],
+    ['.hm__chart a', '/attendance', 'date='],
+    ['a.overview__title-link[href*="view=heatmap"]', '/attendance', 'view=heatmap'],
+  ]) {
+    await openPage(def, { vp })
+    const href = await page.eval(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('href') || ''`)
+    check('OA32 detail anchor exists ' + query, href.includes(path) && href.includes(query), href)
+    if (!href) continue
+    await page.click(selector)
+    await page.waitFor(`location.pathname === ${JSON.stringify(path)}`, { label: 'OA32 detail navigation' })
+    check('OA32 detail navigation preserves query ' + query, await page.eval(`location.search.includes(${JSON.stringify(query)})`), href)
+  }
+  await openPage(def, { vp })
+  await capture(def, 'workbench-live-1366.png', '1366')
+}
+
 async function runRefresh() {
   current.scenario = 'refresh'
   const def = pagesByKey.overview
@@ -1320,7 +1360,7 @@ async function runRefresh() {
 
 const SCENARIOS = {
   matrix: runMatrix, states: runStates, 'finance-ui': runFinanceUi, 'finance-actions': runFinanceActions,
-  'attendance-ui': runAttendanceUi, print: runPrint, a11y: runA11y, refresh: runRefresh,
+  'attendance-ui': runAttendanceUi, workbench: runWorkbench, print: runPrint, a11y: runA11y, refresh: runRefresh,
 }
 
 // Six required viewport widths for every manifest page in the matrix scenario.

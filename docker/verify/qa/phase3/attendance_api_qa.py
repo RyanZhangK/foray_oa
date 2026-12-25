@@ -514,6 +514,31 @@ def test_a12_roles():
     R.check("A12 不存在目标不泄漏(403/业务拒绝)", r.get("code") == 403 or r.get("http") == 403 or r.get("code") not in (0,), "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), "A12")
 
 
+def test_a15_workbench():
+    """OA-32's three live projections: own advance, 13-week heatmap, month summary."""
+    advance = call("GET", "/foray/procurement/advance/my-summary", token=tok(MAIN))
+    a = advance.get("data") or {}
+    R.check("A15 本人待归还摘要含金额与笔数", advance.get("code") == 0
+            and a.get("pendingReturnAmount") is not None and isinstance(a.get("unsettledCount"), int),
+            {"http": advance.get("http"), "code": advance.get("code"),
+             "amount": a.get("pendingReturnAmount"), "count": a.get("unsettledCount")}, "A15")
+
+    start, end = dstr(TODAY - timedelta(days=84)), dstr(TODAY)
+    result = hm(MAIN, start=start, end=end)
+    data = result.get("data") or {}
+    days = data.get("days") or []
+    summary = data.get("summary") or {}
+    R.check("A15 本人近13周热力图范围与天数正确", result.get("code") == 0
+            and int(data.get("userId") or 0) == MAIN and data.get("startDate") == start
+            and data.get("endDate") == end and len(days) == 85,
+            {"http": result.get("http"), "code": result.get("code"), "userId": data.get("userId"),
+             "startDate": data.get("startDate"), "endDate": data.get("endDate"), "days": len(days)}, "A15")
+    R.check("A15 同一热力图响应含本月出勤摘要", isinstance(summary.get("monthAttendanceDays"), int)
+            and isinstance(summary.get("monthEffectiveMinutes"), int),
+            {"monthAttendanceDays": summary.get("monthAttendanceDays"),
+             "monthEffectiveMinutes": summary.get("monthEffectiveMinutes")}, "A15")
+
+
 def test_a16_contract():
     r = hm(MAIN)
     d = r.get("data") or {}
@@ -546,6 +571,7 @@ def main():
         test_a10_mask_future()
         test_a11_detail()
         test_a12_roles()
+        test_a15_workbench()
         test_a16_contract()
     except Exception as e:
         R.check("SUITE 未捕获异常", False, "%s: %s | %s" % (type(e).__name__, e, traceback.format_exc()[-1500:]), "infra")

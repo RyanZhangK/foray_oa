@@ -48,13 +48,14 @@ def suite(groups):
 
 def browser_report():
     checks = []
-    scenarios = {s: set() for s in ("matrix", "states", "finance-ui", "attendance-ui", "print", "a11y", "refresh")}
+    scenarios = {s: set() for s in ("matrix", "states", "finance-ui", "attendance-ui", "print", "a11y", "refresh", "workbench")}
     for _, _, _, rules in idx.ITEMS:
         for sc, pages in rules:
             if pages is None:
                 scenarios[sc].update(PAGES)
             else:
                 scenarios[sc].update(pages)
+    scenarios["workbench"].add("overview")
     for page in sorted(scenarios["matrix"]):
         for vp in SIX:
             checks.append({"scenario": "matrix", "page": page, "vp": vp, "name": "m %s %s" % (page, vp), "ok": True})
@@ -112,6 +113,18 @@ def expect(name, cond, detail=""):
 def index_cases():
     rc, out, errs = run_index(None)
     expect("index complete evidence passes", rc == 0 and not errs, out)
+    def missing_a15(ev):
+        ev["attendance/results_attendance.json"]["results"] = [
+            x for x in ev["attendance/results_attendance.json"]["results"] if x.get("group") != "A15"
+        ]
+    rc, out, errs = run_index(None, mutate=missing_a15)
+    expect("index missing OA-32 A15 workbench group fails", rc != 0 and "FAIL" in out, out)
+    def missing_workbench(ev):
+        ev["browser/report.json"]["checks"] = [
+            x for x in ev["browser/report.json"]["checks"] if x.get("scenario") != "workbench"
+        ]
+    rc, out, errs = run_index(None, mutate=missing_workbench)
+    expect("index missing OA-32 browser workbench fails", rc != 0, out)
     for rel in ("finance/results_finance.json", "attendance/results_attendance.json",
                 "auth/results_auth.json", "browser/report.json"):
         rc, out, errs = run_index(None, mutate=lambda ev, r=rel: ev.pop(r))
