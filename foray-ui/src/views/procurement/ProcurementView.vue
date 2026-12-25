@@ -713,7 +713,7 @@ function onFilter(value: string | number) {
     >
       <template #actions>
         <DsSegmentedControl v-model="view" :options="viewOptions" aria-label="视图" />
-        <el-button size="small" type="primary" class="ds-btn--signal procurement__create" @click="openCreate">新建单据</el-button>
+        <el-button size="small" type="primary" class="ds-btn--signal procurement__create" aria-label="新建采购单据" @click="openCreate">新建单据</el-button>
       </template>
     </DsPageHeader>
 

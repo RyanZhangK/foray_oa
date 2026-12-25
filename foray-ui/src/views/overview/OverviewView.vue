@@ -2699,6 +2699,10 @@ const gridStyle = computed(() => {
 
 /* 卡片底部的「重试」做成链接样式，和旁边的「去采购看」同权重，不抢按钮焦点 */
 .overview__retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
   min-height: 44px;
   padding: 0 8px;
   border: 0;

@@ -661,10 +661,10 @@ async function revokeDesignation(row: FinanceRow) {
         <h3>采购人指定</h3>
         <p class="muted">仅申请人本人或持 25753 的财务可指定/撤销；被指定人须启用、同租户且持 25730 权限（否则提示 180）。撤销后旧指定即时失效，历史不推断未来资格。</p>
         <div class="toolbar no-print">
-          <el-input v-model.number="designationAppId" placeholder="采购申请 ID" style="width: 140px" />
+          <el-input v-model.number="designationAppId" placeholder="采购申请 ID" aria-label="采购申请 ID" style="width: 140px" />
           <el-button size="small" @click="loadDesignation">查询指定</el-button>
-          <el-input v-model.number="designationUserId" placeholder="被指定人用户 ID" style="width: 150px" />
-          <el-input v-model="designationReason" placeholder="变更原因（可选）" style="width: 180px" />
+          <el-input v-model.number="designationUserId" placeholder="被指定人用户 ID" aria-label="被指定人用户 ID" style="width: 150px" />
+          <el-input v-model="designationReason" placeholder="变更原因（可选）" aria-label="变更原因（可选）" style="width: 180px" />
           <el-button v-if="can('foray:procurement:purchaser:designate') || designationLoaded" size="small" type="primary" @click="designate">指定采购人</el-button>
         </div>
         <p v-if="designationError" class="err no-print" role="alert">
@@ -791,7 +791,8 @@ async function revokeDesignation(row: FinanceRow) {
 .pager :deep(.el-pager) { flex-wrap: wrap; justify-content: center; min-width: 0; }
 .pager :deep(button), .pager :deep(.el-pager li) { min-width: 44px; min-height: 44px; }
 .finance :deep(.el-button) { min-height: 44px; padding-top: 10px; padding-bottom: 10px; }
-.finance :deep(.el-button--primary) { --el-button-text-color: var(--color-on-signal); --el-button-bg-color: var(--color-blue); --el-button-border-color: var(--color-blue); --el-button-hover-bg-color: #0055b3; --el-button-hover-border-color: #0055b3; }
+.finance :deep(.el-button--primary) { --el-button-text-color: var(--color-bg); --el-button-bg-color: var(--color-on-surface-progress); --el-button-border-color: var(--color-on-surface-progress); --el-button-hover-bg-color: #00458f; --el-button-hover-border-color: #00458f; }
+html.dark .finance :deep(.el-button--primary) { --el-button-text-color: var(--color-bg); --el-button-bg-color: var(--color-blue); --el-button-border-color: var(--color-blue); --el-button-hover-bg-color: #0066cc; --el-button-hover-border-color: #0066cc; }
 .finance :deep(.el-button.is-link) { min-height: 44px; }
 .field :deep(.el-input__inner), .field :deep(.el-input__wrapper) { min-height: 44px; }
 .detail { padding: 8px 0; }

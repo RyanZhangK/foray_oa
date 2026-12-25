@@ -121,11 +121,18 @@ function openProcurement(applicationNo: string) {
 <style scoped lang="scss">
 .page :deep(.el-button) { min-height: 44px; }
 .page :deep(.el-button--primary) {
-  --el-button-text-color: var(--color-on-signal);
+  --el-button-text-color: var(--color-bg);
+  --el-button-bg-color: var(--color-on-surface-progress);
+  --el-button-border-color: var(--color-on-surface-progress);
+  --el-button-hover-bg-color: #00458f;
+  --el-button-hover-border-color: #00458f;
+}
+html.dark .page :deep(.el-button--primary) {
+  --el-button-text-color: var(--color-bg);
   --el-button-bg-color: var(--color-blue);
   --el-button-border-color: var(--color-blue);
-  --el-button-hover-bg-color: #0055b3;
-  --el-button-hover-border-color: #0055b3;
+  --el-button-hover-bg-color: #0066cc;
+  --el-button-hover-border-color: #0066cc;
 }
 .page :deep(.el-input__wrapper) { min-height: 44px; }
 </style>

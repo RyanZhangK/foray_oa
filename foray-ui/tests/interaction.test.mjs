@@ -2289,13 +2289,16 @@ test('t40 无障碍：九项目标逐项验证标签、触控和对比度', asyn
   await waitUntil(() => hasText(page, 'h1', '概览'), { label: '工作台就绪' })
   const overview = await page.eval(`(() => { const b = Array.from(document.querySelectorAll('button')).find(x => x.getAttribute('aria-label') === '重新加载考勤热力图'); if (!b) return null; const r=b.getBoundingClientRect(); return { h:r.height, label:b.getAttribute('aria-label') } })()`)
   assert.ok(overview && overview.h >= 44 && overview.label, `overview retry: ${JSON.stringify(overview)}`)
+  const overviewPrimaryActions = await page.eval(`Array.from(document.querySelectorAll('.overview__retry')).map((b) => ({ label: b.getAttribute('aria-label'), width: b.getBoundingClientRect().width, height: b.getBoundingClientRect().height }))`)
+  assert.ok(overviewPrimaryActions.length && overviewPrimaryActions.every((b) => b.width >= 44 && b.height >= 44), `overview retry targets: ${JSON.stringify(overviewPrimaryActions)}`)
   mock.on('GET', '/foray/procurement/application/statistics', () => ({ data: { totalCount: 0, inFlightCount: 0, approvedCount: 0, approvedAmount: 0, statusCounts: [] } }))
 
-  await openAs(page, '/procurement?tab=stats')
+  await openAs(page, '/procurement?view=finance&tab=stats', { permissions: ['foray:procurement:payment:register'], roles: ['foray_finance'] })
   await waitUntil(() => hasText(page, '.finance', '采购支付'), { label: '资金统计就绪' })
-  const fund = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('button')).find(x=>x.innerText.includes('新建单据')); const label=document.querySelector('.cards .label'); const r=b?.getBoundingClientRect(); const cs=b?getComputedStyle(b.querySelector('span')||b):null; const bg=b?getComputedStyle(b).backgroundColor:''; const fg=cs?.color||''; function rgb(x){return (x.match(/[\\d.]+/g)||[]).map(Number)} function lum(c){const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]} return {h:r?.height, text:label?.innerText, ratio:bg&&fg?(Math.max(lum(bg),lum(fg))+.05)/(Math.min(lum(bg),lum(fg))+.05):0} })()`)
-  assert.ok(fund.h >= 44, `fund-stats action touch: ${fund.h}`)
-  assert.ok(fund.ratio >= 4.5, `fund-stats contrast: ${fund.ratio}`)
+  await waitVisible(page, '.finance__bar button')
+  const fund = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('button')).find(x=>x.innerText.includes('登记支付')); const r=b?.getBoundingClientRect(); const cs=b&&getComputedStyle(b.querySelector('span')||b); const bg=b&&getComputedStyle(b).backgroundColor; function rgb(x){return (x.match(/[\\d.]+/g)||[]).map(Number)} function lum(c){const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]} return b?{h:r.height,w:r.width,ratio:(Math.max(lum(bg),lum(cs.color))+.05)/(Math.min(lum(bg),lum(cs.color))+.05)}:null })()`)
+  assert.ok(fund && fund.h >= 44 && fund.w >= 44, `fund-stats primary action touch: ${JSON.stringify(fund)}`)
+  assert.ok(fund.ratio >= 4.5, `fund-stats primary action contrast: ${fund.ratio}`)
 
   mock.on('GET', '/foray/procurement/advance/my-summary', () => ({ data: {} }))
   mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [{ id: 81, payerUserId: 7, receivableAmount: 50, purchaseNo: 'ADV-81' }], total: 1 } }))
@@ -2307,6 +2310,8 @@ test('t40 无障碍：九项目标逐项验证标签、触控和对比度', asyn
   await click(page, null, '登记应退返还')
   const returns = await page.eval(`Array.from(document.querySelectorAll('.el-dialog input')).map(x => x.getAttribute('aria-label'))`)
   assert.ok(returns.includes('应退返还金额') && returns.includes('应退返还凭证文件') && returns.includes('应退返还备注'), `actual return controls labels: ${JSON.stringify(returns)}`)
+  const returnsContrast = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('.finance button')).find(x=>x.innerText.includes('登记应退返还')); const cs=b&&getComputedStyle(b.querySelector('span')||b); const bg=b&&getComputedStyle(b).backgroundColor; function rgb(x){return (x.match(/[\\d.]+/g)||[]).map(Number)} function lum(c){const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]} return b?{ratio:(Math.max(lum(bg),lum(cs.color))+.05)/(Math.min(lum(bg),lum(cs.color))+.05),text:cs.color,bg}:null })()`)
+  assert.ok(returnsContrast && returnsContrast.ratio >= 4.5, `returns contrast: ${JSON.stringify(returnsContrast)}`)
 
   mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [], total: 0 } }))
   mock.on('GET', '/bpm/task/done-page', () => ({ data: { list: [], total: 0 } }))
@@ -2316,6 +2321,8 @@ test('t40 无障碍：九项目标逐项验证标签、触控和对比度', asyn
   const approvals = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('button')).find(x => x.getAttribute('aria-label') === '待办审批'); const r=b?.getBoundingClientRect(); const bg=b?getComputedStyle(b).backgroundColor:''; const fg=b?getComputedStyle(b.querySelector('span')||b).color:''; function rgb(x){return (x.match(/[\\d.]+/g)||[]).map(Number)} function lum(c){const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]} return {h:r?.height,ratio:bg&&fg?(Math.max(lum(bg),lum(fg))+.05)/(Math.min(lum(bg),lum(fg))+.05):0} })()`)
   assert.ok(approvals.h >= 44, `approvals target ${approvals.h}`)
   assert.ok(approvals.ratio >= 4.5, `approvals contrast ${approvals.ratio}`)
+  const darkContrast = await page.eval(`(() => { document.documentElement.classList.add('dark'); const b=Array.from(document.querySelectorAll('button')).find(x=>x.getAttribute('aria-label')==='待办审批'); const bg=getComputedStyle(b).backgroundColor, fg=getComputedStyle(b.querySelector('span')||b).color; const rgb=x=>(x.match(/[\\d.]+/g)||[]).map(Number); const lum=c=>{const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]}; return (Math.max(lum(bg),lum(fg))+.05)/(Math.min(lum(bg),lum(fg))+.05) })()`)
+  assert.ok(darkContrast >= 4.5, `approvals dark contrast ${darkContrast}`)
   assertNoPageErrors(page)
 })
 
