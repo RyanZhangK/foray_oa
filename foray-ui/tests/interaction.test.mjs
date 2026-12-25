@@ -2221,6 +2221,53 @@ test('A31 采购登记入口：资金台账顶部按权限显示登记采购/登
   assertNoPageErrors(page)
 })
 
+test('t45 公共失败重试与 body 归还弹窗：触控、对比度和真实提交', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/bpm/task/todo-page', () => ({ error: { code: 500, msg: '暂不可用' } }))
+  await openAs(page, '/approvals')
+  await waitVisible(page, '.state-block__retry')
+  const retry = await page.eval(`(() => { const r=document.querySelector('.state-block__retry').getBoundingClientRect(); return {w:r.width,h:r.height} })()`)
+  assert.ok(retry.w >= 44 && retry.h >= 44, `公共重试触控: ${JSON.stringify(retry)}`)
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [], total: 0 } }))
+  await click(page, '.state-block', '重试')
+  await waitUntil(() => page.eval(`!document.querySelector('.state-block__retry')`), { label: '公共重试恢复列表' })
+
+  mock.on('GET', '/foray/procurement/advance/page', () => ({ data: { list: [{ paymentId: 81, payerUserId: 7, outstandingAmount: 50, purchaseNo: 'ADV-81' }], total: 1 } }))
+  mock.on('GET', '/foray/procurement/reconciliation/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('POST', '/foray/procurement/repayment/create', () => ({ data: 82 }))
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+  await openAs(page, '/procurement?tab=finance', { permissions: ['foray:procurement:repayment:create'], roles: ['foray_finance'] })
+  await waitUntil(() => hasText(page, '.finance', 'ADV-81'), { label: '待归还支付就绪' })
+  await click(page, '.finance', '登记归还')
+  await waitVisible(page, '.finance-repayment-prompt')
+  for (const dark of [false, true]) {
+    const measured = await page.eval(`(() => {
+      document.documentElement.classList.toggle('dark', ${dark});
+      const box=document.querySelector('.finance-repayment-prompt');
+      const b=box.querySelector('.el-button--primary'), r=b.getBoundingClientRect(), cs=getComputedStyle(b);
+      const rgb=x=>(x.match(/[\\d.]+/g)||[]).slice(0,3).map(Number);
+      const lum=x=>{const q=rgb(x).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]};
+      const bg=lum(cs.backgroundColor), fg=lum(getComputedStyle(b.querySelector('span')||b).color);
+      return {w:r.width,h:r.height,ratio:(Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05),outsideFinance:!box.closest('.finance'),inBody:document.body.contains(box),overflow:document.documentElement.scrollWidth-window.innerWidth};
+    })()`)
+    assert.ok(measured.inBody && measured.outsideFinance, '弹窗挂在 body 而非资金页后代')
+    assert.ok(measured.w >= 44 && measured.h >= 44, `确定触控: ${JSON.stringify(measured)}`)
+    assert.ok(measured.ratio >= 4.5, `确定对比度 dark=${dark}: ${JSON.stringify(measured)}`)
+    assert.ok(measured.overflow <= 1, '390px弹窗无页面横溢')
+  }
+  await fillPlaceholder(page, '可用 50', '25')
+  await answerMessageBox(page, true)
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/create').length === 1, { label: '归还真实提交' })
+  const body = mock.calls('POST', '/foray/procurement/repayment/create')[0].body
+  assert.equal(body.totalAmount, 25)
+  assert.equal(body.payerUserId, 7)
+  assert.deepEqual(body.items, [{ paymentId: 81, amount: 25 }])
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/advance/page').length >= 2, { label: '归还写后刷新' })
+  await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  assertNoPageErrors(page)
+})
+
 test('t40 采购：360/390/430 多页可分页，触屏命中可用且空态可辨', async () => {
   const { mock, page } = h
   const rows = Array.from({ length: 47 }, (_, i) => ({

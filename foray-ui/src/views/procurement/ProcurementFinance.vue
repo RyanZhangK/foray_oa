@@ -307,6 +307,8 @@ async function cancelPurchase(row: FinanceRow) {
 async function registerRepayment(row: FinanceRow) {
   try {
     const { value } = await ElMessageBox.prompt('本次归还金额（不超过待归还金额）', '登记归还', {
+      appendTo: document.body,
+      customClass: 'finance-repayment-prompt',
       inputPlaceholder: `可用 ${s(row, 'outstandingAmount')}`,
     })
     const amt = Number(value)
@@ -808,6 +810,24 @@ html.dark .finance :deep(.el-button--primary) { --el-button-text-color: var(--co
 </style>
 
 <style lang="scss">
+/* MessageBox 挂在 body，不能依赖 .finance 后代选择器；限定到登记归还弹窗。 */
+.finance-repayment-prompt {
+  max-width: calc(100vw - 32px);
+
+  .el-button { min-width: 44px; min-height: 44px; }
+  .el-button--primary {
+    --el-button-text-color: #fff;
+    --el-button-bg-color: #0055b3;
+    --el-button-border-color: #0055b3;
+    --el-button-hover-text-color: #fff;
+    --el-button-hover-bg-color: #00458f;
+    --el-button-hover-border-color: #00458f;
+    --el-button-active-text-color: #fff;
+    --el-button-active-bg-color: #003b7a;
+    --el-button-active-border-color: #003b7a;
+  }
+}
+
 /* 资金页嵌在采购页内：只隐藏采购页直属的统计卡与页脚，不能隐藏 .procurement 祖先本身，
    否则整个资金台账在打印媒体下为空白。此规则需全局生效（父级不在本组件作用域内）。 */
 @media print {

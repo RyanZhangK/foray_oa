@@ -130,6 +130,8 @@ const label = computed(() => {
 
 .state-block__retry {
   margin-top: var(--space-1);
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .state-block__dots {
