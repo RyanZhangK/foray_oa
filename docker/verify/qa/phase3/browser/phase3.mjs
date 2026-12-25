@@ -962,13 +962,21 @@ async function runA11y() {
         if (document.documentElement.lang !== 'zh-CN') issues.push('html lang 不是 zh-CN');
         const h1 = Array.from(document.querySelectorAll('h1'));
         if (h1.length !== 1) issues.push('h1 数量=' + h1.length);
-        const unlabeledButtons = Array.from(document.querySelectorAll('button')).filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !((b.innerText || '').trim() || b.getAttribute('aria-label') || b.getAttribute('title')); }).length;
+        // 关闭的 <details> 内容仍会给出正尺寸 rect，但浏览器不渲染、innerText 为空；
+        // 不能用 innerText 判它「无名称」。同理，只检查实际可见元素。
+        const rendered = (el) => {
+          if (el.closest('details:not([open])')) return false;
+          if (typeof el.checkVisibility === 'function') return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+          const st = getComputedStyle(el), r = el.getBoundingClientRect();
+          return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+        };
+        const unlabeledButtons = Array.from(document.querySelectorAll('button')).filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && rendered(b) && !((b.innerText || '').trim() || b.getAttribute('aria-label') || b.getAttribute('title')); }).length;
         if (unlabeledButtons) issues.push('无名称按钮=' + unlabeledButtons);
-        const unlabeledInputs = Array.from(document.querySelectorAll('input:not([type=hidden]), select, textarea')).filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !(el.labels && el.labels.length) && !el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby') && !el.getAttribute('title'); }).length;
+        const unlabeledInputs = Array.from(document.querySelectorAll('input:not([type=hidden]), select, textarea')).filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && rendered(el) && !(el.labels && el.labels.length) && !el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby') && !el.getAttribute('title'); }).length;
         if (unlabeledInputs) issues.push('无 label 表单控件=' + unlabeledInputs);
         const lowContrast = [];
         for (const el of document.querySelectorAll('body *')) {
-          const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+          const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || !rendered(el)) continue;
           const own = Array.from(el.childNodes).some((n) => n.nodeType === 3 && (n.textContent || '').trim().length > 1);
           if (!own) continue; const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) continue;
           const fg = rgb(cs.color), bg = bgOf(el); if (!fg) continue;
@@ -979,7 +987,7 @@ async function runA11y() {
         if (lowContrast.length) issues.push('对比度不足=' + lowContrast.length);
         const smallTargets = [];
         for (const el of document.querySelectorAll('button, a, .el-button')) {
-          const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || r.width < 2) continue;
+          const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || r.width < 2 || !rendered(el)) continue;
           const top = el.closest('.shell-topbar, .shell-sidebar, .page__actions, .el-button--primary');
           if (top && (r.width < 44 || r.height < 44)) smallTargets.push({ tag: el.tagName, text: (el.innerText || '').trim().slice(0, 20), w: Math.round(r.width), h: Math.round(r.height) });
         }
