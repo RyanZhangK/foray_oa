@@ -944,6 +944,20 @@ async function runStates() {
   }
 }
 
+function hiddenByCollapsedDetails(el) {
+  // 关闭的 <details> 只隐藏非首个 <summary> 的后代；summary 自身及其可见子控件仍在渲染。
+  // 该函数会被 toString() 注入 page.eval，也由 gate self-test 用假 DOM 直接验证。
+  for (let d = el.closest ? el.closest('details') : null; d; ) {
+    const outer = d.parentElement ? d.parentElement.closest('details') : null;
+    if (!d.open) {
+      const summary = Array.from(d.children).find((c) => c.tagName === 'SUMMARY');
+      if (!summary || !(summary === el || summary.contains(el))) return true;
+    }
+    d = outer;
+  }
+  return false;
+}
+
 async function runA11y() {
   current.scenario = 'a11y'
   const keys = ['overview', 'attendance-heatmap', 'procurement-list', 'fund-stats', 'finance-returns', 'approvals']
@@ -964,13 +978,37 @@ async function runA11y() {
         if (h1.length !== 1) issues.push('h1 数量=' + h1.length);
         // 关闭的 <details> 内容仍会给出正尺寸 rect，但浏览器不渲染、innerText 为空；
         // 不能用 innerText 判它「无名称」。同理，只检查实际可见元素。
+        const hiddenByCollapsedDetails = ${hiddenByCollapsedDetails.toString()};
         const rendered = (el) => {
-          if (el.closest('details:not([open])')) return false;
+          if (hiddenByCollapsedDetails(el)) return false;
           if (typeof el.checkVisibility === 'function') return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
           const st = getComputedStyle(el), r = el.getBoundingClientRect();
           return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
         };
+        // Real-browser regression fixture: native details visibility differs for summary vs content,
+        // and nested closed details must respect every collapsed ancestor.
+        const visibilityFixture = document.createElement('div');
+        visibilityFixture.style.cssText = 'position:fixed;left:0;top:0;width:300px;z-index:999999;background:white';
+        visibilityFixture.innerHTML = '<details id="qa-outer"><summary id="qa-summary"><button id="qa-summary-button">可见摘要控件</button></summary><div id="qa-content"><button id="qa-content-button">折叠内容控件</button><details id="qa-inner"><summary id="qa-inner-summary"><button id="qa-inner-summary-button">嵌套摘要控件</button></summary><div><button id="qa-inner-content-button">嵌套折叠内容</button></div></details></div></details>';
+        document.body.append(visibilityFixture);
+        const q = (id) => document.getElementById(id);
+        const visibilityCases = {
+          closedSummary: rendered(q('qa-summary')) && rendered(q('qa-summary-button')),
+          closedContent: !rendered(q('qa-content-button')),
+          closedNestedSummary: !rendered(q('qa-inner-summary-button')),
+          openOuterNestedSummary: false,
+          openOuterInnerContent: false,
+          bothOpenNestedContent: false,
+        };
+        q('qa-outer').open = true;
+        visibilityCases.openOuterNestedSummary = rendered(q('qa-inner-summary')) && rendered(q('qa-inner-summary-button'));
+        visibilityCases.openOuterInnerContent = !rendered(q('qa-inner-content-button'));
+        q('qa-inner').open = true;
+        visibilityCases.bothOpenNestedContent = rendered(q('qa-inner-content-button'));
+        visibilityFixture.remove();
+        const visibilityOk = Object.values(visibilityCases).every(Boolean);
         const unlabeledButtons = Array.from(document.querySelectorAll('button')).filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && rendered(b) && !((b.innerText || '').trim() || b.getAttribute('aria-label') || b.getAttribute('title')); }).length;
+        if (!visibilityOk) issues.push('details 渲染可见性反例失败=' + JSON.stringify(visibilityCases));
         if (unlabeledButtons) issues.push('无名称按钮=' + unlabeledButtons);
         const unlabeledInputs = Array.from(document.querySelectorAll('input:not([type=hidden]), select, textarea')).filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && rendered(el) && !(el.labels && el.labels.length) && !el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby') && !el.getAttribute('title'); }).length;
         if (unlabeledInputs) issues.push('无 label 表单控件=' + unlabeledInputs);
@@ -992,7 +1030,7 @@ async function runA11y() {
           if (top && (r.width < 44 || r.height < 44)) smallTargets.push({ tag: el.tagName, text: (el.innerText || '').trim().slice(0, 20), w: Math.round(r.width), h: Math.round(r.height) });
         }
         if (smallTargets.length) issues.push('主操作触控<44=' + smallTargets.length);
-        return { issues, warnings, lowContrast: lowContrast.slice(0, 12), smallTargets: smallTargets.slice(0, 12), h1: h1.map((x) => x.innerText.trim().slice(0, 40)), touchs: document.querySelectorAll('button,a').length };
+        return { issues, warnings, lowContrast: lowContrast.slice(0, 12), smallTargets: smallTargets.slice(0, 12), visibilityCases, h1: h1.map((x) => x.innerText.trim().slice(0, 40)), touchs: document.querySelectorAll('button,a').length };
       })()`)
       a11yRows.push({ page: def.key, vp: vpKey, ...res })
       check(`${def.key} a11y 无阻断问题 (${vpKey})`, res.issues.length === 0, res.issues)
@@ -1367,6 +1405,39 @@ async function gateSelfTest() {
   threw = false
   try { await withCleanHooks(mk({ action: async () => { throw new Error('case failed') } })) } catch { threw = true }
   assert(threw && order.join(',') === 'clear,ensure,hook,action,clear', 'case failure must still clear hook, got ' + order.join(','))
+
+  // 折叠菜单可达性：关闭 details 只跳过内容，首个 summary 及其可见子控件仍被测；嵌套逐层判断。
+  const fake = (tag, extra = {}) => {
+    const n = { tagName: tag, children: [], parentElement: null, open: false, ...extra }
+    n.contains = (x) => x === n || n.children.some((c) => c.contains(x))
+    n.closest = (sel) => { for (let p = n; p; p = p.parentElement) if (sel === 'details' && p.tagName === 'DETAILS') return p; return null }
+    n.append = (...cs) => { for (const c of cs) { c.parentElement = n; n.children.push(c) } return n }
+    return n
+  }
+  const btn = () => fake('BUTTON')
+  // 关闭：summary 及其子控件可见；内容不可见
+  let summaryBtn = btn(), contentBtn = btn(), summary = fake('SUMMARY').append(summaryBtn), outer = fake('DETAILS').append(summary, fake('DIV').append(contentBtn))
+  assert(!hiddenByCollapsedDetails(summary) && !hiddenByCollapsedDetails(summaryBtn), 'closed details summary and its child must remain visible')
+  assert(hiddenByCollapsedDetails(contentBtn), 'closed details content must be hidden')
+  // 展开：内容恢复可见
+  outer.open = true
+  assert(!hiddenByCollapsedDetails(contentBtn), 'open details content must be visible')
+  // 嵌套：外层关闭时内层 summary/内容都隐藏；外层展开后内层 summary 可见、内容仍隐藏；两层都展开全部可见
+  let innerContent = btn(), innerSummaryBtn = btn(), innerSummary = fake('SUMMARY').append(innerSummaryBtn)
+  let inner = fake('DETAILS').append(innerSummary, fake('DIV').append(innerContent))
+  let outerContent = btn(), outerSummaryBtn = btn(), outerSummary = fake('SUMMARY').append(outerSummaryBtn)
+  let outerClosed = fake('DETAILS').append(outerSummary, fake('DIV').append(inner, outerContent))
+  assert(hiddenByCollapsedDetails(innerSummary) && hiddenByCollapsedDetails(innerSummaryBtn) && hiddenByCollapsedDetails(innerContent), 'outer closed must hide nested summary and content')
+  assert(!hiddenByCollapsedDetails(outerSummary) && !hiddenByCollapsedDetails(outerSummaryBtn), 'outer summary must remain visible')
+  outerClosed.open = true
+  assert(!hiddenByCollapsedDetails(innerSummary) && !hiddenByCollapsedDetails(innerSummaryBtn), 'open outer + closed inner must keep inner summary visible')
+  assert(hiddenByCollapsedDetails(innerContent), 'open outer + closed inner must hide inner content')
+  assert(!hiddenByCollapsedDetails(outerContent), 'open outer content must be visible')
+  inner.open = true
+  assert(!hiddenByCollapsedDetails(innerContent), 'both details open must show nested content')
+  // 没有 summary 的关闭 details：所有内容都隐藏
+  let noSummaryContent = btn(), noSummary = fake('DETAILS').append(fake('DIV').append(noSummaryContent))
+  assert(hiddenByCollapsedDetails(noSummaryContent), 'closed details without summary must hide content')
 
   // 打印详情默认必测：覆盖「缺合成记录」与「选择器失效」两例，均须显式失败；全就绪才通过。
   let printErrs = evaluatePrintReadiness({ label: '采购申请单', mode: 'detail', listReady: false, rowCount: 0, opened: false, detailReady: false, triggerFound: true })
