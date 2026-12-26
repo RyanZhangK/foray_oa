@@ -16,10 +16,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -48,6 +50,8 @@ import cn.iocoder.yudao.module.system.api.org.dto.OrgMemberStatusRespDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
@@ -421,25 +425,23 @@ class ForayAttendanceHeatmapServiceImplTest {
         assertEquals(1, s.getUnfinishedWeeks());
     }
 
-    @Test
+    @ParameterizedTest
+    @EnumSource(DayOfWeek.class)
     @DisplayName("周末：无出勤无请假 → REST_DAY；周末有出勤 → PRESENT")
-    void restDayAndPresent() {
-        LocalDate d = TODAY.minusDays(6);
-        LocalDate saturday = null;
-        for (int i = 0; i < 7; i++) {
-            if (ForayAttendanceCalculator.weekdayOf(d.plusDays(i)) == 6) {
-                saturday = d.plusDays(i);
-            }
-        }
-        assertNotNull(saturday);
-        when(sessionLoader.load(anyLong(), any(), any()))
-                .thenReturn(new ForayAttendanceSessionLoader.LoadResult(
-                        List.of(new ForayAttendancePunchRow(saturday.atTime(9, 0), saturday.atTime(10, 0))), List.of()));
+    void restDayAndPresent(DayOfWeek weekday) {
+        // 以最近七天分别为基准日，只查上一完整考勤周，避免周六运行时取到未来的周日。
+        LocalDate reference = TODAY.with(TemporalAdjusters.previousOrSame(weekday));
+        LocalDate monday = ForayAttendanceCalculator.lastWeekStart(reference);
+        LocalDate saturday = monday.plusDays(5);
+        LocalDate sunday = monday.plusDays(6);
+        assertEquals(DayOfWeek.SATURDAY, saturday.getDayOfWeek());
+        assertEquals(DayOfWeek.SUNDAY, sunday.getDayOfWeek());
+        assertTrue(sunday.isBefore(reference));
+        stubSessions(session(saturday, 9, 0, 10, 0));
 
-        ForayAttendanceHeatmapRespVO vo = service.getHeatmap(LOGIN, LOGIN, d, d.plusDays(6));
+        ForayAttendanceHeatmapRespVO vo = service.getHeatmap(LOGIN, LOGIN, monday, sunday);
         assertEquals("PRESENT", day(vo, saturday).getStatus());
-        // 同周周日无出勤 → REST_DAY
-        assertEquals("REST_DAY", day(vo, saturday.plusDays(1)).getStatus());
+        assertEquals("REST_DAY", day(vo, sunday).getStatus());
     }
 
     // ==================== 日详情 ====================
