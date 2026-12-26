@@ -13,6 +13,7 @@ import { computed } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { storageClearApp } from '@/utils/storage'
+import { DsThemeSwitch } from '@/components/ds'
 
 interface NavItem {
   key: string
@@ -67,7 +68,7 @@ async function onLogout() {
 </script>
 
 <template>
-  <div class="nav">
+  <div class="nav" :class="{ 'nav--touch': closable }">
     <div class="nav__brand">
       <span class="nav__mark" aria-hidden="true">{{ brandInitial }}</span>
       <span class="nav__wordmark">Foray OA</span>
@@ -225,6 +226,7 @@ async function onLogout() {
           </span>
         </span>
       </div>
+      <DsThemeSwitch class="nav__theme" />
       <button type="button" class="nav__logout" @click="onLogout">退出登录</button>
     </div>
   </div>
@@ -442,9 +444,34 @@ async function onLogout() {
   text-overflow: ellipsis;
 }
 
+.nav--touch .nav__item {
+  min-height: 44px;
+}
+
+.nav--touch .nav__logout {
+  min-height: 44px;
+}
+
+.nav--touch .nav__close {
+  width: 44px;
+  height: 44px;
+}
+
+.nav__theme {
+  align-self: flex-start;
+}
+
+.nav--touch .nav__theme :deep(.theme-switch__trigger) {
+  min-height: 44px;
+}
+
+.nav--touch .nav__theme :deep(.theme-switch__item) {
+  min-height: 44px;
+}
+
 .nav__logout {
   align-self: flex-start;
-  height: 24px;
+  min-height: 32px;
   padding: 0 8px;
   border: 0;
   border-radius: var(--radius-sm);

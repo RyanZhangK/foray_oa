@@ -124,7 +124,7 @@ capture_server_tail() {
   } > "$tmp" 2>/dev/null || true
   # 合成随机口令本身也整体替换（防止以非标准格式落日志）。
   local v
-  for v in "${MYSQL_ROOT_PASSWORD:-}" "${FORAY_DB_PASSWORD:-}" "${FORAY_REDIS_PASSWORD:-}"; do
+  for v in "${MYSQL_ROOT_PASSWORD:-}" "${FORAY_DB_PASSWORD:-}" "${FORAY_REDIS_PASSWORD:-}" "${FORAY_ENCRYPTOR_PASSWORD:-}"; do
     [ -n "$v" ] || continue
     v="$(escape_sed_replacement "$v")"
     sed -i "s|${v}|[REDACTED]|g" "$tmp" 2>/dev/null || true
@@ -226,7 +226,7 @@ fi
 oa_api() {
   TZ=Asia/Shanghai QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" python3 "$ROOT_DIR/docker/verify/qa/api/$1.py" "${@:2}"
 }
-if [[ ${GITHUB_REF_NAME:-} == verify/issue-6-* ]]; then
+if [[ ${GITHUB_REF_NAME:-} == verify/issue-6-* || ${GITHUB_REF_NAME:-} == verify/issue-7-* ]]; then
   export OA_QA=true
   oa_api oa_migrations
   oa_api oa08 before
@@ -252,8 +252,23 @@ set -e
 if [ "$BROWSER_RC" -ne 0 ]; then
   log "FAIL: 浏览器阶段失败（exit=$BROWSER_RC）"
 fi
-if [ "$API_RC" -ne 0 ] || [ "$BROWSER_RC" -ne 0 ]; then
-  fail "QA 未全部通过（api exit=$API_RC, browser exit=$BROWSER_RC）；证据已保留"
+# 第三阶段（Issue 7）：仅 verify/issue-7-* 显式启用；失败必须传播到最终判定，
+# 且不得进入仅在全成功后运行的 OA_QA after 钩子。QA 证据落 EVIDENCE_DIR/phase3。
+PHASE3_RC=0
+if [[ ${QA_PHASE3:-false} == true ]]; then
+  PHASE3_RUNNER="$ROOT_DIR/docker/verify/qa/phase3/run.sh"
+  [ -f "$PHASE3_RUNNER" ] || fail "缺少 Phase3 QA 入口：$PHASE3_RUNNER"
+  log "第三阶段：Issue 7 Phase3 验收（$PHASE3_RUNNER）"
+  set +e
+  QA_EVIDENCE_DIR="$EVIDENCE_DIR/phase3" QA_PHASE3=true bash "$PHASE3_RUNNER"
+  PHASE3_RC=$?
+  set -e
+  if [ "$PHASE3_RC" -ne 0 ]; then
+    log "FAIL: Phase3 验收失败（exit=$PHASE3_RC）"
+  fi
+fi
+if [ "$API_RC" -ne 0 ] || [ "$BROWSER_RC" -ne 0 ] || [ "$PHASE3_RC" -ne 0 ]; then
+  fail "QA 未全部通过（api exit=$API_RC, browser exit=$BROWSER_RC, phase3 exit=$PHASE3_RC）；证据已保留"
 fi
 
 if [[ ${OA_QA:-} == true ]]; then

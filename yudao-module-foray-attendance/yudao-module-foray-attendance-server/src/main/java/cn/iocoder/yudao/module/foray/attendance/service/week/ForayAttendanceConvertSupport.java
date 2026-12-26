@@ -3,14 +3,11 @@ package cn.iocoder.yudao.module.foray.attendance.service.week;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceDayRow;
-import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendancePunchEvent;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendancePunchRow;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceWeekSummary;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekRespVO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendanceLeaveDO;
-import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendancePunchDO;
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceLeaveMapper;
-import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendancePunchMapper;
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleResolution;
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleService;
 
@@ -36,7 +33,7 @@ final class ForayAttendanceConvertSupport {
      * 现算一周视图（不落库）。
      */
     static ForayAttendanceWeekRespVO preview(Long userId, LocalDate weekStart,
-                                             ForayAttendancePunchMapper punchMapper,
+                                             ForayAttendanceSessionLoader sessionLoader,
                                              ForayAttendanceLeaveMapper leaveMapper,
                                              ForayAttendanceRuleService ruleService) {
         LocalDate start = ForayAttendanceCalculator.weekStartOf(weekStart);
@@ -47,9 +44,6 @@ final class ForayAttendanceConvertSupport {
         // 前端就解释不了「为什么我的要求是 25 小时」。
         ForayAttendanceRuleResolution resolution = ruleService.resolveForUser(userId);
         int baseRequiredMinutes = resolution.minutes();
-        List<ForayAttendancePunchDO> punches = punchMapper.selectListByUserIdAndTimeRange(userId,
-                ForayAttendanceCalculator.pairWindowBegin(start),
-                ForayAttendanceCalculator.weekEndExclusive(start));
         List<ForayAttendanceLeaveDO> leaves = leaveMapper.selectListByUserIdAndDateRange(userId, start, end);
         List<LocalDate> leaveDates = new ArrayList<>(leaves.size());
         for (ForayAttendanceLeaveDO leave : leaves) {
@@ -57,13 +51,8 @@ final class ForayAttendanceConvertSupport {
         }
         // 请假折算：预览与结算必须同口径，否则「未结算时显示达标、结算后变不达标」
         int requiredMinutes = ForayAttendanceWeekServiceImpl.effectiveMinutesOf(baseRequiredMinutes, leaveDates, start);
-        List<ForayAttendancePunchEvent> events = new ArrayList<>(punches.size());
-        for (ForayAttendancePunchDO punch : punches) {
-            events.add(ForayAttendancePunchEvent.of(punch.getId(), punch.getPunchTime(), punch.getPunchType()));
-        }
-        List<ForayAttendancePunchRow> sessions = ForayAttendanceCalculator.pairPunches(events,
-                ForayAttendanceCalculator.pairWindowBegin(start),
-                ForayAttendanceCalculator.weekEndExclusive(start));
+        // 统一会话加载：跨周连续配对后再按自然日归属（与结算、热力图、日详情同一入口）
+        List<ForayAttendancePunchRow> sessions = sessionLoader.loadSessions(userId, start, end);
         ForayAttendanceWeekSummary summary = ForayAttendanceCalculator.calcWeek(sessions, leaveDates, start,
                 requiredMinutes, BigDecimal.ZERO, BigDecimal.ZERO);
 

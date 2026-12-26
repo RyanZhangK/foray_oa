@@ -6,6 +6,7 @@ import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.punch.vo.ForayAttendancePunchPageReqVO;
 import cn.iocoder.yudao.module.foray.attendance.dal.dataobject.ForayAttendancePunchDO;
 import cn.iocoder.yudao.module.foray.attendance.enums.ForayAttendancePunchStatusEnum;
+import cn.iocoder.yudao.module.foray.attendance.enums.ForayAttendancePunchTypeEnum;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -78,6 +79,73 @@ public interface ForayAttendancePunchMapper extends BaseMapperX<ForayAttendanceP
                 .lt(ForayAttendancePunchDO::getPunchTime, toExclusive)
                 .orderByAsc(ForayAttendancePunchDO::getPunchTime)
                 .orderByAsc(ForayAttendancePunchDO::getId));
+    }
+
+    /**
+     * 查某用户在一段时间内的全部打卡（含已作废行），用于单日详情的原始时间线。
+     */
+    default List<ForayAttendancePunchDO> selectListByUserIdAndTimeRangeIncludeVoided(Long userId,
+                                                                                     LocalDateTime fromInclusive,
+                                                                                     LocalDateTime toExclusive) {
+        return selectList(new LambdaQueryWrapperX<ForayAttendancePunchDO>()
+                .eq(ForayAttendancePunchDO::getUserId, userId)
+                .in(ForayAttendancePunchDO::getStatus, List.of(0, 1))
+                .ge(ForayAttendancePunchDO::getPunchTime, fromInclusive)
+                .lt(ForayAttendancePunchDO::getPunchTime, toExclusive)
+                .orderByAsc(ForayAttendancePunchDO::getPunchTime)
+                .orderByAsc(ForayAttendancePunchDO::getId));
+    }
+
+    /**
+     * 取某时刻之前最后一条有效签退（跨越加载区间左边界时判断挂起签到用）。
+     */
+    default ForayAttendancePunchDO selectLastValidCheckOutBefore(Long userId, LocalDateTime beforeExclusive) {
+        return selectOne(new LambdaQueryWrapperX<ForayAttendancePunchDO>()
+                .eq(ForayAttendancePunchDO::getUserId, userId)
+                .eq(ForayAttendancePunchDO::getPunchType, ForayAttendancePunchTypeEnum.CHECK_OUT.getType())
+                .eq(ForayAttendancePunchDO::getStatus, 0)
+                .lt(ForayAttendancePunchDO::getPunchTime, beforeExclusive)
+                .orderByDesc(ForayAttendancePunchDO::getPunchTime)
+                .orderByDesc(ForayAttendancePunchDO::getId)
+                .last("LIMIT 1"));
+    }
+
+    /**
+     * 取某时刻之前、严格晚于给定 (afterTime, afterId) 的最早一条有效签到。
+     *
+     * <p>after 为空时取最早一条；同一时刻按 id 比较，避免重复签到场景下取错挂起起点。
+     */
+    default ForayAttendancePunchDO selectFirstValidCheckInAfter(Long userId, LocalDateTime afterTime,
+                                                                Long afterId, LocalDateTime beforeExclusive) {
+        LambdaQueryWrapperX<ForayAttendancePunchDO> wrapper = new LambdaQueryWrapperX<>();
+        wrapper.eq(ForayAttendancePunchDO::getUserId, userId);
+        wrapper.eq(ForayAttendancePunchDO::getPunchType, ForayAttendancePunchTypeEnum.CHECK_IN.getType());
+        wrapper.eq(ForayAttendancePunchDO::getStatus, 0);
+        wrapper.lt(ForayAttendancePunchDO::getPunchTime, beforeExclusive);
+        if (afterTime != null) {
+            long afterIdValue = afterId == null ? 0L : afterId;
+            wrapper.and(w -> w.gt(ForayAttendancePunchDO::getPunchTime, afterTime)
+                    .or(x -> x.eq(ForayAttendancePunchDO::getPunchTime, afterTime)
+                            .gt(ForayAttendancePunchDO::getId, afterIdValue)));
+        }
+        wrapper.orderByAsc(ForayAttendancePunchDO::getPunchTime)
+                .orderByAsc(ForayAttendancePunchDO::getId)
+                .last("LIMIT 1");
+        return selectOne(wrapper);
+    }
+
+    /**
+     * 取某时刻及之后最早的一条有效签退（跨越加载区间右边界时闭合挂起会话用）。
+     */
+    default ForayAttendancePunchDO selectFirstValidCheckOutAtOrAfter(Long userId, LocalDateTime atOrAfter) {
+        return selectOne(new LambdaQueryWrapperX<ForayAttendancePunchDO>()
+                .eq(ForayAttendancePunchDO::getUserId, userId)
+                .eq(ForayAttendancePunchDO::getPunchType, ForayAttendancePunchTypeEnum.CHECK_OUT.getType())
+                .eq(ForayAttendancePunchDO::getStatus, 0)
+                .ge(ForayAttendancePunchDO::getPunchTime, atOrAfter)
+                .orderByAsc(ForayAttendancePunchDO::getPunchTime)
+                .orderByAsc(ForayAttendancePunchDO::getId)
+                .last("LIMIT 1"));
     }
 
     /**

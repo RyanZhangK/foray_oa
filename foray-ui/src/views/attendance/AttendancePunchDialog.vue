@@ -170,7 +170,7 @@ const hintText = computed(() => {
     return createAllowed.value
       ? '今天还没有签退记录，补录会新增一条今天的打卡，立刻计入本周工时。'
       : props.workDate !== todayIso
-        ? '后端的补卡只能新增「此刻」的打卡，补过去某天请用「更正已有记录」。'
+        ? '补卡只能记录「此刻」的打卡，补过去某天请用「更正已有记录」。'
         : '今天最后一条是签到、还没签退：去「本周打卡」点「签退」，或在这里更正那条签到。'
   }
   const target = correctable.value.find((p) => p.id === form.targetId)

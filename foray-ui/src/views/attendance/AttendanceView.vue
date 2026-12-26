@@ -11,12 +11,12 @@
  * 关掉就走 /foray/attendance/* 的查询（周视图、打卡、周版本、请假、按天值日）+ /system/user/simple-list，
  * 失败只提示错误并保留空态 —— 绝不用样例数据顶替。
  * 补卡：周表点某天 / 点「补卡」都开同一个 AttendancePunchDialog（新增补录走 /punch，更正走 /punch/{id}/correction）。
- * 布局：宽屏两列（主栏 + 288px 侧栏），<1280 一列，断点由 JS 算（scoped 媒体查询在本工程里不稳定）。
+ * 布局：宽屏（≥1440，A3 公共断点）两列（主栏 + 288px 侧栏），<1440 一列，断点由 JS 算（scoped 媒体查询在本工程里不稳定）。
  *
  * 规则落点：数值一律 SF Mono tabular；**时长**「Xh Ym」（formatSpan）；**阈值**「X 小时 Y 分钟」
  * （helpers.formatRequiredMinutes，与档位说明同一口径）；状态色只出现在结论上。
  */
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   DsEmptyState,
@@ -38,6 +38,7 @@ import {
 } from '@/api/attendance'
 import { getUserSimpleListApi } from '@/api/user'
 import { useUserStore } from '@/stores/user'
+import { VIEWPORT } from '@/utils/responsive'
 import {
   mockDutyRows,
   mockLastWeek,
@@ -49,11 +50,13 @@ import {
 } from '@/mock'
 import { useMockMode } from '@/mock/mode'
 import { addDays, formatSpan, startOfWeek, toISODate } from '@/utils/format'
+import { notifyDataChanged } from '@/utils/refreshBus'
 import AttendanceToday from './AttendanceToday.vue'
 import AttendanceWeekTable from './AttendanceWeekTable.vue'
 import AttendanceHistory from './AttendanceHistory.vue'
 import AttendanceSide from './AttendanceSide.vue'
 import AttendancePunchDialog from './AttendancePunchDialog.vue'
+import AttendanceHeatmap from './AttendanceHeatmap.vue'
 import {
   formatRequiredMinutes,
   isMet,
@@ -76,9 +79,24 @@ function onResize() {
 
 import { useRouter, useRoute } from 'vue-router'
 const router = useRouter()
-const requested = String(useRoute().query.weekStart ?? '')
-const monday = new Date(`${requested}T00:00:00`)
-const weekOffset = ref(/^\d{4}-\d{2}-\d{2}$/.test(requested) && monday.getDay()===1 ? Math.round((monday.getTime()-startOfWeek(new Date()).getTime())/604800000):0)
+const route = useRoute()
+/** 热力图是 /attendance 内视图（A2/A3）：view=heatmap 时渲染 AttendanceHeatmap，其余保持周视图 */
+const isHeatmap = computed(() => {
+  const raw = route.query.view
+  return (Array.isArray(raw) ? raw[0] : raw) === 'heatmap'
+})
+function queryDate(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value : ''
+}
+function weekOffsetFromQuery(raw: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return 0
+  const monday = new Date(`${raw}T00:00:00`)
+  if (monday.getDay() !== 1) return 0
+  const diff = Math.round((monday.getTime() - startOfWeek(new Date()).getTime()) / 604800000)
+  return Number.isFinite(diff) ? diff : 0
+}
+const weekOffset = ref(weekOffsetFromQuery(queryDate(route.query.weekStart) || queryDate(route.query.week)))
 const loading = ref(false)
 const week = ref<AttendanceWeekVO | null>(null)
 /** 周数据加载失败过：区分"还没加载 / 真的没有"两种空态文案 */
@@ -187,8 +205,9 @@ const nameOf = (userId: number) => nicknames.value[userId] ?? ''
 
 const layout = computed(() => {
   const width = viewportWidth.value
-  if (width >= 1280) return { columns: 'minmax(0, 1.55fr) minmax(0, 1fr)', compact: false, sticky: true }
-  return { columns: 'minmax(0, 1fr)', compact: width < 768, sticky: false }
+  // 公共断点（A3 §3.3）：手机 <768、平板 768–1023、桌面 1024–1439、宽屏 ≥1440。
+  if (width >= VIEWPORT.wideMin) return { columns: 'minmax(0, 1.55fr) minmax(0, 1fr)', compact: false, sticky: true }
+  return { columns: 'minmax(0, 1fr)', compact: width < VIEWPORT.tabletMin, sticky: false }
 })
 
 const noticeText = computed(() => {
@@ -368,11 +387,36 @@ function errText(error: unknown): string {
 
 onMounted(() => {
   window.addEventListener('resize', onResize)
+  if (!isHeatmap.value) loadWeekData()
+})
+
+/** 周视图三块数据 + 昵称一次拉齐（从热力图切回周视图时同样调用） */
+function loadWeekData() {
   void loadWeek()
   void loadPunches()
   void loadRequests()
   void loadNicknames()
+}
+
+// 同页 query 变化：view 进出热力图时按需加载周视图；weekStart/week 变化时跟随切周（A3 §5.2）
+watch(isHeatmap, (heatmap, wasHeatmap) => {
+  if (!heatmap && wasHeatmap) {
+    weekOffset.value = weekOffsetFromQuery(queryDate(route.query.weekStart) || queryDate(route.query.week))
+    loadWeekData()
+  }
 })
+watch(
+  () => [queryDate(route.query.weekStart), queryDate(route.query.week), isHeatmap.value] as const,
+  ([weekStartQuery, weekQuery, heatmap]) => {
+    if (heatmap) return
+    const target = weekOffsetFromQuery(weekStartQuery || weekQuery)
+    if (target === weekOffset.value) return
+    weekOffset.value = target
+    void loadWeek()
+    void loadPunches()
+    void loadRequests()
+  },
+)
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
@@ -392,6 +436,20 @@ function refreshAttendance() {
   void loadWeek(false)
   void loadPunches()
   void loadRequests()
+  notifyAttendanceChanged()
+}
+
+/**
+ * 考勤写操作（打卡/补卡）完成后广播变更（A3 §5.4 / A5 §5.4 事件契约）：
+ * 同页 CustomEvent（domain=attendance）+ localStorage（跨标签 storage 监听）；失败不影响已成功的写操作。
+ */
+function notifyAttendanceChanged() {
+  if (mockMode.value) return
+  try {
+    notifyDataChanged('attendance', { reason: 'mutation', source: 'attendance' })
+  } catch {
+    // 广播失败不影响本页刷新
+  }
 }
 
 function onPunched() {
@@ -421,7 +479,8 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
 </script>
 
 <template>
-  <div class="page">
+  <AttendanceHeatmap v-if="isHeatmap" />
+  <div v-else class="page">
     <DsPageHeader
       title="考勤"
       :description="
@@ -500,7 +559,7 @@ function onSelectDay(payload: { workDate: string; punches: AttendancePunchVO[] }
           :title="weekFailed ? '这一周的工时没取到。' : '这一周还没有工时记录。'"
           :description="
             weekFailed
-              ? '接口没有返回数据，上方提示里是原因。切到「本周」或稍后重新加载再看。'
+              ? '暂时没有取到数据，上方提示里是原因。切到「本周」或稍后重新加载再看。'
               : '周结算在周日 23:59 生成；之后每天有打卡才会出现在这张表里。'
           "
         />

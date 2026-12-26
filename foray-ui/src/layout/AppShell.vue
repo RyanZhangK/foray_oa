@@ -14,6 +14,7 @@ import ShellTopbar from './ShellTopbar.vue'
 import { useAppStore } from '@/stores/app'
 import { useUserStore } from '@/stores/user'
 import { storageGet, STORAGE_KEYS } from '@/utils/storage'
+import { useViewportWidth, VIEWPORT } from '@/utils/responsive'
 
 const appStore = useAppStore()
 const route = useRoute()
@@ -38,14 +39,10 @@ const activeNav = computed(() => (route.meta.nav as string | undefined) ?? '')
 
 const drawerEl = ref<HTMLElement | null>(null)
 
-/** 断点由 JS 算：<768 单列 + 抽屉 + 顶栏（不依赖 SFC 媒体查询，见样式里的注释） */
-const viewportWidth = ref(window.innerWidth)
-function onResize() {
-  viewportWidth.value = window.innerWidth
-}
-onMounted(() => window.addEventListener('resize', onResize))
-onBeforeUnmount(() => window.removeEventListener('resize', onResize))
-const compact = computed(() => viewportWidth.value < 768)
+/** 断点由 JS 算：<1024 单列 + 抽屉 + 顶栏（A3 §8.1；不依赖 SFC 媒体查询） */
+const viewportWidth = useViewportWidth()
+const compact = computed(() => viewportWidth.value < VIEWPORT.desktopMin)
+const mainEl = ref<HTMLElement | null>(null)
 
 const shellStyle = computed<CSSProperties>(() =>
   compact.value
@@ -132,17 +129,21 @@ onBeforeUnmount(() => {
   document.body.style.overflow = ''
 })
 
-// 路由变化时收起抽屉（移动端）
+// 路由变化时收起抽屉（移动端）并复位滚动（A3 §8.1）
 watch(
   () => route.fullPath,
-  () => {
+  async () => {
     if (appStore.mobileNavOpen) appStore.closeMobileNav()
+    await nextTick()
+    if (mainEl.value) mainEl.value.scrollTop = 0
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   },
 )
 </script>
 
 <template>
   <div class="shell" :style="shellStyle" :data-compact="compact ? 'true' : undefined">
+    <a class="shell__skip" href="#main-content">跳到主要内容</a>
     <div class="shell__atmos" aria-hidden="true">
       <span class="shell__glow shell__glow--a" />
       <span class="shell__glow shell__glow--b" />
@@ -164,7 +165,14 @@ watch(
       </div>
     </Transition>
 
-    <main class="shell__main" :style="mainStyle" :inert="appStore.mobileNavOpen || undefined">
+    <main
+      id="main-content"
+      ref="mainEl"
+      class="shell__main"
+      tabindex="-1"
+      :style="mainStyle"
+      :inert="appStore.mobileNavOpen || undefined"
+    >
       <RouterView />
     </main>
   </div>
@@ -188,6 +196,24 @@ watch(
  */
 .shell__topbar-slot {
   display: none;
+}
+
+.shell__skip {
+  position: absolute;
+  left: 8px;
+  top: -48px;
+  z-index: 1000;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-fg);
+  font-size: var(--font-size-13);
+  text-decoration: none;
+  transition: top var(--duration-fast) var(--ease-out);
+}
+
+.shell__skip:focus-visible {
+  top: 8px;
 }
 
 /* 底板与光晕：侧栏毛玻璃的真实背景 */
@@ -261,7 +287,7 @@ watch(
 }
 
 .shell__drawer {
-  width: min(288px, 84vw);
+  width: min(288px, 90vw);
   height: 100%;
   border-right: 1px solid var(--color-line-strong);
   /* 毛玻璃要糊到页面上：底色必须半透明（--color-glass-raise，§11.6 浮层口径）。

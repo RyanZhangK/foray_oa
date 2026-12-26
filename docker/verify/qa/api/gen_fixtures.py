@@ -53,26 +53,28 @@ w(",".join(rows)+";")
 # 是正常部门申请人身份，读范围=二部（38）；不是 SELF。
 # 9009 用 data_scope=3 (DEPT，本部门范围) 放在 dept 9004：该部门 leader_user_id 为空，
 # 父部门 9002 负责人 9008 → 覆盖「本部门无负责人时上级审批」独立回归（t47）。
-# QA 正向 OA-09 增量：9001 持 close（对本人单关闭）、9005 持 purchase（维护员登记采购）。
-# 这是隔离 QA 角色夹具，不是产品种子权限；生产种子仍由迁移收回维护员的写权限。
+# OA-09：9001 以申请人身份登记实付并关闭本人单。9012/9013 也复用 qa_self，
+# 因此仅给用户 9001 追加 SELF 登记角色；维护员 9005 不持已废弃的 25708，也不授予资金权限。
 roles = {
  9001:('qa_self','QA本人',5,[25703,25704,25706,25707,25709,2402,2404,3040,3011]),
  9002:('qa_dept','QA本组',3,[25702,25703,25704,25706,25707,179,180,2402,2404,3040,3010,3011]),
  9003:('qa_all','QA全队',1,[25702,25703,25704,2402,2404,3040]),
  9004:('qa_finance','QA财务',1,[25702,25720,25723]),
- 9005:('qa_maint','QA维护',3,[25700,25701,25702,25703,25704,25705,25708,25720,25721,25722,25723,2402,3040]),
+ 9005:('qa_maint','QA维护',3,[25700,25701,25702,25703,25704,25705,25720,25721,25722,25723,2402,3040]),
  9006:('qa_recon','QA对账',1,[25702,25710,179]),
  9007:('qa_app2','QA二部申请人',2,[25702,25703,25704,25706,25707,3040,2402]),
  9008:('qa_mgr2','QA二部负责人',3,[25702,25704,179,180,2402]),
  9009:('qa_app3','QA三部申请人',3,[25702,25703,25704,25706,25707,3011]),
  9010:('qa_org_all','QA组织管理员',1,[2407]),
  9011:('qa_org_dept','QA二部组织管理员',3,[2407]),
+ 9014:('qa_register_self','QA本人采购登记',5,[25730]),
 }
 w("INSERT INTO system_role(id,name,code,sort,data_scope,data_scope_dept_ids,status,type,creator,tenant_id) VALUES")
 w(",".join(f"({rid},'{r[1]}','{r[0]}',1,{r[2]},'',0,2,'qa',1)" for rid,r in roles.items())+";")
 w("INSERT INTO system_user_role(id,user_id,role_id,creator,tenant_id) VALUES")
 user_role = {9012: 9001, 9013: 9001}
 w(",".join(f"({uid},{uid},{user_role.get(uid, uid)},'qa',1)" for uid in users)+";")
+w("INSERT INTO system_user_role(user_id,role_id,creator,tenant_id) VALUES (9001,9014,'qa',1);")
 # OA-09: only task-query roles get the two additional personal boxes.
 w("INSERT INTO system_role_menu(role_id,menu_id,creator,tenant_id) SELECT r.id,m.id,'qa',1 FROM system_role r CROSS JOIN system_menu m WHERE r.id IN (9002,9006) AND m.deleted=0 AND m.permission IN ('bpm:process-instance:query','bpm:process-instance-cc:query') AND m.id NOT IN (179,180);")
 rm=[]

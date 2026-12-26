@@ -8,6 +8,7 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
+import { DsThemeSwitch } from '@/components/ds'
 
 const appStore = useAppStore()
 const route = useRoute()
@@ -38,6 +39,7 @@ const pageTitle = computed(() => (route.meta.title as string | undefined) ?? 'Fo
       </svg>
     </button>
     <span class="topbar__title">{{ pageTitle }}</span>
+    <DsThemeSwitch class="topbar__theme" compact placement="down" />
   </header>
 </template>
 
@@ -79,9 +81,33 @@ const pageTitle = computed(() => (route.meta.title as string | undefined) ?? 'Fo
 }
 
 .topbar__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--font-size-13);
   font-weight: var(--font-weight-medium);
   color: var(--color-fg);
+}
+
+.topbar__theme {
+  flex: none;
+}
+
+.topbar__theme :deep(.theme-switch__trigger) {
+  min-height: 44px;
+  min-width: 44px;
+  justify-content: center;
+}
+
+.topbar__theme :deep(.theme-switch__item) {
+  min-height: 44px;
+}
+
+.topbar__menu {
+  width: 44px;
+  height: 44px;
 }
 
 /* 降级同上：transition 的用时由 design-tokens.css 的全局 reduced-motion 规则压到 1ms */

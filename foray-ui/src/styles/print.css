@@ -1,0 +1,281 @@
+/**
+ * Foray OA — 打印样式（A3 §6.5 / §4.3）
+ *
+ * 约定类：.print-area（打印根）、.no-print（隐藏）、.print-only（仅打印显示）、
+ * .print-keep（不跨页）、.print-break-before / .print-break-after。
+ * 亮/暗主题在打印媒体下统一为白底黑字；页面各自在打印区标注，不改本文件。
+ */
+@page {
+  size: A4;
+  margin: 12mm;
+}
+
+.print-only {
+  display: none;
+}
+
+@media print {
+  /* 打印用浅色 token：覆盖亮/暗两套主题，避免暗色打印成黑底 */
+  :root,
+  html.dark {
+    color-scheme: light;
+    --color-bg: #ffffff;
+    --color-surface: #ffffff;
+    --color-surface-raised: #ffffff;
+    --color-surface-sunken: #ffffff;
+    --color-hover: transparent;
+    --color-active: transparent;
+    --color-selected: #f2f2f2;
+    --color-fg: #000000;
+    --color-fg-secondary: #333333;
+    --color-fg-disabled: #666666;
+    --color-fg-muted: #777777;
+    --color-fg-disabled-strong: #555555;
+    --color-fg-strong: #000000;
+    --color-line: #cccccc;
+    --color-line-strong: #999999;
+    --color-blue: #0055b3;
+    --color-green: #1f7a36;
+    --color-orange: #a35200;
+    --color-red: #c41e14;
+    --color-state-progress: #0055b3;
+    --color-state-ok: #1f7a36;
+    --color-state-attention: #a35200;
+    --color-state-fault: #c41e14;
+    --color-on-surface-progress: #0055b3;
+    --color-on-surface-ok: #1f7a36;
+    --color-on-surface-attention: #a35200;
+    --color-on-surface-fault: #c41e14;
+    --color-on-signal: #000000;
+    --color-focus-ring: #000000;
+    --color-glass: #ffffff;
+    --color-glass-raise: #ffffff;
+    --blur-glass: none;
+    --blur-glass-raise: none;
+    --backdrop-glass: none;
+    --elevation-sheet: none;
+    --elevation-float: none;
+    --elevation-flat: none;
+
+    --el-bg-color: #ffffff;
+    --el-bg-color-page: #ffffff;
+    --el-bg-color-overlay: #ffffff;
+    --el-text-color-primary: #000000;
+    --el-text-color-regular: #111111;
+    --el-text-color-secondary: #333333;
+    --el-text-color-placeholder: #555555;
+    --el-text-color-disabled: #666666;
+    --el-border-color: #cccccc;
+    --el-border-color-light: #dddddd;
+    --el-border-color-lighter: #eeeeee;
+    --el-border-color-dark: #999999;
+    --el-border-color-darker: #777777;
+    --el-fill-color: #ffffff;
+    --el-fill-color-light: #f7f7f7;
+    --el-fill-color-lighter: #fafafa;
+    --el-fill-color-dark: #f0f0f0;
+    --el-fill-color-darker: #e8e8e8;
+    --el-fill-color-blank: #ffffff;
+    --el-box-shadow: none;
+    --el-box-shadow-light: none;
+    --el-box-shadow-lighter: none;
+    --el-box-shadow-dark: none;
+    --el-mask-color: transparent;
+    --el-loading-mask-color: #ffffff;
+    --foray-fill-primary-9: #ffffff;
+    --foray-fill-success-9: #ffffff;
+    --foray-fill-warning-9: #ffffff;
+    --foray-fill-danger-9: #ffffff;
+    --foray-fill-info-9: #ffffff;
+    --foray-text-primary: #0055b3;
+    --foray-text-success: #1f7a36;
+    --foray-text-warning: #a35200;
+    --foray-text-danger: #c41e14;
+  }
+
+  html,
+  body {
+    /* theme.ts 会在 html 上写内联 color-scheme，打印时用 !important 压回浅色 */
+    color-scheme: light !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 12px;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* 隐藏应用外壳、全局悬浮与提示；内容区完整展开 */
+  .no-print,
+  .shell__atmos,
+  .shell__overlay-layer,
+  .shell__sidebar,
+  .topbar,
+  .el-overlay,
+  .el-popper,
+  .el-select__popper,
+  .el-dropdown__popper,
+  .el-picker__popper,
+  .el-cascader__dropdown,
+  .el-message,
+  .el-notification,
+  .el-loading-mask,
+  .el-scrollbar__bar {
+    display: none !important;
+  }
+
+  .shell {
+    display: block !important;
+    min-height: 0 !important;
+    height: auto !important;
+  }
+
+  .shell__main {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  #app {
+    min-height: 0 !important;
+  }
+
+  .page {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .page__body {
+    gap: 12px !important;
+  }
+
+  /*
+   * 有打印区的页面：页头（标题/操作/筛选按钮）不属于打印内容。
+   * 业务页的筛选/按钮区加 .no-print（或包在页头里）；此处只兜底最常见的页头，不按
+   * “打印区以外的所有兄弟节点”一刀切，避免把包着 .print-area 的祖先容器隐藏。
+   */
+  body:has(.print-area) .page-head {
+    display: none !important;
+  }
+
+  body:has(.print-area) .shell__skip {
+    display: none !important;
+  }
+
+  .print-area {
+    display: block !important;
+    width: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  /* 打印分页 */
+  .print-keep,
+  tr,
+  .el-table__row,
+  .timeline-item,
+  .capture-block {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-break-before {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .print-break-after {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .el-table {
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 12px;
+    --el-table-bg-color: #ffffff;
+    --el-table-tr-bg-color: #ffffff;
+    --el-table-header-bg-color: #f2f2f2;
+    --el-table-row-hover-bg-color: #ffffff;
+    --el-table-border-color: #cccccc;
+    --el-table-text-color: #000000;
+    --el-table-header-text-color: #000000;
+    border: 1px solid #cccccc !important;
+  }
+
+  .el-table thead {
+    display: table-header-group;
+  }
+
+  .el-table th,
+  .el-table td {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border-color: #cccccc !important;
+    box-shadow: none !important;
+  }
+
+  .el-table th {
+    background: #f2f2f2 !important;
+    font-weight: 600;
+  }
+
+  .el-table::before,
+  .el-table__inner-wrapper::before {
+    display: none;
+  }
+
+  .el-card,
+  .el-descriptions,
+  .el-collapse,
+  .el-tabs__header,
+  .el-timeline-item__content {
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+  }
+
+  .el-card {
+    border: 1px solid #cccccc !important;
+  }
+
+  .el-tag {
+    border-color: #999999 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .el-button {
+    display: none !important;
+  }
+
+  a,
+  a:visited {
+    color: #000000 !important;
+    text-decoration: none !important;
+  }
+
+  a[href]::after {
+    content: '' !important;
+  }
+
+  *:focus,
+  *:focus-visible {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+
+  * {
+    text-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+}

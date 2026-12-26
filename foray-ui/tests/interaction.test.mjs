@@ -13,6 +13,7 @@
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { startHarness, openAs, assertNoPageErrors, todayShanghai, mondayOf } from './lib/harness.mjs'
+import { printPdf } from './lib/print.mjs'
 import { sleep } from './lib/mock.mjs'
 import {
   answerMessageBox,
@@ -1351,5 +1352,1461 @@ test('18 消息：分类/已读筛选、标为已读失败重试与状态刷新�
   )
   await waitUntil(async () => (await page.count('article')) === 1, { label: '待办一条' })
   assert.ok(await hasText(page, 'article', '请假审批结果'))
+  assertNoPageErrors(page)
+})
+
+
+/* ───────────────────────── A #17 前端体验（t6）：热力图 / 资金 / 采购 / 主题 / 打印 / 触控 ───────────────────────── */
+
+function shiftDate(iso, days) {
+  return new Date(new Date(`${iso}T00:00:00Z`).getTime() + days * 86400000).toISOString().slice(0, 10)
+}
+
+function heatmapDay(date, overrides = {}) {
+  return {
+    date,
+    weekday: 1,
+    actualMinutes: 120,
+    effectiveMinutes: 120,
+    effectiveSeconds: 7200,
+    level: 2,
+    punchCount: 2,
+    status: 'PRESENT',
+    hasLeave: false,
+    hasCorrection: false,
+    hasException: false,
+    restDay: false,
+    settled: false,
+    dataSource: 'REALTIME',
+    firstCheckInAt: `${date} 09:00:00`,
+    lastCheckOutAt: `${date} 11:00:00`,
+    realtimeEffectiveSeconds: 7200,
+    reconciled: null,
+    ...overrides,
+  }
+}
+
+async function statsText(page) {
+  return page.eval(`(document.querySelector('.hm-stats')?.innerText || '').replace(/\\s+/g, ' ')`)
+}
+
+function heatmapSummary(overrides = {}) {
+  return {
+    attendanceDays: 3,
+    effectiveSeconds: 28800,
+    effectiveMinutes: 480,
+    actualMinutes: 500,
+    currentStreak: 2,
+    currentStreakEndDate: TODAY,
+    longestStreak: 5,
+    averageDailyMinutes: 160,
+    qualifiedWeeks: 1,
+    settledWeeks: 1,
+    unsettledWeeks: 1,
+    unfinishedWeeks: 0,
+    leaveDays: 0,
+    month: TODAY.slice(0, 7),
+    monthAttendanceDays: 2,
+    monthEffectiveSeconds: 18000,
+    monthEffectiveMinutes: 300,
+    ...overrides,
+  }
+}
+
+function heatmapResp(startDate, endDate, overrides = {}) {
+  return {
+    startDate,
+    endDate,
+    today: TODAY,
+    timezone: 'Asia/Shanghai',
+    userId: 7,
+    dataSource: 'REALTIME',
+    membership: { status: 'ACTIVE', joinedAt: '2026-01-01', leftAt: null, source: 'AUDIT' },
+    dataQuality: { degradedWeeks: [], realtimeDiffDates: [] },
+    summary: heatmapSummary(),
+    days: [heatmapDay(TODAY, { hasException: true, status: 'EXCEPTION', lastCheckOutAt: null }), heatmapDay(shiftDate(TODAY, -1), { restDay: true, status: 'REST_DAY', effectiveMinutes: 0, effectiveSeconds: 0, level: 0, punchCount: 0, firstCheckInAt: null, lastCheckOutAt: null, actualMinutes: 0 }), heatmapDay(shiftDate(TODAY, -2), { level: 3, effectiveMinutes: 240, effectiveSeconds: 14400 })],
+    ...overrides,
+  }
+}
+
+function registerHeatmapRoutes(mock, handler) {
+  mock.on('GET', '/foray/attendance/heatmap/members', () => ({
+    data: [{ userId: 7, nickname: '陈小北', deptId: 10, deptName: '研发部', userStatus: 0, self: true }],
+  }))
+  mock.on('GET', '/foray/attendance/heatmap/my', (req) => {
+    const startDate = req.query.startDate || shiftDate(TODAY, -90)
+    const endDate = req.query.endDate || TODAY
+    return handler ? handler(req, startDate, endDate) : { data: heatmapResp(startDate, endDate) }
+  })
+  mock.on('GET', '/foray/attendance/day/detail', (req) => ({
+    data: {
+      ...heatmapDay(req.query.date || TODAY),
+      today: TODAY,
+      timezone: 'Asia/Shanghai',
+      week: {
+        weekStartDate: MONDAY,
+        weekEndDate: WEEK_END,
+        settled: false,
+        dataSource: 'REALTIME',
+        calculationVersion: null,
+        settledAt: null,
+      },
+      membership: { status: 'ACTIVE', joinedAt: '2026-01-01', leftAt: null, source: 'AUDIT' },
+      punches: [],
+      sessions: [],
+      leaves: [],
+      corrections: [],
+      exceptions: [],
+      exception: null,
+    },
+  }))
+}
+
+function dispatchDataChanged(mock, domain, nonce) {
+  return h.page.eval(
+    `window.dispatchEvent(new CustomEvent('foray:data-changed', { detail: ${JSON.stringify({ domain, at: Date.now(), reason: 'mutation', source: 'test', nonce })} }))`,
+  )
+}
+
+test('A17 热力图：365天/本年/指定年/自定义范围、独立日均、未签退与休息日标记、悬停摘要、无障碍', async () => {
+  const { mock, page } = h
+  registerHeatmapRoutes(mock)
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(() => hasText(page, null, '日均有效工时'), { label: '独立日均指标' })
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 3 天'), { label: '统计区数据' })
+  assert.ok(await hasText(page, null, '2h 40m'), '日均按独立指标显示')
+  const firstCall = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+  assert.equal(firstCall.query.startDate, shiftDate(TODAY, -90), '默认近 13 周')
+  assert.equal(firstCall.query.endDate, TODAY)
+
+  // 未签退独立标记 + 休息日类 + aria 摘要含首签/末签/打卡次数
+  const todayCell = `.hgrid button[data-date="${TODAY}"]`
+  assert.equal(await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.querySelector('.hcell__mark')?.textContent`), '未')
+  assert.ok(await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.classList.contains('hcell--open')`))
+  const todayAria = await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.getAttribute('aria-label')`)
+  assert.ok(todayAria.includes('首次签到 09:00') && todayAria.includes('无最后签退') && todayAria.includes('打卡 2 次'), todayAria)
+  const restCell = `.hgrid button[data-date="${shiftDate(TODAY, -1)}"]`
+  assert.ok(await page.eval(`document.querySelector(${JSON.stringify(restCell)})?.classList.contains('hcell--rest')`), '休息日有独立类')
+
+  // 悬停/聚焦摘要层
+  await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.focus()`)
+  const tipText = async () => page.eval(`document.querySelector('.hm-tip')?.innerText || ''`)
+  await waitUntil(async () => (await tipText()).includes(TODAY), { label: '悬停摘要出现' })
+  assert.ok((await tipText()).includes('首签 09:00'))
+  assert.ok((await tipText()).includes('末签 —'))
+  assert.ok((await tipText()).includes('未签退'))
+  await page.eval(`document.querySelector(${JSON.stringify(todayCell)})?.blur()`)
+
+  // 近 365 天
+  await click(page, null, '近 365 天')
+  await waitUntil(() => {
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    return c.query.startDate === shiftDate(TODAY, -365) && c.query.endDate === TODAY
+  }, { label: '近 365 天请求' })
+
+  // 本年
+  await click(page, null, '本年')
+  await waitUntil(() => {
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    return c.query.startDate === `${TODAY.slice(0, 4)}-01-01` && c.query.endDate === `${TODAY.slice(0, 4)}-12-31`
+  }, { label: '本年请求' })
+
+  // 指定年（通过年份面板选上一个年度）
+  const lastYear = String(Number(TODAY.slice(0, 4)) - 1)
+  await click(page, null, '指定年')
+  await waitVisible(page, '.hm-month')
+  await page.click('.hm-month')
+  await waitUntil(() => page.eval(`Array.from(document.querySelectorAll('.el-year-table td, .el-year-table .el-date-table-cell')).some((el) => (el.textContent || '').trim() === ${JSON.stringify(lastYear)})`), { label: '年份面板' })
+  await page.eval(`(() => { const el = Array.from(document.querySelectorAll('.el-year-table td, .el-year-table .el-date-table-cell')).find((n) => (n.textContent || '').trim() === ${JSON.stringify(lastYear)}); el?.click() })()`)
+  await waitUntil(() => {
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    return c.query.startDate === `${lastYear}-01-01` && c.query.endDate === `${lastYear}-12-31`
+  }, { label: '指定年请求' })
+
+  // 自定义：默认近 30 天，并可通过日期面板改选
+  await click(page, null, '自定义')
+  await waitUntil(() => {
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    return c.query.startDate === shiftDate(TODAY, -29) && c.query.endDate === TODAY
+  }, { label: '自定义默认范围' })
+  await page.click('.hm-daterange')
+  await waitUntil(() => page.eval(`!!document.querySelector('.el-picker-panel')`), { label: '日期面板' })
+  const pickDay = (day) => page.eval(`(() => {
+    const cells = Array.from(document.querySelectorAll('.el-picker-panel .el-date-table td.available:not(.prev-month):not(.next-month)'))
+      .filter((td) => td.getBoundingClientRect().width > 0 && (td.textContent || '').trim() === ${JSON.stringify(day)});
+    const el = cells[0];
+    if (!el) return false;
+    el.click();
+    return true;
+  })()`)
+  const todayDay = Number(TODAY.slice(8, 10))
+  if (todayDay > 5) {
+    assert.ok(await pickDay('1'), '选择开始日')
+    await sleep(150)
+    assert.ok(await pickDay('5'), '选择结束日')
+    await sleep(400)
+    const c = mock.calls('GET', '/foray/attendance/heatmap/my').at(-1)
+    assert.ok(c.query.startDate.endsWith('-01'), `自定义开始日生效：${c.query.startDate}`)
+    assert.ok(c.query.endDate.endsWith('-05'), `自定义结束日生效：${c.query.endDate}`)
+    assert.ok(c.query.startDate <= c.query.endDate, '自定义结束日不早于开始日')
+  }
+  assertNoPageErrors(page)
+})
+
+test('A17 热力图：身份不可用不冒充权威零；打印媒体下只剩打印版；悬停提示说明不确定', async () => {
+  const { mock, page } = h
+  registerHeatmapRoutes(mock, (_req, startDate, endDate) => ({
+    data: heatmapResp(startDate, endDate, {
+      membership: { status: 'UNKNOWN', joinedAt: null, leftAt: null, source: 'UNAVAILABLE' },
+      summary: heatmapSummary({ attendanceDays: 0, effectiveMinutes: 0, averageDailyMinutes: 0, currentStreak: 0, longestStreak: 0, qualifiedWeeks: 0, monthAttendanceDays: 0, monthEffectiveMinutes: 0 }),
+      days: [heatmapDay(TODAY, { status: 'NO_DATA', dataSource: 'NONE', effectiveMinutes: 0, effectiveSeconds: 0, level: 0, punchCount: 0, firstCheckInAt: null, lastCheckOutAt: null, actualMinutes: 0, hasException: false })],
+    }),
+  }))
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(() => hasText(page, null, '成员身份信息暂不可用'), { label: '降级提示' })
+  assert.ok(await hasText(page, null, '标「?」的日期不是确定的无出勤记录'), '说明不是确定无记录')
+  const degradedStats = await statsText(page)
+  assert.ok(degradedStats.includes('—'), `降级零值显示为破折号而非 0：${degradedStats}`)
+  assert.ok(!degradedStats.includes('0 天'), `不确定零值不显示 0 天：${degradedStats}`)
+  assert.ok(!degradedStats.includes('暂无连续出勤'), `不确定连续天数不显示权威无记录：${degradedStats}`)
+  const cell = `.hgrid button[data-date="${TODAY}"]`
+  assert.equal(await page.eval(`document.querySelector(${JSON.stringify(cell)})?.querySelector('.hcell__mark')?.textContent`), '?')
+  assert.ok(await page.eval(`document.querySelector(${JSON.stringify(cell)})?.classList.contains('hcell--unknown')`))
+  assert.ok((await page.eval(`document.querySelector(${JSON.stringify(cell)})?.getAttribute('aria-label')`)).includes('数据可能不完整'))
+  await page.eval(`document.querySelector(${JSON.stringify(cell)})?.focus()`)
+  await waitUntil(async () => ((await page.eval(`document.querySelector('.hm-tip')?.innerText || ''`)).includes('不是确定的无记录')), { label: '悬停降级说明' })
+
+  // 打印媒体：打印版出现，操作条与悬停层隐藏，打印表含标记列与降级说明
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  await sleep(150)
+  const printState = await page.eval(`(() => {
+    const pick = (sel) => document.querySelector(sel);
+    const display = (el) => el ? getComputedStyle(el).display : 'missing';
+    return {
+      printBlock: display(pick('.hm-print')),
+      actionsHidden: display(pick('.hm-actions')),
+      tipHidden: display(pick('.hm-tip')),
+      tableText: (pick('.hm-print')?.innerText || '').replace(/\\\\s+/g, ' '),
+    };
+  })()`)
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  assert.notEqual(printState.printBlock, 'none', '打印版可见')
+  assert.equal(printState.actionsHidden, 'none', '操作条打印隐藏')
+  assert.equal(printState.tipHidden, 'none', '悬停层打印隐藏')
+  assert.ok(printState.tableText.includes('标记'), '打印表含标记列')
+  assert.ok(printState.tableText.includes('身份不可用') || printState.tableText.includes('成员身份信息暂不可用'), '打印含降级说明')
+  assertNoPageErrors(page)
+})
+
+test('A17 热力图：写后刷新旧响应不覆盖新数据；同条件刷新失败保留旧值可重试', async () => {
+  const { mock, page } = h
+  let mode = 'first'
+  const calls = () => mock.calls('GET', '/foray/attendance/heatmap/my')
+  registerHeatmapRoutes(mock, async (_req, startDate, endDate) => {
+    if (mode === 'first') {
+      return { data: heatmapResp(startDate, endDate, { summary: heatmapSummary({ attendanceDays: 2, effectiveMinutes: 120, averageDailyMinutes: 60 }) }) }
+    }
+    if (mode === 'old') {
+      await sleep(1200)
+      return { data: heatmapResp(startDate, endDate, { summary: heatmapSummary({ attendanceDays: 1, effectiveMinutes: 60, averageDailyMinutes: 60 }) }) }
+    }
+    if (mode === 'new') {
+      return { data: heatmapResp(startDate, endDate, { summary: heatmapSummary({ attendanceDays: 5, effectiveMinutes: 300, averageDailyMinutes: 60 }) }) }
+    }
+    if (mode === 'fail') return { error: { code: 500, msg: '服务暂时不可用' } }
+    return { data: heatmapResp(startDate, endDate, { summary: heatmapSummary({ attendanceDays: 6, effectiveMinutes: 360, averageDailyMinutes: 60 }) }) }
+  })
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 2 天'), { label: '首屏数据' })
+
+  // 第一次刷新被挂起（旧响应），第二次刷新先返回新值
+  mode = 'old'
+  await dispatchDataChanged(mock, 'attendance', 'heat-old')
+  await waitUntil(() => calls().length >= 2, { label: '旧请求发出' })
+  mode = 'new'
+  await dispatchDataChanged(mock, 'attendance', 'heat-new')
+  await waitUntil(() => calls().length >= 3, { label: '新请求发出' })
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 5 天'), { label: '新数据落盘' })
+  await sleep(1400)
+  assert.ok((await statsText(page)).includes('出勤天数 5 天'), '旧响应晚到不覆盖新数据')
+  assert.ok(!(await statsText(page)).includes('出勤天数 1 天'), '旧响应被丢弃')
+
+  // 同条件刷新失败：保留旧值 + 可重试提示
+  mode = 'fail'
+  await dispatchDataChanged(mock, 'attendance', 'heat-fail')
+  await waitUntil(() => hasText(page, null, '更新失败，当前显示的是上次数据。'), { label: '刷新失败提示' })
+  assert.ok((await statsText(page)).includes('出勤天数 5 天'), '刷新失败保留旧值')
+  mode = 'recovered'
+  await click(page, null, '重试')
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 6 天'), { label: '重试后新数据' })
+  assert.ok(!(await hasText(page, null, '更新失败，当前显示的是上次数据。')), '重试成功后提示消失')
+  assertNoPageErrors(page)
+})
+
+test('A17 资金：错误文案不泄露技术细节可重试；写后事件触发重载；打印头与触控换行', async () => {
+  const { mock, page } = h
+  let fail = true
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => fail
+    ? { error: { code: 500, msg: 'HTTP 500 /foray/internal exception at backend' } }
+    : { data: { pendingReturnAmount: 100, unsettledCount: 1, pendingConfirmAmount: 0, pendingConfirmCount: 0, confirmedReturnedAmount: 0, netAdvance: 100, disputedAmount: 0, refundTotal: 0, repaidAmount: 0 } })
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  await openAs(page, '/procurement?tab=advances')
+  await waitUntil(() => hasText(page, null, '资金信息没取到'), { label: '资金失败提示' })
+  const errTextAll = await page.eval(`document.querySelector('.err')?.innerText || ''`)
+  assert.ok(errTextAll.includes('服务暂时不可用') || errTextAll.includes('操作失败'), `归一化错误文案：${errTextAll}`)
+  assert.ok(!/foray|HTTP 500|exception|backend/.test(errTextAll), `不泄露技术细节：${errTextAll}`)
+  fail = false
+  await click(page, null, '重试')
+  await waitUntil(() => hasText(page, null, '待归还'), { label: '重试后资金概览' })
+  assert.ok((await mock.calls('GET', '/foray/procurement/advance/my-summary')).length >= 2, '重试重新请求')
+  const before = mock.calls('GET', '/foray/procurement/advance/my-summary').length
+  await dispatchDataChanged(mock, 'finance', 'fin-refresh')
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/advance/my-summary').length > before, { label: '写后刷新资金页' })
+
+  // 390px 视口：分段控件换行、命中高度 ≥44、页面不横向溢出
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+  await sleep(300)
+  const mobile = await page.eval(`(() => {
+    const segItems = Array.from(document.querySelectorAll('.finance__bar .seg__item')).filter((el) => el.getBoundingClientRect().width > 0);
+    const heights = segItems.map((el) => el.getBoundingClientRect().height);
+    return {
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      minHeight: heights.length ? Math.min(...heights) : 0,
+      count: segItems.length,
+    };
+  })()`)
+  assert.ok(mobile.count >= 3, '分段控件有选项')
+  assert.ok(mobile.minHeight >= 44, `分段控件命中高度 ≥44，实际 ${mobile.minHeight}`)
+  assert.ok(mobile.overflow <= 1, `390px 无横向溢出，实际 ${mobile.overflow}`)
+  // 打印媒体：打印头可见、操作条隐藏
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  await sleep(150)
+  const printState = await page.eval(`(() => {
+    const head = Array.from(document.querySelectorAll('.print-only')).find((el) => getComputedStyle(el).display !== 'none');
+    const bar = document.querySelector('.finance__bar');
+    return { headText: (head?.innerText || '').replace(/\\\\s+/g, ' '), barDisplay: bar ? getComputedStyle(bar).display : 'missing' };
+  })()`)
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  assert.ok(printState.headText.includes('我的垫付'), '打印头显示标题')
+  assert.equal(printState.barDisplay, 'none', '打印隐藏操作条')
+  assertNoPageErrors(page)
+})
+
+test('A17 资金打印：真实 Chrome PDF 含标题/日期/金额；只隐藏父级统计与页脚，保留 .procurement 祖先', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/advance/page', () => ({
+    data: {
+      list: [{
+        id: 1,
+        paymentId: 101,
+        purchaseNo: 'CG-2026-001',
+        payerName: '陈小北',
+        materialSummary: '打印纸',
+        originalAmount: '1234.56',
+        netAmount: '1234.56',
+        confirmedReturnedAmount: '1000.00',
+        outstandingAmount: '234.56',
+        receivableAmount: '0',
+        status: 'partial',
+        payerUserId: 7,
+      }],
+      total: 1,
+    },
+  }))
+  mock.on('GET', '/foray/procurement/reconciliation/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  await openAs(page, '/procurement?tab=finance')
+  await waitUntil(() => hasText(page, null, 'CG-2026-001'), { label: '资金台账数据' })
+
+  await page.eval(`window.__printCalled = false; window.print = () => { window.__printCalled = true }`)
+  await click(page, null, '打印明细')
+  await waitUntil(() => page.eval('window.__printCalled === true'), { label: '调用打印' })
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  const visibility = await page.eval(`(() => {
+    const pick = (s) => document.querySelector(s);
+    const display = (s) => { const el = pick(s); return el ? getComputedStyle(el).display : 'missing'; };
+    const chainVisible = (s) => {
+      let el = pick(s);
+      if (!el) return false;
+      while (el && el.nodeType === 1) {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        el = el.parentElement;
+      }
+      return true;
+    };
+    return {
+      procurement: display('.procurement'),
+      summary: display('.procurement > .summary'),
+      foot: display('.procurement > .procurement__foot'),
+      financeVisible: chainVisible('.finance.print-area'),
+      headVisible: chainVisible('.finance .print-only'),
+      headText: (pick('.finance .print-only')?.innerText || '').replace(/\\s+/g, ' '),
+    };
+  })()`)
+  assert.notEqual(visibility.procurement, 'none', '.procurement 祖先在打印媒体下不得隐藏')
+  assert.equal(visibility.summary, 'none', '只隐藏采购页统计卡')
+  assert.equal(visibility.foot, 'none', '只隐藏采购页页脚')
+  assert.equal(visibility.financeVisible, true, '资金台账打印区可见')
+  assert.equal(visibility.headVisible, true, '资金打印头可见')
+  assert.ok(visibility.headText.includes('资金台账'), '打印头标题')
+  assert.ok(visibility.headText.includes(todayShanghai()), '打印头日期')
+
+  const pdf = await printPdf(page, 'finance-ledger')
+  assert.ok(pdf.bytes > 1000, `PDF 有内容（${pdf.bytes} bytes）`)
+  assert.ok(pdf.text.includes('资金台账'), 'PDF 正文含标题')
+  assert.ok(pdf.text.includes(todayShanghai()), 'PDF 正文含打印日期')
+  assert.ok(pdf.text.includes('1,234.56'), 'PDF 正文含金额')
+  assert.ok(pdf.text.includes('CG-2026-001'), 'PDF 正文含台账明细')
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  assertNoPageErrors(page)
+})
+
+test('A17 采购：详情打印调用与打印态、错误文案归一化；主题切换持久化', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/application/page', () => ({
+    data: {
+      list: [{ id: 55, applicationNo: 'PO-001', totalAmount: 0, businessStatus: 1, createTime: '2026-12-19 10:00:00' }],
+      total: 1,
+    },
+  }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 1, inFlightCount: 1, approvedCount: 0, approvedAmount: 0, statusCounts: [] },
+  }))
+  mock.on('GET', '/foray/procurement/application/get', () => ({
+    data: {
+      id: 55,
+      applicationNo: 'PO-001',
+      season: '2026',
+      category1: '',
+      businessStatus: 1,
+      totalAmount: 0,
+      items: [],
+      invoices: [],
+      createTime: '2026-12-19 10:00:00',
+      startUserId: 7,
+      remark: '',
+    },
+  }))
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [{ id: 7, nickname: '陈小北' }] }))
+  await openAs(page, '/procurement?id=55')
+  await waitUntil(() => hasText(page, null, 'PO-001'), { label: '采购详情打开' })
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  await page.eval(`window.__printHadClass = null; window.__printCalled = false; window.__printHeadDisplay = null; window.print = () => { window.__printCalled = true; window.__printHadClass = document.documentElement.classList.contains('print-detail'); const head = document.querySelector('.print-only'); window.__printHeadDisplay = head ? getComputedStyle(head).display : 'missing'; }`)
+  await page.eval(`Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('打印申请单'))?.click()`)
+  await waitUntil(() => page.eval('window.__printCalled === true'), { label: '调用打印' })
+  assert.equal(await page.eval('window.__printHadClass'), true, '打印期间带 print-detail 类以隐藏壳层')
+  assert.notEqual(await page.eval('window.__printHeadDisplay'), 'none', '打印期间打印头部可见')
+  const printHeadText = await page.eval(`(document.querySelector('.print-only')?.innerText || '').replace(/\\s+/g, ' ')`)
+  assert.ok(printHeadText.includes('采购申请单'), '打印标题')
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  await page.eval(`document.querySelector('.el-overlay')?.click()`)
+
+  // 主题切换：DPR 数据落地并恢复
+  const themeResult = await page.eval(`(async () => {
+    const before = document.documentElement.getAttribute('data-theme');
+    const btn = document.querySelector('.theme-switch__trigger');
+    if (!btn) return { skipped: true, before };
+    btn.click();
+    await new Promise((r) => setTimeout(r, 100));
+    const opts = Array.from(document.querySelectorAll('.theme-switch__item'));
+    const target = opts.find((el) => (el.textContent || '').trim() === '浅色');
+    if (!target) return { skipped: true, before };
+    target.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const after = document.documentElement.getAttribute('data-theme');
+    const stored = localStorage.getItem('foray:theme') || localStorage.getItem('foray-theme') || '';
+    return { before, after, stored };
+  })()`)
+  if (!themeResult.skipped) {
+    assert.notEqual(themeResult.after, themeResult.before, '主题切换改变 data-theme')
+    assert.ok(themeResult.stored, '主题写入本地存储')
+  }
+  assertNoPageErrors(page)
+})
+
+test('A17 采购详情打印：真实 Chrome PDF 含标题/日期/金额/明细，祖先可见', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/application/page', () => ({
+    data: {
+      list: [{ id: 55, applicationNo: 'PO-001', totalAmount: 1234.56, businessStatus: 1, createTime: '2026-12-19 10:00:00' }],
+      total: 1,
+    },
+  }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 1, inFlightCount: 1, approvedCount: 0, approvedAmount: 0, statusCounts: [] },
+  }))
+  mock.on('GET', '/foray/procurement/application/get', () => ({
+    data: {
+      id: 55,
+      applicationNo: 'PO-001',
+      season: '2026',
+      category1: '',
+      businessStatus: 1,
+      totalAmount: 1234.56,
+      items: [{ id: 1, materialName: '打印纸', spec: 'A4 70g', quantity: 2, unit: '包', unitPrice: 617.28, amount: 1234.56 }],
+      invoices: [],
+      createTime: '2026-12-19 10:00:00',
+      startUserId: 7,
+      remark: '',
+    },
+  }))
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [{ id: 7, nickname: '陈小北' }] }))
+  await openAs(page, '/procurement?id=55')
+  await waitUntil(() => hasText(page, null, '打印纸'), { label: '采购详情打开' })
+
+  await page.conn.send('Emulation.setEmulatedMedia', { media: 'print' }, page.sessionId)
+  await page.eval(`window.__printCalled = false; window.print = () => {
+    window.__printCalled = true;
+    queueMicrotask(() => document.documentElement.classList.add('print-detail'));
+  }`)
+  await page.eval(`Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('打印申请单'))?.click()`)
+  await waitUntil(() => page.eval('window.__printCalled === true'), { label: '调用打印' })
+  assert.equal(await page.eval('window.__printCalled'), true, '点击调用了 window.print')
+  await waitUntil(() => page.eval(`document.documentElement.classList.contains('print-detail')`), { label: '打印态保持' })
+  await sleep(400)
+  const visibility = await page.eval(`(() => {
+    const pick = (s) => document.querySelector(s);
+    const display = (s) => { const el = pick(s); return el ? getComputedStyle(el).display : 'missing'; };
+    const chainVisible = (s) => {
+      let el = pick(s);
+      if (!el) return false;
+      while (el && el.nodeType === 1) {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        el = el.parentElement;
+      }
+      return true;
+    };
+    return {
+      shell: display('.shell'),
+      drawer: display('.el-drawer.pdetail'),
+      bodyVisible: chainVisible('.pdetail__body'),
+      headVisible: chainVisible('.pdetail .print-only'),
+      headText: (pick('.pdetail .print-only')?.innerText || '').replace(/\\s+/g, ' '),
+    };
+  })()`)
+  assert.equal(visibility.shell, 'none', '打印时隐藏应用壳层')
+  assert.notEqual(visibility.drawer, 'none', '详情抽屉打印时可见')
+  assert.equal(visibility.bodyVisible, true, '详情正文可见')
+  assert.equal(visibility.headVisible, true, '详情打印头可见')
+  const monthDay = `${Number(TODAY.slice(5, 7))}月${Number(TODAY.slice(8, 10))}日`
+  assert.ok(visibility.headText.includes('采购申请单'), '打印头标题')
+  assert.ok(visibility.headText.includes(monthDay), '打印头日期')
+
+  const pdf = await printPdf(page, 'procurement-detail')
+  assert.ok(pdf.bytes > 1000, `PDF 有内容（${pdf.bytes} bytes）`)
+  assert.ok(pdf.text.includes('采购申请单'), 'PDF 正文含标题')
+  assert.ok(pdf.text.includes(monthDay), 'PDF 正文含打印日期')
+  assert.ok(pdf.text.includes('1,234.56'), 'PDF 正文含金额')
+  assert.ok(pdf.text.includes('打印纸'), 'PDF 正文含明细')
+  await page.eval(`document.documentElement.classList.remove('print-detail')`)
+  await page.conn.send('Emulation.setEmulatedMedia', { media: '' }, page.sessionId)
+  await page.eval(`document.querySelector('.el-overlay')?.click()`)
+  assertNoPageErrors(page)
+})
+
+test('A17 触控：320px 视口资金分段控件换行且无横向溢出', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({
+    data: { pendingReturnAmount: 100, unsettledCount: 1, pendingConfirmAmount: 0, pendingConfirmCount: 0, confirmedReturnedAmount: 0, netAdvance: 100, disputedAmount: 0, refundTotal: 0, repaidAmount: 0 },
+  }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  await openAs(page, '/procurement?tab=advances')
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 720, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+  await sleep(300)
+  const state = await page.eval(`(() => {
+    const seg = document.querySelector('.finance__bar .seg');
+    const rects = Array.from(seg?.querySelectorAll('.seg__item') || []).map((el) => el.getBoundingClientRect());
+    const rows = new Set(rects.map((r) => Math.round(r.top)));
+    return { overflow: document.documentElement.scrollWidth - window.innerWidth, rows: rows.size, items: rects.length, flexWrap: seg ? getComputedStyle(seg).flexWrap : '' };
+  })()`)
+  await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  assert.ok(state.items >= 3)
+  assert.equal(state.flexWrap, 'wrap', '分段控件允许换行而非横向撑破')
+  assert.ok(state.overflow <= 1, `320px 无横向溢出，实际 ${state.overflow}`)
+  assertNoPageErrors(page)
+})
+
+/* ───────────────────────── A31 采购登记（t31）与热力图回归 ───────────────────────── */
+
+const VIS_TESTID = `(el) => {
+  if (!el || !el.isConnected) return false;
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}`
+
+async function testIdVisible(page, id) {
+  return page.eval(
+    `Array.from(document.querySelectorAll('[data-testid=${JSON.stringify(id)}]')).filter(${VIS_TESTID}).length > 0`,
+  )
+}
+
+async function clickTestId(page, id) {
+  const result = await page.eval(`(() => {
+    const vis = ${VIS_TESTID};
+    const el = Array.from(document.querySelectorAll('[data-testid=${JSON.stringify(id)}]')).filter(vis).pop();
+    if (!el) return 'missing';
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return 'disabled';
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+    el.click();
+    return 'clicked';
+  })()`)
+  if (result !== 'clicked') throw new Error(`点击 data-testid=${id} 失败（${result}）`)
+}
+
+async function setTestIdValue(page, id, value, { select = false } = {}) {
+  const result = await page.eval(`(() => {
+    const vis = ${VIS_TESTID};
+    const el = Array.from(document.querySelectorAll('[data-testid=${JSON.stringify(id)}]')).filter(vis).pop();
+    if (!el) return 'missing';
+    if (el.disabled) return 'disabled';
+    el.focus();
+    if (${select ? 'true' : 'false'} && el instanceof HTMLSelectElement) {
+      const opt = Array.from(el.options).find((o) => String(o._value ?? o.value) === String(${JSON.stringify(String(value))}));
+      if (!opt) return 'no-option';
+      el.value = opt.value;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return 'set';
+    }
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, ${JSON.stringify(String(value))}); else el.value = ${JSON.stringify(String(value))};
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.blur();
+    return 'set';
+  })()`)
+  if (result !== 'set') throw new Error(`设置 data-testid=${id} 失败（${result}）`)
+}
+
+async function testIdValue(page, id) {
+  return page.eval(`(() => {
+    const vis = ${VIS_TESTID};
+    const el = Array.from(document.querySelectorAll('[data-testid=${JSON.stringify(id)}]')).filter(vis).pop();
+    return el ? String(el.value ?? '') : null;
+  })()`)
+}
+
+function procurementApp(overrides = {}) {
+  return {
+    id: 55,
+    applicationNo: '2027-BZJ-0003',
+    season: '2027',
+    category1: '',
+    businessStatus: 3,
+    totalAmount: '3000.00',
+    items: [],
+    createTime: '2026-12-20 10:00:00',
+    startUserId: 7,
+    remark: '',
+    ...overrides,
+  }
+}
+
+test('A31 采购登记：详情入口 MIXED 多付款人落盘、幂等键、已采购再登记、失败保留弹窗', async () => {
+  const { mock, page } = h
+  let status = 3
+  let failNext = false
+  let purchaseId = 0
+  mock.on('GET', '/foray/procurement/application/page', () => ({
+    data: { list: [procurementApp({ businessStatus: status })], total: 1 },
+  }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 1, inFlightCount: 0, approvedCount: status === 3 ? 1 : 0, approvedAmount: 3000, statusCounts: [] },
+  }))
+  mock.on('GET', '/foray/procurement/application/get', () => ({
+    data: procurementApp({ businessStatus: status }),
+  }))
+  mock.on('GET', '/foray/procurement/invoice/page', () => ({
+    data: { list: [{ id: 501, invoiceNo: 'FP-501', amount: '100.00' }], total: 1 },
+  }))
+  mock.on('GET', '/system/user/simple-list', () => ({
+    data: [
+      { id: 7, nickname: '陈小北' },
+      { id: 8, nickname: '李四' },
+    ],
+  }))
+  mock.on('POST', '/foray/procurement/attachment/upload', () => ({ data: { fileId: 9001 } }))
+  mock.on('POST', '/foray/procurement/purchase/register', ({ body }) => {
+    if (failNext) return { error: { code: 1020000102, msg: '登记金额超过申请可登记额度' } }
+    purchaseId += 1
+    status = 6
+    void body
+    return {
+      data: {
+        purchaseId,
+        application: {
+          id: 55,
+          businessStatus: 6,
+          totalAmount: '3000.00',
+          remainingApprovableAmount: purchaseId === 1 ? '1620.00' : '240.00',
+        },
+      },
+    }
+  })
+
+  await openAs(page, '/procurement?id=55')
+  await waitUntil(() => hasText(page, null, '2027-BZJ-0003'), { label: '采购详情打开' })
+  await waitVisible(page, '[data-testid="purchase-register-action"]')
+
+  await clickTestId(page, 'purchase-register-action')
+  await waitVisible(page, '[data-testid="purchase-register-dialog"]')
+  assert.equal(await testIdValue(page, 'purchase-actual-amount'), '3000.00', '默认实际金额为申请金额')
+  assert.equal(await testIdValue(page, 'purchase-date'), TODAY, '默认采购日期为上海今天')
+
+  // 分摊不等：实际金额与支付合计不一致时客户端拒绝，不发 POST
+  await setTestIdValue(page, 'purchase-actual-amount', '1380.00')
+  await clickTestId(page, 'purchase-submit')
+  await waitVisible(page, '[data-testid="purchase-register-error"]')
+  const mismatchText = await page.eval(`document.querySelector('[data-testid="purchase-register-error"]')?.innerText || ''`)
+  assert.ok(mismatchText.includes('实际金额与支付金额合计不一致'), `分摊不等拒绝：${mismatchText}`)
+  assert.equal(mock.calls('POST', '/foray/procurement/purchase/register').length, 0, '分摊不等不发登记请求')
+
+  await clickTestId(page, 'purchase-pay-method-MIXED')
+  await setTestIdValue(page, 'purchase-payment-amount-0', '800')
+  await clickTestId(page, 'purchase-add-payment')
+  await clickTestId(page, 'purchase-add-payment')
+  await setTestIdValue(page, 'purchase-payment-payer-1', '8', { select: true })
+  await setTestIdValue(page, 'purchase-payment-amount-1', '380')
+  await setTestIdValue(page, 'purchase-payment-source-2', 'PUBLIC', { select: true })
+  await setTestIdValue(page, 'purchase-payment-amount-2', '200')
+  await waitUntil(async () => (await testIdValue(page, 'purchase-actual-amount')) === '1380.00', {
+    label: '支付合计回填实际金额',
+  })
+  const payerDisabled = await page.eval(`(() => {
+    const vis = ${VIS_TESTID};
+    const el = Array.from(document.querySelectorAll('[data-testid="purchase-payment-payer-2"]')).filter(vis).pop();
+    return Boolean(el?.disabled);
+  })()`)
+  assert.equal(payerDisabled, true, '公费支付付款人清空并禁用')
+
+  // 关联发票 + PURCHASE 凭证：凭证上传返回 fileId 后随登记写入 voucherFileIds
+  await waitVisible(page, '[data-testid="purchase-invoice-501"]')
+  await clickTestId(page, 'purchase-invoice-501')
+  await attachFile(page, '[data-testid="purchase-voucher-file"]', '采购凭证.txt', 'voucher-content')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/attachment/upload').length === 1, {
+    label: '凭证上传请求',
+  })
+  const uploadBody = String(mock.last('POST', '/foray/procurement/attachment/upload').body)
+  assert.ok(uploadBody.includes('PURCHASE'), '凭证上传 bizType=PURCHASE')
+  assert.ok(uploadBody.includes('采购凭证.txt'), '凭证上传文件名')
+  await waitUntil(() => hasText(page, null, '凭证 #9001'), { label: '凭证 fileId 回显' })
+  assert.equal(await testIdValue(page, 'purchase-actual-amount'), '1380.00', '上传凭证/勾发票不改变实际金额')
+
+  await clickTestId(page, 'purchase-submit')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/purchase/register').length === 1, {
+    label: '第一次登记请求',
+  })
+  const first = mock.calls('POST', '/foray/procurement/purchase/register')[0]
+  assert.equal(first.body.applicationId, 55)
+  assert.equal(first.body.actualAmount, 1380)
+  assert.equal(first.body.purchaseDate, TODAY)
+  assert.equal(first.body.payMethod, 'MIXED')
+  assert.deepEqual(first.body.payments, [
+    { sourceType: 'PERSONAL', payerUserId: 7, amount: 800 },
+    { sourceType: 'PERSONAL', payerUserId: 8, amount: 380 },
+    { sourceType: 'PUBLIC', amount: 200 },
+  ])
+  assert.deepEqual(first.body.invoiceIds, [501], '登记关联发票 id')
+  assert.deepEqual(first.body.voucherFileIds, [9001], '登记凭证 fileId')
+  assert.ok(first.headers['idempotency-key'], '写请求带 Idempotency-Key')
+  assert.ok(String(first.headers['idempotency-key']).length <= 64)
+  await waitUntil(() => hasText(page, null, '已登记采购，支付记录已写入资金台账。'), {
+    label: '成功提示',
+  })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/application/get').length >= 2, {
+    label: '登记后刷新详情',
+  })
+  assert.equal(await testIdVisible(page, 'purchase-register-dialog'), true, '成功后弹窗可继续展示')
+  await clickTestId(page, 'purchase-cancel')
+  await waitUntil(async () => !(await testIdVisible(page, 'purchase-register-dialog')), { label: '关闭弹窗' })
+
+  // 已采购（status=6）仍可再次登记同一申请；实际金额/支付行按新一次登记重置
+  await waitVisible(page, '[data-testid="purchase-register-action"]')
+  await clickTestId(page, 'purchase-register-action')
+  await waitVisible(page, '[data-testid="purchase-register-dialog"]')
+  await waitUntil(async () => (await testIdValue(page, 'purchase-actual-amount')) === '3000.00', {
+    label: '第二笔重新初始化',
+  })
+  await setTestIdValue(page, 'purchase-actual-amount', '1380')
+  await setTestIdValue(page, 'purchase-payment-amount-0', '1380')
+  await clickTestId(page, 'purchase-submit')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/purchase/register').length === 2, {
+    label: '第二次登记请求',
+  })
+  const second = mock.calls('POST', '/foray/procurement/purchase/register')[1]
+  assert.equal(second.body.applicationId, 55)
+  assert.equal(second.body.actualAmount, 1380)
+  assert.equal(second.body.payMethod, 'PERSONAL')
+  await clickTestId(page, 'purchase-cancel')
+  await waitUntil(async () => !(await testIdVisible(page, 'purchase-register-dialog')), { label: '关闭第二次弹窗' })
+
+  // 服务端拒绝：保留弹窗与错误，不伪装成功
+  failNext = true
+  await clickTestId(page, 'purchase-register-action')
+  await waitVisible(page, '[data-testid="purchase-register-dialog"]')
+  await waitUntil(async () => (await testIdValue(page, 'purchase-actual-amount')) === '3000.00', {
+    label: '失败前重新初始化',
+  })
+  await clickTestId(page, 'purchase-submit')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/purchase/register').length === 3, {
+    label: '失败登记请求',
+  })
+  await waitVisible(page, '[data-testid="purchase-register-error"]')
+  const errorText = await page.eval(
+    `Array.from(document.querySelectorAll('[data-testid="purchase-register-error"]')).filter(${VIS_TESTID}).pop()?.innerText || ''`,
+  )
+  assert.ok(errorText.includes('登记金额超过申请可登记额度'), `失败原因可见：${errorText}`)
+  assert.equal(await testIdVisible(page, 'purchase-register-dialog'), true, '失败保留弹窗')
+  failNext = false
+  await clickTestId(page, 'purchase-cancel')
+  assertNoPageErrors(page)
+})
+
+test('A31 采购登记入口：资金台账顶部按权限显示登记采购/登记支付，可重选已采购单', async () => {
+  const { mock, page } = h
+  const candidates = [
+    procurementApp({ id: 55, applicationNo: '2027-BZJ-0003', businessStatus: 3, totalAmount: '3000.00' }),
+    procurementApp({ id: 56, applicationNo: '2027-BZJ-0004', businessStatus: 6, totalAmount: '2000.00' }),
+  ]
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({
+    data: { pendingReturnAmount: 0, unsettledCount: 0, pendingConfirmAmount: 0, pendingConfirmCount: 0, confirmedReturnedAmount: 0, netAdvance: 0, disputedAmount: 0, refundTotal: 0, repaidAmount: 0 },
+  }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/advance/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/reconciliation/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/application/page', ({ rawQuery }) => {
+    const filtered = rawQuery.includes('businessStatuses')
+    const list = filtered ? candidates : candidates.slice(0, 1)
+    return { data: { list, total: list.length } }
+  })
+  mock.on('GET', '/foray/procurement/invoice/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [{ id: 7, nickname: '陈小北' }] }))
+
+  await openAs(page, '/procurement?tab=finance')
+  await waitVisible(page, '[data-testid="purchase-register-entry"]')
+  assert.ok(await hasAction(page, null, '登记采购'), '普通角色显示登记采购')
+  await clickTestId(page, 'purchase-register-entry')
+  await waitVisible(page, '[data-testid="purchase-register-dialog"]')
+  await waitUntil(
+    () => mock.calls('GET', '/foray/procurement/application/page').some((call) => call.rawQuery.includes('businessStatuses')),
+    { label: '顶部入口按 3/6 查询候选申请' },
+  )
+  await waitUntil(
+    () => page.eval(`(() => {
+      const sel = document.querySelector('[data-testid="purchase-application-select"]');
+      return Boolean(sel && Array.from(sel.options).some((o) => o.value === '56'));
+    })()`),
+    { label: '候选含已采购单据' },
+  )
+  await setTestIdValue(page, 'purchase-application-select', '56', { select: true })
+  await waitUntil(async () => (await testIdValue(page, 'purchase-actual-amount')) === '2000.00', {
+    label: '选中已采购单后显示表单',
+  })
+  assert.ok(await hasText(page, '[data-testid="purchase-register-dialog"]', '已采购'), '状态显示已采购')
+  await clickTestId(page, 'purchase-cancel')
+  await waitUntil(async () => !(await testIdVisible(page, 'purchase-register-dialog')), { label: '关闭弹窗' })
+
+  await openAs(page, '/procurement?tab=finance', { id: 8, nickname: '财务小周', roles: ['foray_finance'] })
+  await waitVisible(page, '[data-testid="payment-register-entry"]')
+  assert.ok(await hasAction(page, null, '登记支付'), '财务角色显示登记支付')
+  assertNoPageErrors(page)
+})
+
+test('t45 概览：桌面与手机的签到、签退按钮触控至少 44×44，亮暗主题文字达到 AA', async () => {
+  const { mock, page } = h
+  let punched = false
+  registerOverview(mock, {
+    punchPage: () => punched
+      ? { list: [{ id: 1, punchType: 1, punchTime: `${TODAY} 08:55:00`, source: 1, status: 0 }], total: 1 }
+      : { list: [], total: 0 },
+  })
+  try {
+    for (const width of [1366, 390]) {
+      await page.conn.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width === 390 }, page.sessionId)
+      for (const action of ['今日签到', '今日签退']) {
+        punched = action === '今日签退'
+        await openAs(page, '/overview')
+        await waitUntil(() => hasAction(page, null, action), { label: action })
+        for (const dark of [false, true]) {
+          const target = await page.eval(`(() => {
+            document.documentElement.classList.toggle('dark', ${dark})
+            const b = Array.from(document.querySelectorAll('button')).find(el => el.innerText.trim() === '${action}')
+            b.getAnimations().forEach(animation => animation.finish())
+            const rect = b.getBoundingClientRect()
+            const rgb = color => color.match(/[\\d.]+/g).map(Number)
+            const lum = channels => {
+              const [r, g, b] = channels.map(n => n / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4)
+              return .2126 * r + .7152 * g + .0722 * b
+            }
+            const base = rgb(getComputedStyle(document.body).backgroundColor)
+            const bg = rgb(getComputedStyle(b).backgroundColor)
+            const alpha = bg[3] ?? 1
+            const surface = lum(bg.slice(0, 3).map((n, i) => n * alpha + base[i] * (1 - alpha)))
+            const text = lum(rgb(getComputedStyle(b.querySelector('span') || b).color))
+            return { w: rect.width, h: rect.height, ratio: (Math.max(surface, text) + .05) / (Math.min(surface, text) + .05) }
+          })()`)
+          assert.ok(target.w >= 44 && target.h >= 44 && target.ratio >= 4.5, `${width}px ${action} dark=${dark}: ${JSON.stringify(target)}`)
+        }
+      }
+    }
+    assertNoPageErrors(page)
+  } finally {
+    await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  }
+})
+
+test('t45 概览：待办与最近提醒的空态重试至少 44×44，点击后独立恢复', async () => {
+  const { mock, page } = h
+  const schedulePath = '/foray/schedule/list-by-user-and-period'
+  mock.on('GET', schedulePath, () => ({ error: { code: 403, msg: '没有该操作权限' } }))
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false }, page.sessionId)
+  try {
+    await openAs(page, '/overview')
+    await waitUntil(() => page.eval(`['待办暂未取到', '最近提醒暂未取到'].every(title => document.body.innerText.includes(title))`), { label: '两张日程卡加载失败' })
+    const buttons = await page.eval(`Array.from(document.querySelectorAll('.empty__action.el-button--primary'))
+      .filter(b => b.innerText.trim() === '重试').map(b => {
+        const r = b.getBoundingClientRect()
+        return { title: b.closest('.empty').querySelector('.empty__title').innerText, w: r.width, h: r.height }
+      })`)
+    for (const label of ['待办暂未取到', '最近提醒暂未取到']) {
+      const target = buttons.find(b => b.title.includes(label))
+      assert.ok(target && target.w >= 44 && target.h >= 44, `概览 ${label} 触控: ${JSON.stringify(buttons)}`)
+    }
+    mock.on('GET', schedulePath, () => ({ data: [] }))
+    for (const [label, recovered] of [['待办暂未取到', '新建日程'], ['最近提醒暂未取到', '这几天没有节点']]) {
+      const before = mock.calls('GET', schedulePath).length
+      await page.eval(`Array.from(document.querySelectorAll('.empty')).find(el => el.innerText.includes('${label}')).querySelector('button').click()`)
+      await waitUntil(() => mock.calls('GET', schedulePath).length > before && hasText(page, null, recovered), { label: `${label} 重试成功` })
+    }
+    assertNoPageErrors(page)
+  } finally {
+    await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  }
+})
+
+test('t45 公共失败重试与 body 归还弹窗：触控、对比度和真实提交', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/bpm/task/todo-page', () => ({ error: { code: 500, msg: '暂不可用' } }))
+  await openAs(page, '/approvals')
+  await waitVisible(page, '.state-block__retry')
+  const retry = await page.eval(`(() => { const r=document.querySelector('.state-block__retry').getBoundingClientRect(); return {w:r.width,h:r.height} })()`)
+  assert.ok(retry.w >= 44 && retry.h >= 44, `公共重试触控: ${JSON.stringify(retry)}`)
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [], total: 0 } }))
+  await click(page, '.state-block', '重试')
+  await waitUntil(() => page.eval(`!document.querySelector('.state-block__retry')`), { label: '公共重试恢复列表' })
+
+  mock.on('GET', '/foray/procurement/advance/page', () => ({ data: { list: [{ paymentId: 81, payerUserId: 7, outstandingAmount: 50, purchaseNo: 'ADV-81' }], total: 1 } }))
+  mock.on('GET', '/foray/procurement/reconciliation/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('POST', '/foray/procurement/repayment/create', () => ({ data: 82 }))
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+  await openAs(page, '/procurement?tab=finance', { permissions: ['foray:procurement:repayment:create'], roles: ['foray_finance'] })
+  await waitUntil(() => hasText(page, '.finance', 'ADV-81'), { label: '待归还支付就绪' })
+  await click(page, '.finance', '登记归还')
+  await waitVisible(page, '.finance-repayment-prompt')
+  for (const dark of [false, true]) {
+    const measured = await page.eval(`(() => {
+      document.documentElement.classList.toggle('dark', ${dark});
+      const box=document.querySelector('.finance-repayment-prompt');
+      const b=box.querySelector('.el-button--primary'), r=b.getBoundingClientRect(), cs=getComputedStyle(b);
+      const rgb=x=>(x.match(/[\\d.]+/g)||[]).slice(0,3).map(Number);
+      const lum=x=>{const q=rgb(x).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]};
+      const bg=lum(cs.backgroundColor), fg=lum(getComputedStyle(b.querySelector('span')||b).color);
+      return {w:r.width,h:r.height,ratio:(Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05),outsideFinance:!box.closest('.finance'),inBody:document.body.contains(box),overflow:document.documentElement.scrollWidth-window.innerWidth};
+    })()`)
+    assert.ok(measured.inBody && measured.outsideFinance, '弹窗挂在 body 而非资金页后代')
+    assert.ok(measured.w >= 44 && measured.h >= 44, `确定触控: ${JSON.stringify(measured)}`)
+    assert.ok(measured.ratio >= 4.5, `确定对比度 dark=${dark}: ${JSON.stringify(measured)}`)
+    assert.ok(measured.overflow <= 1, '390px弹窗无页面横溢')
+  }
+  await fillPlaceholder(page, '可用 50', '25')
+  await answerMessageBox(page, true)
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/create').length === 1, { label: '归还真实提交' })
+  const body = mock.calls('POST', '/foray/procurement/repayment/create')[0].body
+  assert.equal(body.totalAmount, 25)
+  assert.equal(body.payerUserId, 7)
+  assert.deepEqual(body.items, [{ paymentId: 81, amount: 25 }])
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/advance/page').length >= 2, { label: '归还写后刷新' })
+  await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  assertNoPageErrors(page)
+})
+
+test('t40 采购：360/390/430 多页可分页，触屏命中可用且空态可辨', async () => {
+  const { mock, page } = h
+  const rows = Array.from({ length: 47 }, (_, i) => ({
+    id: i + 1,
+    applicationNo: `P-${String(i + 1).padStart(3, '0')}`,
+    title: `移动采购单据 ${String(i + 1).padStart(2, '0')}`,
+    businessStatus: 1,
+    totalAmount: 1200 + i,
+    startUserId: 7,
+    startUserName: '陈小北',
+    createTime: '2026-06-01 10:00:00',
+  }))
+  const pageCalls = []
+  mock.on('GET', '/foray/procurement/application/page', ({ query }) => {
+    pageCalls.push(Number(query.pageNo || 1))
+    const no = Number(query.pageNo || 1), size = Number(query.pageSize || 20)
+    return { data: { list: rows.slice((no - 1) * size, no * size), total: rows.length } }
+  })
+  mock.on('GET', '/foray/procurement/application/stats', () => ({ data: {} }))
+  for (const width of [360, 390, 430]) {
+    await page.conn.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+    await openAs(page, '/procurement')
+    await waitUntil(() => hasText(page, '.procurement', 'P-001'), { label: `${width}px采购页` })
+    const before = await page.eval(`(() => ({ overflow: document.documentElement.scrollWidth - window.innerWidth, pager: !!document.querySelector('.pager'), buttons: Array.from(document.querySelectorAll('.pager button, .pager .el-pager li')).filter(x => x.getBoundingClientRect().width > 0).map(x => x.getBoundingClientRect().height) }))()`)
+    assert.ok(before.overflow <= 1, `${width}px第一页无横向溢出: ${before.overflow}`)
+    assert.ok(before.pager, `${width}px多页有分页`)
+    assert.ok(before.buttons.length && Math.min(...before.buttons) >= 44, `${width}px分页触控高度≥44: ${before.buttons}`)
+    const clickedPageTwo = await page.eval(`(() => { const pager = document.querySelector('.pager'); const target = Array.from(pager?.querySelectorAll('button,[role=button],li') || []).find(el => (el.innerText || '').trim() === '2' && el.getBoundingClientRect().width > 0); if (!target) return false; target.click(); return true })()`)
+    assert.ok(clickedPageTwo, `${width}px找到第二页按钮`)
+    await waitUntil(() => hasText(page, '.procurement', 'P-021'), { label: `${width}px切至第二页` })
+    assert.ok(pageCalls.includes(2), `${width}px第二页向服务端请求`)
+    const after = await page.eval(`document.documentElement.scrollWidth - window.innerWidth`)
+    assert.ok(after <= 1, `${width}px第二页无横向溢出: ${after}`)
+    await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  }
+  mock.on('GET', '/foray/procurement/application/page', () => ({ data: { list: [], total: 0 } }))
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, page.sessionId)
+  await openAs(page, '/procurement')
+  await waitUntil(() => hasText(page, '.procurement', '本周还没有采购单'), { label: '采购空态可辨' })
+  const empty = await page.eval(`(() => ({ text: document.querySelector('.procurement')?.innerText || '', overflow: document.documentElement.scrollWidth - window.innerWidth }))()`)
+  assert.match(empty.text, /本周还没有采购单/)
+  assert.ok(empty.overflow <= 1, `390px采购空态无横向溢出: ${empty.overflow}`)
+  await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  assertNoPageErrors(page)
+})
+
+test('t57 采购：390/1366 首屏加载与空态互斥，翻页更新期间保留单据', async () => {
+  const { page, mock } = h
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({ data: { statusCounts: [] } }))
+  await openAs(page, '/approvals') // 预置身份；hold 阶段只等待目标 DOM，不等网络空闲。
+  const path = '/foray/procurement/application/page'
+  const busy = '.plist [role="status"][aria-busy="true"]'
+  const empty = '本周还没有采购单'
+  async function pendingList(start, list, updating = false) {
+    let release
+    const hold = new Promise((resolve) => { release = resolve })
+    const before = mock.calls('GET', path).length
+    mock.on('GET', path, () => ({ hold, data: { list, total: list.length ? 21 : 0 } }))
+    try {
+      await start()
+      await waitUntil(() => mock.calls('GET', path).length > before, { label: '列表请求已挂起' })
+      await waitVisible(page, busy, { includes: updating ? '正在更新采购单据' : '正在加载采购单据' })
+      const title = await page.eval(`(() => {
+        const el = document.querySelector('${busy} p')
+        const r = el.getBoundingClientRect()
+        return { visible: el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+          width: r.width, height: r.height, text: el.innerText }
+      })()`)
+      assert.ok(title.visible && title.width > 0 && title.height > 0 && title.text.trim(), JSON.stringify(title))
+      assert.doesNotMatch(await page.eval(`document.querySelector('.plist').innerText`), /没有单据|没有采购单/)
+      if (updating) assert.ok(await hasText(page, '.plist', 'PO-FIRST'))
+    } finally {
+      release()
+    }
+    await waitUntil(() => hasText(page, '.plist', list[0]?.applicationNo ?? empty), { label: '挂起结束后呈现采购结果' })
+    assert.equal(await page.count(busy), 0)
+    assert.equal(await hasText(page, '.plist', empty), !list.length)
+  }
+  for (const width of [390, 1366]) {
+    await page.conn.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width === 390 }, page.sessionId)
+    try {
+      await pendingList(() => page.goto('/procurement'), [])
+      await pendingList(() => page.goto('/procurement'), [procurementApp({ applicationNo: 'PO-FIRST' })])
+      await pendingList(() => page.eval(`document.querySelector('.pager .btn-next').click()`),
+        [procurementApp({ id: 56, applicationNo: 'PO-NEXT' })], true)
+      assert.equal(mock.last('GET', path).query.pageNo, '2')
+      assert.ok(!(await hasText(page, '.plist', 'PO-FIRST')))
+    } finally {
+      await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+    }
+  }
+  assertNoPageErrors(page)
+})
+
+// 由 CDP 在页面内执行。透明链接、半透明信号按钮都须从根到文字逐层合成，不能假设白底。
+async function buttonContrast(selector) {
+  const button = document.querySelector(selector)
+  const label = button.querySelector('span') || button
+  const over = (css, base) => {
+    const [r, g, b, a = 1] = css.match(/[\d.]+/g).map(Number)
+    return [r, g, b].map((v, i) => v * a + base[i] * (1 - a))
+  }
+  const lum = (color) => {
+    const [r, g, b] = color.map((v) => v / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  await Promise.all(button.getAnimations({ subtree: true }).map((a) => a.finished))
+  const layers = []
+  for (let el = label; el; el = el.parentElement) layers.unshift(getComputedStyle(el).backgroundColor)
+  const bg = layers.reduce((color, layer) => over(layer, color), [255, 255, 255])
+  const fg = over(getComputedStyle(label).color, bg)
+  const r = button.getBoundingClientRect()
+  return {
+    width: r.width, height: r.height, x: r.x + r.width / 2, y: r.y + r.height / 2,
+    visible: label.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && !!label.innerText.trim(),
+    hover: button.matches(':hover'), focus: button.matches(':focus'), fg, bg,
+    ratio: (Math.max(lum(bg), lum(fg)) + 0.05) / (Math.min(lum(bg), lum(fg)) + 0.05),
+  }
+}
+
+async function checkButtonStates(page, selector, theme) {
+  const target = `document.querySelector(${JSON.stringify(selector)})`
+  const move = (x, y) => page.conn.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, page.sessionId)
+  await page.eval(`window.dispatchEvent(new StorageEvent('storage', { key: 'foray:theme', newValue: '${theme}' }))`)
+  assert.equal(await page.eval('document.documentElement.dataset.theme'), theme)
+  await page.eval(`${target}.scrollIntoView({ block: 'center' }); ${target}.blur()`)
+  await move(0, 0)
+  let point
+  for (const state of ['rest', 'hover', 'focus']) {
+    if (state === 'hover') await move(point.x, point.y)
+    if (state === 'focus') {
+      await move(0, 0)
+      await page.eval(`${target}.focus()`)
+    }
+    const result = await page.eval(`(${buttonContrast})(${JSON.stringify(selector)})`)
+    const message = `${selector} ${theme} ${state}: ${JSON.stringify(result)}`
+    assert.equal(result.hover, state === 'hover', message)
+    assert.equal(result.focus, state === 'focus', message)
+    assert.ok(result.visible && result.width >= 44 && result.height >= 44, message)
+    assert.ok(result.ratio >= 4.5, message)
+    point = { x: result.x, y: result.y }
+  }
+  return point
+}
+
+test('t57 审批：亮暗主题实心按钮、透明任务链接对比度及鼠标和键盘打开流程', async () => {
+  const { page, mock } = h
+  registerApprovalHistory(mock)
+  const task = { ...taskProc, id: '123', taskId: '123', processInstanceId: '456' }
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [task], total: 1 } }))
+  const history = '/bpm/task/list-by-process-instance-id'
+  for (const theme of ['light', 'dark']) {
+    await openAs(page, '/approvals', { permissions: ['bpm:process-instance:query'] })
+    await waitVisible(page, 'h1', { includes: '审批中心' })
+    const link = '[data-task-id="123"]'
+    await waitVisible(page, link, { includes: '采购申请 #123' })
+    await checkButtonStates(page, '[aria-label="待办审批"]', theme)
+    const point = await checkButtonStates(page, link, theme)
+    const count = mock.calls('GET', history).length
+    if (theme === 'light') {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await page.conn.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, page.sessionId)
+      }
+    } else {
+      const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+      await page.conn.send('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r' }, page.sessionId)
+      await page.conn.send('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' }, page.sessionId)
+    }
+    await waitVisible(page, '.el-drawer', { includes: '初审' })
+    assert.equal(mock.calls('GET', history).length, count + 1)
+    assert.equal(mock.last('GET', history).query.processInstanceId, '456')
+  }
+  assertNoPageErrors(page)
+})
+
+test('t40 无障碍：九项目标逐项验证标签、触控和对比度', async () => {
+  const { mock, page } = h
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({ data: { pendingReturnAmount: 0, unsettledCount: 0, pendingConfirmAmount: 0, pendingConfirmCount: 0, confirmedReturnedAmount: 0, netAdvance: 0, disputedAmount: 0, refundTotal: 0, repaidAmount: 0 } }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/advance/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/stats/summary', () => ({ data: {} }))
+  mock.on('GET', '/foray/procurement/stats/trend', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/stats/breakdown', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/stats/aging', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/repayment/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/stats/summary', () => ({ data: {} }))
+  mock.on('GET', '/foray/procurement/stats/trend', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/stats/breakdown', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/stats/aging', () => ({ data: [] }))
+
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({ error: { code: 500, msg: '故障注入：采购概览失败' } }))
+  await openAs(page, '/overview')
+  await waitUntil(() => hasText(page, 'h1', '概览'), { label: '工作台就绪' })
+  const overview = await page.eval(`(() => { const b = Array.from(document.querySelectorAll('button')).find(x => x.getAttribute('aria-label') === '重新加载考勤热力图'); if (!b) return null; const r=b.getBoundingClientRect(); return { h:r.height, label:b.getAttribute('aria-label') } })()`)
+  assert.ok(overview && overview.h >= 44 && overview.label, `overview retry: ${JSON.stringify(overview)}`)
+  const overviewPrimaryActions = await page.eval(`Array.from(document.querySelectorAll('.overview__retry')).map((b) => ({ label: b.getAttribute('aria-label'), width: b.getBoundingClientRect().width, height: b.getBoundingClientRect().height }))`)
+  assert.ok(overviewPrimaryActions.length && overviewPrimaryActions.every((b) => b.width >= 44 && b.height >= 44), `overview retry targets: ${JSON.stringify(overviewPrimaryActions)}`)
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({ data: { totalCount: 0, inFlightCount: 0, approvedCount: 0, approvedAmount: 0, statusCounts: [] } }))
+
+  await openAs(page, '/procurement?view=finance&tab=stats', { permissions: ['foray:procurement:payment:register'], roles: ['foray_finance'] })
+  await waitUntil(() => hasText(page, '.finance', '采购支付'), { label: '资金统计就绪' })
+  await waitVisible(page, '.finance__bar .el-button--primary', { includes: '登记支付' })
+  for (const theme of ['light', 'dark']) {
+    await checkButtonStates(page, '.finance__bar .el-button--primary', theme)
+  }
+
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({ data: {} }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [{ id: 81, payerUserId: 7, receivableAmount: 50, purchaseNo: 'ADV-81' }], total: 1 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  await openAs(page, '/procurement?tab=advances', { permissions: ['foray:procurement:receivable:return:create'], id: 7 })
+  await waitUntil(() => hasText(page, '.finance', 'ADV-81'), { label: '返还表格就绪' })
+  for (const theme of ['light', 'dark']) {
+    await checkButtonStates(page, '.finance .el-table__body .el-button--primary', theme)
+  }
+  await click(page, null, '登记应退返还')
+  const returns = await page.eval(`Array.from(document.querySelectorAll('.el-dialog input')).map(x => x.getAttribute('aria-label'))`)
+  assert.ok(returns.includes('应退返还金额') && returns.includes('应退返还凭证文件') && returns.includes('应退返还备注'), `actual return controls labels: ${JSON.stringify(returns)}`)
+  // 审批按钮与任务入口在 t57 非空待办中一起验证。
+  assertNoPageErrors(page)
+})
+
+test('A17 热力图降级：不把不确定连续天数显示成「暂无连续出勤」', async () => {
+  const { mock, page } = h
+  registerHeatmapRoutes(mock, (_req, startDate, endDate) => ({ data: heatmapResp(startDate, endDate, {
+    membership: { status: 'UNKNOWN', joinedAt: null, leftAt: null, source: 'UNAVAILABLE' },
+    summary: heatmapSummary({
+      attendanceDays: 0,
+      effectiveSeconds: 0,
+      effectiveMinutes: 0,
+      currentStreak: 0,
+      longestStreak: 0,
+      averageDailyMinutes: 0,
+      currentStreakEndDate: null,
+    }),
+    dataQuality: { degradedWeeks: [startDate], realtimeDiffDates: [] },
+  }) }))
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(async () => (await statsText(page)).includes('数据不完整'), { label: '降级提示' })
+  const stats = await statsText(page)
+  assert.ok(!stats.includes('暂无连续出勤'), `不确定连续天数不显示权威无记录：${stats}`)
+  assert.ok(stats.includes('—'), `降级零值显示为破折号：${stats}`)
+  assertNoPageErrors(page)
+})
+
+test('A17 热力图：thisYear 下打开另一年份日期切到指定年并重新取该年范围', async () => {
+  const { mock, page } = h
+  const calls = []
+  registerHeatmapRoutes(mock, (_req, startDate, endDate) => {
+    calls.push({ startDate, endDate })
+    return { data: heatmapResp(startDate, endDate) }
+  })
+  await openAs(page, '/attendance?view=heatmap')
+  await waitUntil(async () => (await statsText(page)).includes('出勤天数 3 天'), { label: '首屏数据' })
+  await click(page, null, '本年')
+  await waitUntil(
+    () => calls.some((item) => item.startDate.endsWith('-01-01') && item.startDate.startsWith(TODAY.slice(0, 4))),
+    { label: '本年范围请求' },
+  )
+  const otherYear = String(Number(TODAY.slice(0, 4)) - 1)
+  const otherDate = `${otherYear}-06-15`
+  await page.eval(`(() => {
+    const url = new URL(location.href);
+    url.searchParams.set('date', ${JSON.stringify(otherDate)});
+    url.searchParams.set('view', 'heatmap');
+    history.pushState({}, '', url.pathname + url.search);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  })()`)
+  await waitUntil(
+    () => calls.some((item) => item.startDate === `${otherYear}-01-01` && item.endDate === `${otherYear}-12-31`),
+    { label: '跨年日期切换后请求指定年范围' },
+  )
+  await waitUntil(
+    () => page.eval(`(() => {
+      const active = Array.from(document.querySelectorAll('.hm-actions .seg__item')).find((el) => el.getAttribute('aria-checked') === 'true');
+      return ((active?.textContent || '').includes('指定年'));
+    })()`),
+    { label: '切换到指定年模式' },
+  )
+  const query = await page.eval(`new URL(location.href).searchParams.get('date')`)
+  assert.equal(query, otherDate, '日期仍保留在路由中')
+  assertNoPageErrors(page)
+})
+
+/* ───────────────────────── A37 归还确认 / 异议 / 撤回（repaymentId 契约） ───────────────────────── */
+
+function registerRepaymentRoutes(mock, state) {
+  mock.on('GET', '/foray/procurement/advance/my-summary', () => ({
+    data: {
+      pendingReturnAmount: 0,
+      unsettledCount: 0,
+      pendingConfirmAmount: 100,
+      pendingConfirmCount: 1,
+      confirmedReturnedAmount: 0,
+      netAdvance: 0,
+      disputedAmount: 0,
+      refundTotal: 0,
+      repaidAmount: 0,
+    },
+  }))
+  mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [], total: 0 } }))
+  // 默认身份 permissions 为空时 hasPermission 为 true，归还页会走管理列表接口。
+  mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/receivable/return/my-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/application/page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({
+    data: { totalCount: 0, inFlightCount: 0, approvedCount: 0, approvedAmount: 0, statusCounts: [] },
+  }))
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/system/user/simple-list', () => ({ data: [] }))
+  mock.on('GET', '/foray/procurement/repayment/page', (req) => {
+    const status = req.query.status
+    const rowStatus = state.row.status
+    const match =
+      status === 'pending_confirm'
+        ? rowStatus === 'PENDING_CONFIRM' || rowStatus === 'PARTIAL_CONFIRM'
+        : status === 'objected'
+          ? rowStatus === 'OBJECTED'
+          : true
+    return { data: { list: match ? [{ ...state.row }] : [], total: match ? 1 : 0 } }
+  })
+  mock.on('GET', '/foray/procurement/repayment/get', () => ({ data: { ...state.row } }))
+}
+
+function repaymentRow(overrides = {}) {
+  return {
+    id: 701,
+    repaymentNo: 'GH-701',
+    totalAmount: '100.00',
+    pendingAmount: '100.00',
+    status: 'PENDING_CONFIRM',
+    ...overrides,
+  }
+}
+
+test('A37 归还确认：列表与详情入口均 POST repaymentId，成功后重载并更新状态', async () => {
+  const { mock, page } = h
+  const listState = { row: repaymentRow({ id: 701, repaymentNo: 'GH-701' }) }
+  registerRepaymentRoutes(mock, listState)
+  mock.on('POST', '/foray/procurement/repayment/confirm', () => {
+    listState.row.status = 'CONFIRMED'
+    return { data: {} }
+  })
+
+  await openAs(page, '/procurement?tab=advances&status=pending_confirm')
+  await waitUntil(() => hasText(page, null, 'GH-701'), { label: '待确认归还列表' })
+  const listCalls = mock.calls('GET', '/foray/procurement/repayment/page').length
+  await clickRowAction(page, 'GH-701', '确认到账', { selector: '.el-table__body tr' })
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/confirm').length === 1, {
+    label: '列表确认到账请求',
+  })
+  const listPost = mock.calls('POST', '/foray/procurement/repayment/confirm')[0]
+  assert.deepEqual(listPost.body, { repaymentId: 701 }, '确认请求体发送 repaymentId')
+  assert.ok(!Object.prototype.hasOwnProperty.call(listPost.body, 'id'), '确认请求体不再发送旧 id 字段')
+  await waitUntil(() => hasText(page, null, '已确认到账。'), { label: '列表确认成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/page').length > listCalls, {
+    label: '确认后重载归还列表',
+  })
+  await waitUntil(() => hasText(page, null, '没有待确认/异议的归还单'), { label: '确认后列表移除已确认单' })
+  assertNoPageErrors(page)
+
+  // 详情入口：同一接口与同一处理器，POST body 也必须是 repaymentId；成功后重载详情并更新状态
+  mock.reset()
+  const detailState = { row: repaymentRow({ id: 702, repaymentNo: 'GH-702' }) }
+  registerRepaymentRoutes(mock, detailState)
+  mock.on('POST', '/foray/procurement/repayment/confirm', () => {
+    detailState.row.status = 'CONFIRMED'
+    return { data: {} }
+  })
+  await openAs(page, '/procurement?tab=advances&returnId=702')
+  await waitVisible(page, '.el-dialog', { includes: '归还详情' })
+  await waitUntil(() => hasText(page, '.el-dialog', 'GH-702'), { label: '归还详情内容' })
+  const detailCalls = mock.calls('GET', '/foray/procurement/repayment/get').length
+  await click(page, '.el-dialog', '确认到账')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/confirm').length === 1, {
+    label: '详情确认到账请求',
+  })
+  const detailPost = mock.calls('POST', '/foray/procurement/repayment/confirm')[0]
+  assert.deepEqual(detailPost.body, { repaymentId: 702 }, '详情确认请求体发送 repaymentId')
+  await waitUntil(() => hasText(page, null, '已确认到账。'), { label: '详情确认成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/get').length > detailCalls, {
+    label: '确认后重载归还详情',
+  })
+  await waitUntil(() => hasText(page, '.el-dialog', '状态 已确认'), { label: '详情状态更新为已确认' })
+  assert.ok(!(await hasAction(page, '.el-dialog', '确认到账')), '已确认详情不再显示确认按钮')
+  assertNoPageErrors(page)
+})
+
+test('A37 归还异议与撤回：列表入口 POST repaymentId+reason，成功后刷新并由有异议列表撤回', async () => {
+  const { mock, page } = h
+  const state = { row: repaymentRow({ id: 703, repaymentNo: 'GH-703' }) }
+  registerRepaymentRoutes(mock, state)
+  mock.on('POST', '/foray/procurement/repayment/object', () => {
+    state.row.status = 'OBJECTED'
+    return { data: {} }
+  })
+  mock.on('POST', '/foray/procurement/repayment/objection/withdraw', () => {
+    state.row.status = 'PENDING_CONFIRM'
+    return { data: {} }
+  })
+
+  await openAs(page, '/procurement?tab=advances&status=pending_confirm')
+  await waitUntil(() => hasText(page, null, 'GH-703'), { label: '待确认归还列表' })
+  const listCalls = mock.calls('GET', '/foray/procurement/repayment/page').length
+  await clickRowAction(page, 'GH-703', '有异议', { selector: '.el-table__body tr' })
+  await waitVisible(page, '.el-message-box', { includes: '提出异议' })
+  await fillPlaceholder(page, '原因', '金额有误', { within: '.el-message-box' })
+  await answerMessageBox(page, true)
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/object').length === 1, {
+    label: '列表提出异议请求',
+  })
+  const objectPost = mock.calls('POST', '/foray/procurement/repayment/object')[0]
+  assert.deepEqual(objectPost.body, { repaymentId: 703, reason: '金额有误' }, '异议请求体发送 repaymentId 与原因')
+  await waitUntil(() => hasText(page, null, '已提出异议，待财务核对。'), { label: '异议成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/page').length > listCalls, {
+    label: '异议后重载归还列表',
+  })
+  await waitUntil(() => hasText(page, null, '没有待确认/异议的归还单'), { label: '异议单离开待确认筛选' })
+
+  // 切到有异议筛选，同一行显示撤回按钮；撤回同样必须发送 repaymentId 并刷新
+  await click(page, '.toolbar.no-print', '有异议')
+  await waitUntil(() => hasText(page, null, 'GH-703'), { label: '有异议列表显示该归还单' })
+  const objectedCalls = mock.calls('GET', '/foray/procurement/repayment/page').length
+  await clickRowAction(page, 'GH-703', '撤回异议', { selector: '.el-table__body tr' })
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/objection/withdraw').length === 1, {
+    label: '列表撤回异议请求',
+  })
+  const withdrawPost = mock.calls('POST', '/foray/procurement/repayment/objection/withdraw')[0]
+  assert.deepEqual(withdrawPost.body, { repaymentId: 703 }, '撤回异议请求体发送 repaymentId')
+  assert.ok(!Object.prototype.hasOwnProperty.call(withdrawPost.body, 'id'), '撤回异议不再发送旧 id 字段')
+  await waitUntil(() => hasText(page, null, '异议已撤回。'), { label: '撤回成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/page').length > objectedCalls, {
+    label: '撤回后重载归还列表',
+  })
+  await waitUntil(() => hasText(page, null, '没有待确认/异议的归还单'), { label: '撤回单离开有异议筛选' })
+  assertNoPageErrors(page)
+})
+
+test('A37 归还异议与撤回：详情入口撤回 POST repaymentId，成功后重载详情并切换按钮', async () => {
+  const { mock, page } = h
+  const state = { row: repaymentRow({ id: 704, repaymentNo: 'GH-704', status: 'OBJECTED' }) }
+  registerRepaymentRoutes(mock, state)
+  mock.on('POST', '/foray/procurement/repayment/objection/withdraw', () => {
+    state.row.status = 'PENDING_CONFIRM'
+    return { data: {} }
+  })
+
+  await openAs(page, '/procurement?tab=advances&returnId=704')
+  await waitVisible(page, '.el-dialog', { includes: '归还详情' })
+  await waitUntil(() => hasText(page, '.el-dialog', 'GH-704'), { label: '归还详情内容' })
+  await waitUntil(() => hasText(page, '.el-dialog', '已提出异议，等待核对。'), { label: '详情显示异议状态' })
+  assert.ok(await hasAction(page, '.el-dialog', '撤回异议'), '异议详情显示撤回按钮')
+  const getCalls = mock.calls('GET', '/foray/procurement/repayment/get').length
+
+  await click(page, '.el-dialog', '撤回异议')
+  await waitUntil(() => mock.calls('POST', '/foray/procurement/repayment/objection/withdraw').length === 1, {
+    label: '详情撤回异议请求',
+  })
+  const withdrawPost = mock.calls('POST', '/foray/procurement/repayment/objection/withdraw')[0]
+  assert.deepEqual(withdrawPost.body, { repaymentId: 704 }, '详情撤回请求体发送 repaymentId')
+  await waitUntil(() => hasText(page, null, '异议已撤回。'), { label: '详情撤回成功提示' })
+  await waitUntil(() => mock.calls('GET', '/foray/procurement/repayment/get').length > getCalls, {
+    label: '撤回后重载归还详情',
+  })
+  await waitUntil(() => hasAction(page, '.el-dialog', '确认到账'), { label: '撤回后详情恢复确认按钮' })
+  assert.ok(!(await hasText(page, '.el-dialog', '已提出异议，等待核对。')), '撤回后详情不再显示异议提示')
   assertNoPageErrors(page)
 })

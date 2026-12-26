@@ -26,6 +26,13 @@ class NotifyDeepLinkUtilsTest {
         NotifyDeepLinkUtils.sanitize(process);
         assertEquals("PROCESS_INSTANCE", process.getBusinessType());
         assertEquals("proc-inst-1", process.getBusinessId());
+
+        // OA-28 资金归还通知：数字业务编号 + TODO 分类保留
+        NotifyMessageDO finance = message("TODO", "FINANCE_REPAYMENT", "128");
+        NotifyDeepLinkUtils.sanitize(finance);
+        assertEquals("TODO", finance.getCategory());
+        assertEquals("FINANCE_REPAYMENT", finance.getBusinessType());
+        assertEquals("128", finance.getBusinessId());
     }
 
     @Test
@@ -76,6 +83,12 @@ class NotifyDeepLinkUtilsTest {
         assertArrayEquals(new String[]{null, null}, NotifyDeepLinkUtils.sanitizeBusiness("REQUEST", "abc"));
         assertArrayEquals(new String[]{null, null}, NotifyDeepLinkUtils.sanitizeBusiness(null, "1"));
         assertArrayEquals(new String[]{null, null}, NotifyDeepLinkUtils.sanitizeBusiness("NOTICE", null));
+
+        // 资金归还深链只接受正整数编号，非法/前导 0 一律清空
+        assertArrayEquals(new String[]{"FINANCE_REPAYMENT", "128"},
+                NotifyDeepLinkUtils.sanitizeBusiness("FINANCE_REPAYMENT", "128"));
+        assertArrayEquals(new String[]{null, null}, NotifyDeepLinkUtils.sanitizeBusiness("FINANCE_REPAYMENT", "0128"));
+        assertArrayEquals(new String[]{null, null}, NotifyDeepLinkUtils.sanitizeBusiness("FINANCE_REPAYMENT", "1/../2"));
     }
 
     private static NotifyMessageDO message(String category, String businessType, String businessId) {

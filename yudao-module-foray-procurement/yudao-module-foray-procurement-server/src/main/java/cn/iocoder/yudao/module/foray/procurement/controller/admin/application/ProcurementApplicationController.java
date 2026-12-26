@@ -158,14 +158,6 @@ public class ProcurementApplicationController {
         return success(true);
     }
 
-    @PostMapping("/purchase")
-    @Operation(summary = "标记采购完成", description = "已审批 → 已采购；采购由维护 / 采购角色执行，故不再要求「本人」")
-    @PreAuthorize("@ss.hasPermission('foray:procurement:purchase')")
-    public CommonResult<Boolean> purchaseApplication(@Valid @RequestBody ProcurementApplicationUpdateStatusReqVO reqVO) {
-        applicationService.purchaseApplication(getLoginUserId(), reqVO.getId(), reqVO.getReason());
-        return success(true);
-    }
-
     @PostMapping("/close")
     @Operation(summary = "关闭采购申请", description = "已审批 / 已采购 → 已关闭")
     @PreAuthorize("@ss.hasPermission('foray:procurement:close')")

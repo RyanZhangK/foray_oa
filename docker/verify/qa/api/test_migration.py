@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Empty-database migration verification: init baseline -> UP x2 -> DOWN x2 -> UP.
 
-Covers both incremental migrations:
+Covers the incremental migrations:
   - sql/mysql/foray_procurement_reconcile.sql (audit table, menu 25710, maintenance role menus)
   - sql/mysql/foray_attendance_rule_grades.sql (grade columns/table, Chinese seed rules)
+  - sql/mysql/foray_attendance_week_team_menu.sql (menu 3043, no role grants, conflict handling)
 
 Verifies idempotency, rollback, Chinese text and amounts preserve the business rows.
 Uses a throw-away database in the isolated Compose MySQL; never touches the app DB.
@@ -89,13 +90,16 @@ def main():
         "DROP TABLE IF EXISTS foray_attendance_rule_target; "
         "ALTER TABLE foray_attendance_rule DROP COLUMN grade, DROP COLUMN applies_to, DROP COLUMN priority; "
         "ALTER TABLE foray_attendance_weekly_summary DROP COLUMN base_required_minutes_per_week; "
-        "DELETE FROM foray_attendance_rule WHERE id IN (2,3,4)", db=TMP_DB)
+        "DELETE FROM foray_attendance_rule WHERE id IN (2,3,4); "
+        "DELETE FROM system_role_menu WHERE menu_id=3043; "
+        "DELETE FROM system_menu WHERE id=3043", db=TMP_DB)
     log("rewound migrated objects to pre-migration baseline")
 
     # ---------- baseline ----------
     ck("baseline reconcile audit table absent", table_exists("foray_procurement_reconcile_audit") == "0")
     ck("baseline menu 25710 absent", tone("SELECT COUNT(*) FROM system_menu WHERE id=25710") == "0")
     ck("baseline maintenance write menus = 4", tone("SELECT COUNT(*) FROM system_role_menu WHERE role_id=25700 AND menu_id IN (25706,25707,25708,25709)") == "4")
+    ck("baseline menu 3043 absent", tone("SELECT COUNT(*) FROM system_menu WHERE id=3043") == "0")
 
     sql("INSERT INTO foray_procurement_application(application_no,season,category1,remark,total_amount,business_status,start_user_id,dept_id,dept_leader_user_id,process_instance_id,reason,creator,create_time,updater,update_time,deleted,tenant_id) "
         "VALUES ('2027-BZJ-9001','2027赛季','标准件','中文备注：轴承/垫片（隔离迁移测试）',1234.56,3,9001,100,1,'PI-MIG-1','中文原因','qa',NOW(),'qa',NOW(),0,1),"
@@ -174,6 +178,87 @@ def main():
     ck("procurement Chinese amount intact after attendance re-UP",
        tone("SELECT CONCAT(COUNT(*),'|',SUM(total_amount),'|',GROUP_CONCAT(remark ORDER BY id SEPARATOR ' | ')) FROM foray_procurement_application") == "2|1234.57|中文备注：轴承/垫片（隔离迁移测试） | 中文备注：步进电机 ¥0.01")
     log("attendance grade migration round-trip done")
+
+    # ---------- attendance week team menu (3043) ----------
+    menu_up, menu_down = sections(os.path.join(ROOT, "sql/mysql/foray_attendance_week_team_menu.sql"))
+
+    def menu_active():
+        return tone("SELECT COUNT(*) FROM system_menu WHERE id=3043 AND permission='foray:attendance:week:team:query' AND deleted=b'0'")
+
+    def menu_code_active():
+        return tone("SELECT COUNT(*) FROM system_menu WHERE permission='foray:attendance:week:team:query' AND deleted=b'0'")
+
+    def menu_grant_990001():
+        return tone("SELECT COUNT(*) FROM system_role_menu WHERE role_id=990001 AND menu_id=3043 AND deleted=b'0'")
+
+    def insert_menu(mid, name, permission, deleted="b'0'", creator="'system'"):
+        sql("INSERT INTO system_menu (id,name,permission,type,sort,parent_id,path,icon,component,component_name,"
+            "status,visible,keep_alive,always_show,creator,updater,deleted) VALUES "
+            "(%d,'%s','%s',3,4,3004,'','',NULL,NULL,0,b'1',b'1',b'1',%s,%s,%s)" % (mid, name, permission, creator, creator, deleted),
+            db=TMP_DB)
+
+    def insert_menu_grant():
+        sql("INSERT INTO system_role_menu(role_id,menu_id,creator,create_time,updater,update_time,deleted,tenant_id) "
+            "VALUES (990001,3043,'qa',NOW(),'qa',NOW(),b'0',1)", db=TMP_DB)
+
+    def expect_menu_up_failure(tag):
+        failed = False
+        try:
+            sql(menu_up, db=TMP_DB)
+        except RuntimeError as e:
+            failed = "45000" in str(e) or "Refusing" in str(e)
+        ck(tag + " explicit conflict rejected", failed)
+
+    sql(menu_up, db=TMP_DB)
+    ck("WEEK UP1 3043 exists once", menu_active() == "1" and menu_code_active() == "1")
+    ck("WEEK UP1 owner marker", tone("SELECT COUNT(*) FROM system_menu WHERE id=3043 AND creator='foray_attendance_week_team_menu_migration'") == "1")
+    ck("WEEK UP1 grants no role", tone("SELECT COUNT(*) FROM system_role_menu WHERE menu_id=3043") == "0")
+    sql(menu_up, db=TMP_DB)
+    ck("WEEK UP2 idempotent", menu_active() == "1" and tone("SELECT COUNT(*) FROM system_menu WHERE id=3043") == "1")
+    insert_menu_grant()
+    sql(menu_up, db=TMP_DB)
+    ck("WEEK UP3 preserves grant added after up", menu_grant_990001() == "1")
+    sql(menu_down, db=TMP_DB)
+    ck("WEEK DOWN1 removes owned menu and its grant",
+       tone("SELECT COUNT(*) FROM system_menu WHERE id=3043") == "0" and tone("SELECT COUNT(*) FROM system_role_menu WHERE menu_id=3043") == "0")
+    sql(menu_down, db=TMP_DB)
+    ck("WEEK DOWN2 idempotent", tone("SELECT COUNT(*) FROM system_menu WHERE id=3043") == "0")
+    sql(menu_up, db=TMP_DB)
+    ck("WEEK UP after DOWN restores without grants", menu_active() == "1" and tone("SELECT COUNT(*) FROM system_role_menu WHERE menu_id=3043") == "0")
+
+    # Pre-existing init menu/grants must survive UP (no-op) and DOWN (no-op).
+    sql("DELETE FROM system_role_menu WHERE menu_id=3043; DELETE FROM system_menu WHERE id=3043", db=TMP_DB)
+    insert_menu(3043, "预存全队周结算查看", "foray:attendance:week:team:query")
+    insert_menu_grant()
+    sql(menu_up, db=TMP_DB)
+    ck("WEEK pre-existing menu preserved on UP",
+       menu_active() == "1" and tone("SELECT COUNT(*) FROM system_menu WHERE id=3043 AND creator='system'") == "1" and menu_grant_990001() == "1")
+    sql(menu_down, db=TMP_DB)
+    ck("WEEK DOWN keeps pre-existing menu and grant",
+       menu_active() == "1" and tone("SELECT COUNT(*) FROM system_menu WHERE id=3043 AND creator='system'") == "1" and menu_grant_990001() == "1")
+    sql("DELETE FROM system_role_menu WHERE menu_id=3043; DELETE FROM system_menu WHERE id=3043", db=TMP_DB)
+
+    # Conflict: id 3043 occupied by another active permission.
+    insert_menu(3043, "被占用的权限位", "foray:attendance:week:team:other")
+    expect_menu_up_failure("WEEK conflicting permission at 3043")
+    ck("WEEK conflicting permission row untouched", tone("SELECT COUNT(*) FROM system_menu WHERE id=3043 AND permission='foray:attendance:week:team:other' AND deleted=b'0'") == "1")
+    sql("DELETE FROM system_menu WHERE id=3043", db=TMP_DB)
+
+    # Conflict: id 3043 soft-deleted with the expected permission.
+    insert_menu(3043, "已删除的同权限行", "foray:attendance:week:team:query", deleted="b'1'")
+    expect_menu_up_failure("WEEK soft-deleted 3043")
+    ck("WEEK soft-deleted row untouched", tone("SELECT COUNT(*) FROM system_menu WHERE id=3043 AND deleted=b'1'") == "1")
+    sql("DELETE FROM system_menu WHERE id=3043", db=TMP_DB)
+
+    # Conflict: the same permission code already exists under another active menu.
+    insert_menu(3999, "其它菜单的同权限码", "foray:attendance:week:team:query")
+    expect_menu_up_failure("WEEK duplicate permission under another menu")
+    ck("WEEK duplicate code not used to create 3043", tone("SELECT COUNT(*) FROM system_menu WHERE id=3043") == "0" and menu_code_active() == "1")
+    sql("DELETE FROM system_menu WHERE id=3999", db=TMP_DB)
+
+    sql(menu_up, db=TMP_DB)
+    ck("WEEK final UP after conflicts", menu_active() == "1" and menu_code_active() == "1")
+    log("attendance week team menu migration round-trip done")
 
     log("MIGRATION_OK")
     save_results("results_migration.json")

@@ -34,7 +34,7 @@ export type PunchType = 1 | 2
 export type PunchStatus = 0 | 1
 /** 打卡来源：1 Web / 2 移动端 / 3 更正 / 4 导入 */
 export type PunchSource = 1 | 2 | 3 | 4
-/** 请假类型：1 事假 / 2 病假 / 3 公假 / 4 其他（foray_attendance_leave.leave_kind） */
+/** 请假类型：1 事假 / 2 病假 / 3 公出 / 4 其他（foray_attendance_leave.leave_kind） */
 export type LeaveKind = 1 | 2 | 3 | 4
 /** 结算来源：1 定时任务 / 2 手动（weekly_summary.settlement_source） */
 export type SettlementSource = 1 | 2
@@ -42,7 +42,7 @@ export type SettlementSource = 1 | 2
 export const LEAVE_KIND_LABEL: Record<LeaveKind, string> = {
   1: '事假',
   2: '病假',
-  3: '公假',
+  3: '公出',
   4: '其他',
 }
 
@@ -431,4 +431,230 @@ export function deleteRuleApi(id: number) {
 /** 效果预览：weekStart `yyyy-MM-dd`，不传 = 本周；返回的是归一化到周一的周 */
 export function getRuleEffectPreviewApi(weekStart: string) {
   return get<EffectPreviewVO>('/foray/attendance/rule/effect-preview', { weekStart })
+}
+
+/* -------------------------------------------------------------------------- */
+/* 热力图与日详情（A2 契约 §6 / §2 / §4）                                      */
+/* -------------------------------------------------------------------------- */
+
+/** 日状态：与后端 ForayAttendanceHeatmapService.dayMetrics 的枚举一致 */
+export type HeatmapStatus =
+  | 'PRESENT'
+  | 'LEAVE'
+  | 'EXCEPTION'
+  | 'REST_DAY'
+  | 'NO_DATA'
+  | 'NOT_JOINED'
+  | 'LEFT'
+  | 'FUTURE'
+
+/** 日数据来源：SETTLED=可用周快照，REALTIME=实时计算，NONE=掩码日/无数据 */
+export type HeatmapDataSource = 'SETTLED' | 'REALTIME' | 'NONE'
+
+/** 成员身份（契约 §3.3）：status 按 today 判定；joinedAt/leftAt 为成员业务日期 */
+export interface HeatmapMembership {
+  status: 'ACTIVE' | 'LEFT' | 'NOT_JOINED' | 'UNKNOWN'
+  joinedAt: string | null
+  leftAt: string | null
+  source: 'AUDIT' | 'CURRENT_ONLY' | 'UNAVAILABLE'
+}
+
+/** 因快照不可用而降级的已结束周（契约 §2.4） */
+export interface HeatmapDegradedWeek {
+  weekStartDate: string
+  reason: string
+  calculationVersion?: number | null
+  settledWorkedMinutes?: number | null
+  realtimeEffectiveSeconds?: number | null
+}
+
+/** 数据质量：降级周 + 当前实时值与已结算快照不一致的日期（契约 §2.4） */
+export interface HeatmapDataQuality {
+  degradedWeeks: HeatmapDegradedWeek[]
+  realtimeDiffDates: string[]
+}
+
+export interface HeatmapSummary {
+  attendanceDays: number
+  effectiveSeconds: number
+  effectiveMinutes: number
+  actualMinutes: number
+  currentStreak: number
+  currentStreakEndDate: string | null
+  longestStreak: number
+  averageDailyMinutes: number
+  qualifiedWeeks: number
+  settledWeeks: number
+  unsettledWeeks: number
+  unfinishedWeeks: number
+  leaveDays: number
+  /** 今天所在自然月 yyyy-MM；月统计基于 [本月1日, today]，与所选范围无关 */
+  month: string
+  monthAttendanceDays: number
+  monthEffectiveSeconds: number
+  monthEffectiveMinutes: number
+}
+
+export interface HeatmapDayItem {
+  date: string
+  /** 1–7 = 周一…周日 */
+  weekday: number
+  actualMinutes: number
+  effectiveMinutes: number
+  effectiveSeconds: number
+  /** 0=0 分钟，1=1–119，2=120–239，3=240–359，4=≥360 */
+  level: 0 | 1 | 2 | 3 | 4
+  punchCount: number
+  status: HeatmapStatus
+  hasLeave: boolean
+  hasCorrection: boolean
+  hasException: boolean
+  restDay: boolean
+  settled: boolean
+  dataSource: HeatmapDataSource
+  firstCheckInAt: string | null
+  lastCheckOutAt: string | null
+  realtimeEffectiveSeconds: number | null
+  /** 仅 SETTLED 日有值：当前实时计算结果是否等于快照 */
+  reconciled: boolean | null
+}
+
+export interface HeatmapRespVO {
+  startDate: string
+  endDate: string
+  today: string
+  timezone: string
+  userId: number
+  dataSource: HeatmapDataSource
+  membership: HeatmapMembership
+  dataQuality: HeatmapDataQuality
+  summary: HeatmapSummary
+  days: HeatmapDayItem[]
+}
+
+/** 日详情里目标周的信息（契约 §4.2） */
+export interface HeatmapWeekInfo {
+  weekStartDate: string
+  weekEndDate: string
+  settled: boolean
+  dataSource: 'SETTLED' | 'REALTIME'
+  calculationVersion: number | null
+  settledAt: string | null
+}
+
+export interface HeatmapPunch {
+  id: number
+  punchTime: string
+  punchType: PunchType
+  source: PunchSource
+  /** 0 正常 / 1 已作废（日详情返回全部状态） */
+  status: PunchStatus
+  correctedFromId: number | null
+  correctionNote: string | null
+}
+
+export interface HeatmapSession {
+  checkInAt: string | null
+  checkOutAt: string | null
+  state: 'VALID' | 'OPEN' | 'ORPHAN' | 'INVALID'
+  durationSeconds: number
+  startAt: string | null
+  endAt: string | null
+  attributedSeconds: number
+}
+
+export interface HeatmapLeave {
+  id: number
+  leaveDate: string
+  leaveKind: number
+  reason: string | null
+}
+
+export interface HeatmapCorrection {
+  id: number
+  punchTime: string
+  punchType: PunchType
+  /** PENDING / APPROVED / REJECTED / CANCELED（后端为字符串） */
+  status: string
+  reason: string | null
+  originalPunchId: number | null
+  createdAt: string | null
+}
+
+export interface HeatmapExceptionEntry {
+  type: 'MISSING_CHECKOUT' | 'ORPHAN_CHECK_OUT'
+  counted: boolean
+  checkInAt?: string | null
+  checkOutAt?: string | null
+}
+
+export interface HeatmapExceptionRef {
+  type: string
+  handleType: 'CORRECTION'
+  refId: number | null
+}
+
+export interface HeatmapDayRespVO {
+  userId: number
+  date: string
+  weekday: number
+  today: string
+  timezone: string
+  status: HeatmapStatus
+  dataSource: HeatmapDataSource
+  level: 0 | 1 | 2 | 3 | 4
+  calculationVersion: number | null
+  actualMinutes: number
+  effectiveMinutes: number
+  effectiveSeconds: number
+  realtimeEffectiveSeconds: number | null
+  reconciled: boolean | null
+  punchCount: number
+  hasLeave: boolean
+  hasCorrection: boolean
+  hasException: boolean
+  restDay: boolean
+  settled: boolean
+  firstCheckInAt: string | null
+  lastCheckOutAt: string | null
+  week: HeatmapWeekInfo
+  membership: HeatmapMembership
+  punches: HeatmapPunch[]
+  sessions: HeatmapSession[]
+  leaves: HeatmapLeave[]
+  corrections: HeatmapCorrection[]
+  exceptions: HeatmapExceptionEntry[]
+  /** 异常处理入口：refId 为当日 PENDING 补卡的 id；无计入异常时为 null */
+  exception: HeatmapExceptionRef | null
+}
+
+/** 成员选择器项（仅身份/组织，不含任何工时字段；不提供排名） */
+export interface HeatmapMember {
+  userId: number
+  nickname: string
+  deptId: number | null
+  deptName: string | null
+  /** 0 启用 / 1 停用（含已离队，供查看历史） */
+  userStatus: number
+  self: boolean
+}
+
+/** 本人热力图；不传日期 = 后端默认近 365 天；startDate/endDate 必须成对 */
+export function getMyHeatmapApi(params: { startDate?: string; endDate?: string } = {}) {
+  return get<HeatmapRespVO>('/foray/attendance/heatmap/my', params)
+}
+
+/** 指定成员热力图（本人视图同样可用，但服务端仍按权限与组织范围校验） */
+export function getUserHeatmapApi(params: { userId: number; startDate?: string; endDate?: string }) {
+  return get<HeatmapRespVO>('/foray/attendance/heatmap/user', params)
+}
+
+/** 日详情：userId 缺省 = 当前登录人 */
+export function getHeatmapDayApi(params: { date: string; userId?: number }) {
+  return get<HeatmapDayRespVO>('/foray/attendance/day/detail', params)
+}
+
+/** 成员选择器可选对象：服务端已按「考勤能力 ∩ 组织范围」过滤，仅本人时只返回自己 */
+export function getHeatmapMembersApi() {
+  return get<HeatmapMember[]>('/foray/attendance/heatmap/members')
 }

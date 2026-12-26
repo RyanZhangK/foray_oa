@@ -182,15 +182,44 @@ public final class ForayAttendanceCalculator {
         if (fromExclusive == null || toExclusive == null) {
             throw new IllegalArgumentException("配对范围不能为空");
         }
-        List<ForayAttendancePunchEvent> sorted = new ArrayList<>();
+        List<ForayAttendancePunchEvent> scoped = new ArrayList<>();
         if (punches != null) {
             for (ForayAttendancePunchEvent event : punches) {
                 if (event != null
                         && !event.time().isBefore(fromExclusive) && event.time().isBefore(toExclusive)) {
-                    sorted.add(event);
+                    scoped.add(event);
                 }
             }
         }
+        return pairEvents(scoped);
+    }
+
+    /**
+     * 把一批打卡事件一次性配对成会话，<b>不按任何时间窗口裁剪</b>。
+     *
+     * <p>这是「先配对、再按自然日切分」的统一入口：跨周闭合的会话（例如周五 23:00 签到、周一 01:00 签退）
+     * 必须先完整配对，才能把每一段真实时长切到它所属的自然日。按周裁剪后再配对会把跨周的签退丢掉，
+     * 造成该周少计、下一周把签退当成游离签退。
+     *
+     * <p>事件可乱序；null 元素忽略；重复签到保留最早一条；游离签退与未闭合的签到仍按原规则产出异常行。
+     *
+     * @param punches 参与配对的全部打卡事件（含周界外的边界打卡）
+     * @return 会话列表，按签到时刻升序
+     */
+    public static List<ForayAttendancePunchRow> pairAll(List<ForayAttendancePunchEvent> punches) {
+        List<ForayAttendancePunchEvent> events = new ArrayList<>();
+        if (punches != null) {
+            for (ForayAttendancePunchEvent event : punches) {
+                if (event != null) {
+                    events.add(event);
+                }
+            }
+        }
+        return pairEvents(events);
+    }
+
+    private static List<ForayAttendancePunchRow> pairEvents(List<ForayAttendancePunchEvent> events) {
+        List<ForayAttendancePunchEvent> sorted = new ArrayList<>(events);
         sorted.sort(Comparator.comparing(ForayAttendancePunchEvent::time)
                 .thenComparing(event -> Objects.requireNonNullElse(event.id(), 0L)));
 
@@ -338,6 +367,54 @@ public final class ForayAttendanceCalculator {
                     openCount, firstIn.get(day), lastOut.get(day)));
         }
         return rows;
+    }
+
+    // ==================== 按日期范围筛选会话 ====================
+
+    /**
+     * 选出与日期范围 {@code [fromDateInclusive, toDateExclusive)} 有交集的会话。
+     *
+     * <p>判定的是「会话按自然日切分后是否落在这个范围」：跨日会话即使签到在范围之前，
+     * 只要有一天切在范围内就会被选中；未闭合 / 游离签退 / 倒挂等异常行按其锚定日期判断，
+     * 保证逐日视图仍能看到落在当天的异常事实。
+     *
+     * @param sessions        已配对的会话（可乱序）
+     * @param fromDateInclusive 起始日期（含）
+     * @param toDateExclusive   结束日期（不含）
+     * @return 命中的会话（保持入参顺序）
+     */
+    public static List<ForayAttendancePunchRow> sessionsTouching(List<ForayAttendancePunchRow> sessions,
+                                                                 LocalDate fromDateInclusive,
+                                                                 LocalDate toDateExclusive) {
+        if (fromDateInclusive == null || toDateExclusive == null) {
+            throw new IllegalArgumentException("筛选范围不能为空");
+        }
+        List<ForayAttendancePunchRow> result = new ArrayList<>();
+        if (sessions == null) {
+            return result;
+        }
+        for (ForayAttendancePunchRow session : sessions) {
+            if (session == null) {
+                continue;
+            }
+            if (!session.isValidSession()) {
+                LocalDate anchor = session.anchorDay();
+                if (!anchor.isBefore(fromDateInclusive) && anchor.isBefore(toDateExclusive)) {
+                    result.add(session);
+                }
+                continue;
+            }
+            for (LocalDate day : splitByDay(session).keySet()) {
+                if (!day.isBefore(fromDateInclusive) && day.isBefore(toDateExclusive)) {
+                    result.add(session);
+                    break;
+                }
+            }
+        }
+        result.sort(Comparator.comparing(ForayAttendancePunchRow::anchorDay)
+                .thenComparing(row -> row.checkInAt() == null ? row.checkOutAt() : row.checkInAt())
+                .thenComparing(row -> row.checkOutAt() == null ? row.checkInAt() : row.checkOutAt()));
+        return result;
     }
 
     // ==================== 周结算主函数 ====================

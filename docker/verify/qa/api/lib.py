@@ -160,12 +160,14 @@ def dbvals(q, db=None):
     out = sql(q, db)
     return [line.split("\t") for line in out.split("\n")] if out else []
 
-def call(method, path, token=None, params=None, body=None, raw=False, files=None, timeout=60):
+def call(method, path, token=None, params=None, body=None, raw=False, files=None, timeout=60, *, idem=None):
     url = BASE + path
     if params:
         url += "?" + urllib.parse.urlencode(params, doseq=True)
     data = None
     headers = {"tenant-id": "1"}
+    if idem is not None:
+        headers["Idempotency-Key"] = idem
     if token:
         headers["Authorization"] = "Bearer " + token
     if body is not None:

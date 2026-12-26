@@ -104,8 +104,10 @@ $z-sidebar: var(--z-sidebar);
 $z-overlay: var(--z-overlay);
 
 // 断点：唯一一处不是 var() 的量 —— sass 的 @media 不能读 CSS 变量。
-// 三档取自 design-tokens.css（改那边记得同步这里，grep 变量名就能找到）：
-//   --layout-bento-compact-breakpoint 1024px · --layout-bento-breakpoint-wide 1280px · -mid 768px
-$bp-compact: 1024px; // 日程页周视图（-layout-bento-compact-breakpoint）
-$bp-wide: 1280px; // Bento 四列下限（-layout-bento-breakpoint-wide）
-$bp-mobile: 768px; // Bento 两列下限 / 手机单列（-layout-bento-breakpoint-mid）
+// 四档取自 A3 §3.3（改 design-tokens.css 时记得同步这里）：
+//   手机 <768 · 平板 768–1023 · 普通桌面 1024–1439 · 宽屏 ≥1440
+$bp-mobile: 768px; // 手机单列 / Bento 两列下限（-layout-bento-breakpoint-mid）
+$bp-tablet: 768px; // 平板起点（与 mobile 同值，按语义命名）
+$bp-compact: 1024px; // 普通桌面 / 抽屉边界（-layout-bento-compact-breakpoint）
+$bp-desktop: 1024px; // 桌面起点（按语义命名）
+$bp-wide: 1440px; // Bento 四列下限（-layout-bento-breakpoint-wide）

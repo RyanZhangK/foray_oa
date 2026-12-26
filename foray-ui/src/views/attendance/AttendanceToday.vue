@@ -119,7 +119,7 @@ async function doPunch() {
     } else {
       ElMessage({
         type: 'success',
-        message: `演示模式：${type}没有写进数据库。接上后端后这里会真的打卡。`,
+        message: `演示模式：${type}没有保存。离开演示模式后这里会真实打卡。`,
         duration: 2800,
       })
     }

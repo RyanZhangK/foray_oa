@@ -16,6 +16,7 @@ import cn.iocoder.yudao.module.system.dal.mysql.permission.RoleMenuMapper;
 import cn.iocoder.yudao.module.system.dal.mysql.permission.UserRoleMapper;
 import cn.iocoder.yudao.module.system.dal.redis.RedisKeyConstants;
 import cn.iocoder.yudao.module.system.enums.permission.DataScopeEnum;
+import cn.iocoder.yudao.module.system.enums.permission.RoleCodeEnum;
 import cn.iocoder.yudao.module.system.service.dept.DeptService;
 import cn.iocoder.yudao.module.system.service.user.AdminUserService;
 import com.baomidou.dynamic.datasource.annotation.DSTransactional;
@@ -26,6 +27,7 @@ import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import jakarta.annotation.Resource;
@@ -283,7 +285,51 @@ public class PermissionServiceImpl implements PermissionService {
             result.setSelf(true);
             return result;
         }
+        fillDeptDataPermission(userId, roles, result);
+        return result;
+    }
 
+    @Override
+    @DataPermission(enable = false) // 关闭数据权限，不然就会出现递归获取数据权限的问题
+    public DeptDataPermissionRespDTO getDeptDataPermissionByPermission(Long userId, String permission) {
+        DeptDataPermissionRespDTO result = new DeptDataPermissionRespDTO();
+        if (!StringUtils.hasText(permission)) {
+            result.setSelf(true);
+            return result;
+        }
+        // 1. 用户启用的角色
+        List<RoleDO> roles = getEnableUserRoleListByUserIdFromCache(userId);
+        if (CollUtil.isEmpty(roles)) {
+            result.setSelf(true);
+            return result;
+        }
+        // 2. 仅保留「授予该权限」的角色：超管角色视为授予；其余角色需通过权限菜单与角色菜单的交集命中
+        List<Long> menuIds = menuService.getMenuIdListByPermissionFromCache(permission);
+        Set<Long> grantedRoleIds = new HashSet<>();
+        if (CollUtil.isNotEmpty(menuIds)) {
+            for (Long menuId : menuIds) {
+                grantedRoleIds.addAll(getSelf().getMenuRoleIdListByMenuIdFromCache(menuId));
+            }
+        }
+        List<RoleDO> grantedRoles = new ArrayList<>();
+        for (RoleDO role : roles) {
+            if (RoleCodeEnum.isSuperAdmin(role.getCode()) || grantedRoleIds.contains(role.getId())) {
+                grantedRoles.add(role);
+            }
+        }
+        if (grantedRoles.isEmpty()) {
+            result.setSelf(true);
+            return result;
+        }
+        // 3. 只对命中角色按现有数据范围规则取并集
+        fillDeptDataPermission(userId, grantedRoles, result);
+        return result;
+    }
+
+    /**
+     * 按给定角色集合计算数据范围并写回 result（不判断空角色，调用方负责）。
+     */
+    private void fillDeptDataPermission(Long userId, List<RoleDO> roles, DeptDataPermissionRespDTO result) {
         // 获得用户的部门编号的缓存，通过 Guava 的 Suppliers 惰性求值，即有且仅有第一次发起 DB 的查询
         Supplier<Long> userDeptId = Suppliers.memoize(() -> userService.getUser(userId).getDeptId());
         // 遍历每个角色，计算
@@ -330,7 +376,6 @@ public class PermissionServiceImpl implements PermissionService {
             // 未知情况，error log 即可
             log.error("[getDeptDataPermission][LoginUser({}) role({}) 无法处理]", userId, toJsonString(result));
         }
-        return result;
     }
 
     /**

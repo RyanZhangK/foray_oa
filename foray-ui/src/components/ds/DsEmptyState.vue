@@ -155,6 +155,8 @@ const emit = defineEmits<{ action: [] }>()
 
 .empty__action {
   flex: none;
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .empty--block .empty__text {

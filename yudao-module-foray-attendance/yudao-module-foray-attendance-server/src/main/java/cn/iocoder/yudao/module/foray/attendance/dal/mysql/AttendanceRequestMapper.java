@@ -55,6 +55,20 @@ public interface AttendanceRequestMapper extends BaseMapperX<AttendanceRequestDO
     }
 
     /**
+     * 取某用户某类型、punchTime 落在给定区间的全部申请（不按状态下滤），用于单日详情的补卡记录。
+     */
+    default List<AttendanceRequestDO> selectListByUserIdAndTypeAndPunchTimeRange(Long userId, String type,
+                                                                                java.time.LocalDateTime fromInclusive,
+                                                                                java.time.LocalDateTime toExclusive) {
+        return selectList(new LambdaQueryWrapperX<AttendanceRequestDO>()
+                .eq(AttendanceRequestDO::getUserId, userId)
+                .eq(AttendanceRequestDO::getType, type)
+                .ge(AttendanceRequestDO::getPunchTime, fromInclusive)
+                .lt(AttendanceRequestDO::getPunchTime, toExclusive)
+                .orderByAsc(AttendanceRequestDO::getId));
+    }
+
+    /**
      * 本人申请分页（强制按登录人过滤）。
      */
     default PageResult<AttendanceRequestDO> selectPageByUserId(Long userId, AttendanceRequestPageReqVO reqVO) {

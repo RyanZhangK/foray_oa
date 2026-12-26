@@ -11,7 +11,7 @@
  *
  * 浮层视觉沿用主题层对 el-drawer 的定义（毛玻璃 + 一线描边），这里只管内容。
  */
-import { computed } from 'vue'
+import { computed, onBeforeUnmount } from 'vue'
 import { DsStatusTag, procurementToneOf } from '@/components/ds'
 import type { ProcurementInvoiceType, ProcurementInvoiceVO } from '@/api/procurement'
 import { formatAmount, formatDateTime, toDate } from '@/utils/format'
@@ -31,8 +31,10 @@ const props = withDefaults(
     nickname?: (id?: number) => string
     /** 动作进行中（按钮禁用，防重复提交） */
     busy?: boolean
+    /** 是否有实际采购登记权限；没有权限时不显示采购入口 */
+    purchaseAllowed?: boolean
   }>(),
-  { trail: () => [], trailLoading: false, trailError: '', nickname: () => () => '—', busy: false },
+  { trail: () => [], trailLoading: false, trailError: '', nickname: () => () => '—', busy: false, purchaseAllowed: true },
 )
 
 const emit = defineEmits<{
@@ -66,7 +68,10 @@ const visible = computed({
 
 const tone = computed(() => procurementToneOf(props.record?.businessStatus))
 const statusText = computed(() => (props.record ? statusSentence(props.record) : ''))
-const actions = computed(() => (props.record ? actionsOf(props.record) : []))
+const actions = computed(() => {
+  if (!props.record) return []
+  return actionsOf(props.record).filter((action) => action.key !== 'purchase' || props.purchaseAllowed)
+})
 const items = computed(() => props.record?.items ?? [])
 const invoices = computed<ProcurementInvoiceVO[]>(() => props.record?.invoices ?? [])
 const detailTotal = computed(() => (props.record ? totalOf(props.record) : 0))
@@ -128,6 +133,29 @@ const trailEmptyText = computed(() => {
 function onAction(action: ProcurementAction) {
   emit('action', action.key)
 }
+
+/**
+ * 打印采购申请单：抽屉挂在 body 的 .el-overlay 下，print.css 默认隐藏所有浮层；
+ * 这里仅在本次打印期间给 html 加标记，让打印稿只留下当前单据。
+ */
+function printDetail() {
+  if (!props.record) return
+  document.documentElement.classList.add('print-detail')
+  const cleanup = () => {
+    document.documentElement.classList.remove('print-detail')
+    window.removeEventListener('afterprint', cleanup)
+  }
+  window.addEventListener('afterprint', cleanup)
+  try {
+    window.print()
+  } finally {
+    cleanup()
+  }
+}
+
+onBeforeUnmount(() => {
+  document.documentElement.classList.remove('print-detail')
+})
 </script>
 
 <template>
@@ -139,11 +167,16 @@ function onAction(action: ProcurementAction) {
     class="pdetail"
     direction="rtl"
   >
-    <div v-if="record" class="pdetail__body">
+    <div v-if="record" class="pdetail__body print-area">
+      <div class="print-only pdetail__print-head">
+        <h1>采购申请单</h1>
+        <p>打印时间：{{ formatDateTime(new Date()) }}；金额单位：元</p>
+      </div>
       <header class="pdetail__head">
         <div class="pdetail__row">
           <DsStatusTag :tone="tone.tone" :label="tone.label" size="sm" />
           <span class="pdetail__season">{{ record.season || '未填季节' }}</span>
+          <el-button class="pdetail__print-btn no-print" size="small" @click="printDetail">打印申请单</el-button>
         </div>
         <h2 class="pdetail__title">{{ record.applicationNo }}</h2>
         <p class="pdetail__sentence">{{ statusText }}</p>
@@ -163,6 +196,7 @@ function onAction(action: ProcurementAction) {
             :class="{ 'ds-btn--signal': index === 0 && !action.danger }"
             :type="action.danger ? 'danger' : index === 0 ? 'primary' : undefined"
             :disabled="busy"
+            :data-testid="action.key === 'purchase' ? 'purchase-register-action' : undefined"
             @click="onAction(action)"
           >
             {{ action.label }}
@@ -288,6 +322,25 @@ function onAction(action: ProcurementAction) {
 </template>
 
 <style scoped lang="scss">
+.pdetail__print-head {
+  margin-bottom: var(--space-3);
+}
+
+.pdetail__print-head h1 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.pdetail__print-head p {
+  margin: 0;
+  font-size: 11px;
+  color: #333;
+}
+
+.pdetail__print-btn {
+  margin-left: auto;
+}
+
 .pdetail__body {
   display: flex;
   flex-direction: column;
@@ -631,5 +684,58 @@ function onAction(action: ProcurementAction) {
   justify-content: flex-end;
   padding-top: var(--space-3);
   border-top: 1px solid var(--color-line);
+}
+
+@media print {
+  /* 只打印当前申请单抽屉，而不是整页列表/看板 */
+  :global(html.print-detail .shell),
+  :global(html.print-detail .shell__atmos),
+  :global(html.print-detail .topbar) {
+    display: none !important;
+  }
+
+  :global(html.print-detail .el-overlay) {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  :global(html.print-detail .el-drawer.pdetail) {
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  :global(html.print-detail .el-drawer.pdetail .el-drawer__body) {
+    height: auto !important;
+    max-height: none !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .pdetail__body {
+    gap: 10px;
+    padding: 0;
+    overflow: visible;
+  }
+
+  .pdetail__head {
+    padding-bottom: 8px;
+  }
+
+  .pdetail__section {
+    break-inside: avoid;
+  }
+
+  .pdetail__sentence,
+  .pdetail__key,
+  .pdetail__muted {
+    color: #333 !important;
+  }
 }
 </style>

@@ -129,17 +129,24 @@ done
 基础建表/种子脚本可重复执行（`CREATE TABLE IF NOT EXISTS` / `INSERT IGNORE`），重复导入无副作用。
 表结构约定与增量迁移写法见 [`sql/mysql/README.md`](sql/mysql/README.md)。
 
-**增量迁移** `sql/mysql/foray_attendance_rule_grades.sql` 末尾带 `-- DOWN` 回滚段，
-**不能把整个文件直接重定向进 mysql**（否则会把刚执行的 UP 又撤掉）。只执行 UP 段：
+**增量迁移** `sql/mysql/foray_attendance_rule_grades.sql`、`sql/mysql/foray_attendance_week_team_menu.sql`
+末尾带 `-- DOWN` 回滚段，**不能把整个文件直接重定向进 mysql**（否则会把刚执行的 UP 又撤掉）。只执行 UP 段：
 
 ```bash
-sed '/^-- DOWN/,$d' sql/mysql/foray_attendance_rule_grades.sql | \
-  mysql --default-character-set=utf8mb4 -uroot -p foray_oa
+for f in sql/mysql/foray_attendance_rule_grades.sql sql/mysql/foray_attendance_week_team_menu.sql; do
+  sed '/^-- DOWN/,$d' "$f" | mysql --default-character-set=utf8mb4 -uroot -p foray_oa
+done
 ```
 
+`foray_attendance_week_team_menu.sql` 只为旧库补 3043（`foray:attendance:week:team:query`）权限定义，
+不授予任何角色、不触碰 25710；已存在同权限有效行时跳过并保留原行与授权，若 3043 被占用为其它权限/已删除
+或同权限码已在其它有效菜单下，脚本会显式报错中止（`SIGNAL 45000`），需人工核对后重跑。
+DOWN 只删除本迁移创建（`creator='foray_attendance_week_team_menu_migration'`）的 3043 及其关联，
+预存菜单（`creator='system'`）和全部授权无损。
+
 需要回滚时单独切出 `-- DOWN` 段并确认其中步骤；完整的 UP → DOWN → 再 UP、失败回滚与恢复演练见
-[`docs/release-verification.md`](docs/release-verification.md)。新库的基础建表已包含这三列与新表，
-迁移脚本再次执行是幂等的（补示例档位种子）。
+[`docs/release-verification.md`](docs/release-verification.md)。新库的基础建表已包含三列、新表与 3043 菜单；
+两个迁移脚本再次执行都是幂等的（补示例档位种子/补缺失 3043）。
 
 ### 2. 后端
 
@@ -158,8 +165,18 @@ java -jar foray-server/target/foray-server.jar --spring.profiles.active=local
 - 接口文档（knife4j）：`http://127.0.0.1:48080/doc.html`
 - 本地默认配置在 `foray-server/src/main/resources/application-local.yaml`：
   MySQL `127.0.0.1:3306/foray_oa`、Redis `127.0.0.1:6379`、`mock-enable: true`。
-  **若本机 MySQL 口令不是 `123456`，请改这个文件，或另建 `application-local.local.yaml` 覆盖**
+  数据库/Redis 口令分别由 `FORAY_DB_PASSWORD` / `FORAY_REDIS_PASSWORD` 注入（本机无口令时可留空），
+  不要再把弱口令写进配置文件；也可另建未跟踪的 `application-local.local.yaml` 覆盖
   （`*.local.*` 已在 `.gitignore` 里，不会误提交）。
+- 本地启动前必须提供合法的加密密钥；新库可用一次性随机值，连接已有库时须与库中密文匹配：
+
+```bash
+FORAY_ENCRYPTOR_PASSWORD="$(openssl rand -hex 16)" \
+  java -jar foray-server/target/foray-server.jar --spring.profiles.active=local
+```
+
+  启动校验会拒绝空值、`change-me`/`change_me` 占位和非 16/24/32 字节值（不输出密钥）；
+  `FORAY_XXL_JOB_ACCESS_TOKEN` 仅在 `FORAY_XXL_JOB_ENABLED=true` 时校验。
 
 ### 3. 前端
 
@@ -251,8 +268,8 @@ docker compose up -d --build
   `00-yudao-schema.sql` 由上面的脚本从固定 commit 下载并校验 SHA256，是本地生成文件，不入库；
   没有它 MySQL 会在种子引用 `system_menu` 等表时失败。执行顺序与约束见
   [`docker/mysql/init/README.md`](docker/mysql/init/README.md)。
-- 增量迁移 `foray_attendance_rule_grades.sql` **不放进 initdb**（它带 DOWN 段）；新库基础表已含
-  对应列与表，需要补示例档位时按上一节只执行 UP 段。
+- 增量迁移 `foray_attendance_rule_grades.sql` 与 `foray_attendance_week_team_menu.sql` **都不放进 initdb**
+  （都带 DOWN 段）；新库基础表已含对应列、表与 3043 菜单，旧库升级时按上一节只执行 UP 段。
 - 后端容器用 `nas` profile（`SPRING_PROFILES_ACTIVE=nas` 可覆盖），所有连接参数走环境变量
   （`FORAY_DB_*` / `FORAY_REDIS_*`）；mock 登录在 compose 中**固定关闭**，容器内不读取
   `FORAY_SECURITY_MOCK_ENABLE=true`；日志挂在宿主 `./logs`。
@@ -285,6 +302,8 @@ java -jar foray-server/target/foray-server.jar --spring.profiles.active=nas
 | `FORAY_DB_NAME` | `foray_oa` | 库名 |
 | `FORAY_DB_USERNAME` / `FORAY_DB_PASSWORD` | `foray` / 空 | 数据库账号；compose 注入给后端 |
 | `FORAY_REDIS_PASSWORD` | 空 | Redis 口令；基础模板非空时启用 requirepass，留空仅限本机/内网调试；NAS 覆盖层强制要求 |
+| `FORAY_ENCRYPTOR_PASSWORD` | 必填 | MyBatis 加密字段 AES 密钥；非空、非占位，UTF-8 字节长度 16/24/32；须与库中既有密文匹配，轮换前先重写密文 |
+| `FORAY_XXL_JOB_ACCESS_TOKEN` | 空（仅禁用时） | XXL-Job 通讯令牌；`FORAY_XXL_JOB_ENABLED=true` 时必填，拒绝空值、示例占位与上游历史公开默认值 |
 | `FORAY_XXL_JOB_ENABLED` | `false` | XXL-Job 调度中心；默认关闭 |
 | `FORAY_IN_PROCESS_JOB_ENABLED` | `true` | 进程内调度器（提醒与周结算） |
 | `FORAY_DEPLOY_ROOT` | 仅 NAS | NAS 覆盖层的数据卷/日志宿主根目录；基础 compose 不读取 |
@@ -293,9 +312,18 @@ java -jar foray-server/target/foray-server.jar --spring.profiles.active=nas
 | `FORAY_SECURITY_MOCK_ENABLE` | `false` | mock 登录开关；**compose 中固定为 false**，仅传统 jar 运行时可配，生产必须关 |
 
 > **安全边界与已知限制**：`docker-compose.yml` 将 `FORAY_SECURITY_MOCK_ENABLE` 硬编码为 `false`，
-> 避免通过 `.env` 误开；`application.yaml` 的 `yudao.mybatis.encryptor` 仍使用上游默认密钥
-> （环境变量注入属 `foray-server` 范围，本次发布保障不改）。真实部署前应评估更换密钥或限制
-> 该加密字段的使用；本次验证只使用合成数据，不读取真实库。
+> 避免通过 `.env` 误开。`foray-server` 已不内置加密密钥/XXL 令牌：`FORAY_ENCRYPTOR_PASSWORD` 为启动必填
+> （非空、非占位，UTF-8 字节长度 16/24/32）；`FORAY_XXL_JOB_ACCESS_TOKEN` 仅在启用 XXL-Job 时必填
+> （拒绝空值、示例占位与上游历史公开默认值）。校验失败只报告属性名/长度，不回显值。
+> 上游基座模块（`yudao-module-system`/`infra`/`bpm`）的模板 `application.yaml` 仍保留上游模板默认值；
+> 运行入口 `foray-server` 使用自己的外置配置，部署不得把这些模板默认值当作运行配置。
+>
+> **密文兼容与轮换前置**：库中既有加密字段若由原密钥（含历史上游默认密钥）加密，更换
+> `FORAY_ENCRYPTOR_PASSWORD` 前必须先用原密钥解密并用新密钥重写这些字段（或在维护窗口保持原密钥启动），
+> 否则旧密文将无法解密；框架没有自动轮换。新密钥生成示例：`openssl rand -hex 16`（32 个 ASCII 字符），
+> 只写入权限 600 的未跟踪部署文件并单独保管。`docker-compose.yml` 只做透传、不内置默认值；
+> NAS 模板 `.env.nas.example` 尚未列出该变量，升级前必须在实际部署 env 中补齐（避免空值启动失败，
+> 且须与库中密文匹配）。本次验证只使用合成数据，不读取真实库。
 >
 > 真实口令、真实主机名/内网地址、真实部署根目录只写入未跟踪的 `.env` / `.env.nas` / 部署文件
 > （权限 600），**不要**写进 README、示例模板或提交记录。`FORAY_SECURITY_MOCK_ENABLE` 等变量
@@ -457,7 +485,7 @@ git pull
 docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml up -d --build
 ```
 
-- 增量迁移（`sql/mysql/*_rule_grades.sql` 带有 `-- DOWN` 段）不能整文件执行：先只执行 UP 段，
+- 增量迁移（带 `-- DOWN` 段的脚本，如 `foray_attendance_rule_grades.sql`、`foray_attendance_week_team_menu.sql`）不能整文件执行：先只执行 UP 段，
   验证通过后再继续；失败则执行 DOWN 并恢复备份。完整的备份 → UP → 校验 → 失败注入 → DOWN →
   再 UP → 旧镜像回退演练与证据要求见 [`docs/release-verification.md`](docs/release-verification.md)。
 - 容器失败或升级后不健康：保留日志并回到旧镜像（回滚前先确认 DB 迁移已按 DOWN 回退或备份已恢复）；
@@ -470,7 +498,7 @@ docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.y
 - 现有 `backend-ci.yml` 只跑本项目自有域单测（`cn.iocoder.yudao.module.foray.**.*Test`），不跑全量
   `mvn test`：上游 `yudao-codegen` 的 3 个红用例与本次改动无关，但不能因此认为全部模块有回归保护；
   改 `yudao-framework` 时需自行补验证。
-- `application.yaml` 的 MyBatis 加密密钥仍为上游默认值（见上文「安全边界与已知限制」）；本次发布保障
-  不改 `foray-server`，部署前需评估。
+- `foray-server` 的 MyBatis 加密密钥已改为 `FORAY_ENCRYPTOR_PASSWORD` 注入并在启动时校验（见上文
+  「安全边界与已知限制」）；升级既有库前必须确认该环境变量与库中既有密文匹配，轮换前先重写密文。
 - Docker 构建与 Compose 栈由 `.github/workflows/release-verify.yml` 在 Actions 的临时隔离环境验证；
   本机若没有 docker 组权限则不能以本机结果替代，详见 `docs/release-verification.md` 的「待证」清单。

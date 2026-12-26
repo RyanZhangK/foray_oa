@@ -40,6 +40,8 @@ import static org.mockito.Mockito.*;
 @Import({PermissionServiceImpl.class})
 public class PermissionServiceTest extends BaseDbUnitTest {
 
+    private static final String TEAM_QUERY_PERMISSION = "foray:attendance:week:team:query";
+
     @Resource
     private PermissionServiceImpl permissionService;
 
@@ -552,6 +554,127 @@ public class PermissionServiceTest extends BaseDbUnitTest {
             assertFalse(result.getSelf());
             assertTrue(CollUtil.isEmpty(result.getDeptIds()));
             verify(deptService, never()).getChildDeptIdListFromCache(any());
+        }
+    }
+
+    @Test
+    public void testGetDeptDataPermissionByPermission_financeAllPlusLeader_3043() {
+        try (MockedStatic<SpringUtil> springUtilMockedStatic = mockStatic(SpringUtil.class)) {
+            springUtilMockedStatic.when(() -> SpringUtil.getBean(eq(PermissionServiceImpl.class)))
+                    .thenReturn(permissionService);
+
+            // 准备参数：财务 ALL（无 3043）+ 组长 DEPT_CUSTOM{7101}（授予 3043）
+            Long userId = 9104L;
+            userRoleMapper.insert(randomPojo(UserRoleDO.class).setUserId(userId).setRoleId(100L));
+            userRoleMapper.insert(randomPojo(UserRoleDO.class).setUserId(userId).setRoleId(200L));
+            RoleDO finance = randomPojo(RoleDO.class, o -> o.setId(100L).setCode("foray_finance")
+                    .setStatus(CommonStatusEnum.ENABLE.getStatus())
+                    .setDataScope(DataScopeEnum.ALL.getScope()));
+            RoleDO leader = randomPojo(RoleDO.class, o -> o.setId(200L).setCode("attendance_leader")
+                    .setStatus(CommonStatusEnum.ENABLE.getStatus())
+                    .setDataScope(DataScopeEnum.DEPT_CUSTOM.getScope())
+                    .setDataScopeDeptIds(asSet(7101L)));
+            when(roleService.getRoleListFromCache(eq(asSet(100L, 200L)))).thenReturn(toList(finance, leader));
+            when(menuService.getMenuIdListByPermissionFromCache(eq(TEAM_QUERY_PERMISSION)))
+                    .thenReturn(singletonList(3043L));
+            roleMenuMapper.insert(randomPojo(RoleMenuDO.class).setRoleId(200L).setMenuId(3043L));
+            when(userService.getUser(eq(userId))).thenReturn(new AdminUserDO().setDeptId(7101L));
+
+            // 调用
+            DeptDataPermissionRespDTO result = permissionService.getDeptDataPermissionByPermission(
+                    userId, TEAM_QUERY_PERMISSION);
+
+            // 断言：仅 3043 角色参与；财务 ALL 不并入；旧方法语义不变
+            assertFalse(result.getAll());
+            assertFalse(result.getSelf());
+            assertEquals(asSet(7101L), result.getDeptIds());
+            assertFalse(result.getDeptIds().contains(7102L));
+            assertTrue(permissionService.getDeptDataPermission(userId).getAll());
+        }
+    }
+
+    @Test
+    public void testGetDeptDataPermissionByPermission_notGranted_3043() {
+        try (MockedStatic<SpringUtil> springUtilMockedStatic = mockStatic(SpringUtil.class)) {
+            springUtilMockedStatic.when(() -> SpringUtil.getBean(eq(PermissionServiceImpl.class)))
+                    .thenReturn(permissionService);
+
+            // 只有财务 ALL 角色；3043 授予了别的角色
+            Long userId = 9104L;
+            userRoleMapper.insert(randomPojo(UserRoleDO.class).setUserId(userId).setRoleId(100L));
+            RoleDO finance = randomPojo(RoleDO.class, o -> o.setId(100L).setCode("foray_finance")
+                    .setStatus(CommonStatusEnum.ENABLE.getStatus())
+                    .setDataScope(DataScopeEnum.ALL.getScope()));
+            when(roleService.getRoleListFromCache(eq(singleton(100L)))).thenReturn(toList(finance));
+            when(menuService.getMenuIdListByPermissionFromCache(eq(TEAM_QUERY_PERMISSION)))
+                    .thenReturn(singletonList(3043L));
+            roleMenuMapper.insert(randomPojo(RoleMenuDO.class).setRoleId(300L).setMenuId(3043L));
+
+            // 调用
+            DeptDataPermissionRespDTO result = permissionService.getDeptDataPermissionByPermission(
+                    userId, TEAM_QUERY_PERMISSION);
+
+            // 断言：无命中则只能本人；不得因为其他角色持有 3043 泄露范围
+            assertFalse(result.getAll());
+            assertTrue(result.getSelf());
+            assertTrue(CollUtil.isEmpty(result.getDeptIds()));
+            assertTrue(permissionService.getDeptDataPermission(userId).getAll());
+        }
+    }
+
+    @Test
+    public void testGetDeptDataPermissionByPermission_grantedAllRole_3043() {
+        try (MockedStatic<SpringUtil> springUtilMockedStatic = mockStatic(SpringUtil.class)) {
+            springUtilMockedStatic.when(() -> SpringUtil.getBean(eq(PermissionServiceImpl.class)))
+                    .thenReturn(permissionService);
+
+            Long userId = 9105L;
+            userRoleMapper.insert(randomPojo(UserRoleDO.class).setUserId(userId).setRoleId(200L));
+            RoleDO leader = randomPojo(RoleDO.class, o -> o.setId(200L).setCode("attendance_leader")
+                    .setStatus(CommonStatusEnum.ENABLE.getStatus())
+                    .setDataScope(DataScopeEnum.ALL.getScope()));
+            when(roleService.getRoleListFromCache(eq(singleton(200L)))).thenReturn(toList(leader));
+            when(menuService.getMenuIdListByPermissionFromCache(eq(TEAM_QUERY_PERMISSION)))
+                    .thenReturn(singletonList(3043L));
+            roleMenuMapper.insert(randomPojo(RoleMenuDO.class).setRoleId(200L).setMenuId(3043L));
+
+            DeptDataPermissionRespDTO result = permissionService.getDeptDataPermissionByPermission(
+                    userId, TEAM_QUERY_PERMISSION);
+
+            assertTrue(result.getAll());
+            assertFalse(result.getSelf());
+            assertTrue(CollUtil.isEmpty(result.getDeptIds()));
+        }
+    }
+
+    @Test
+    public void testGetDeptDataPermissionByPermission_disabledGrantedRole_3043() {
+        try (MockedStatic<SpringUtil> springUtilMockedStatic = mockStatic(SpringUtil.class)) {
+            springUtilMockedStatic.when(() -> SpringUtil.getBean(eq(PermissionServiceImpl.class)))
+                    .thenReturn(permissionService);
+
+            Long userId = 9104L;
+            userRoleMapper.insert(randomPojo(UserRoleDO.class).setUserId(userId).setRoleId(100L));
+            userRoleMapper.insert(randomPojo(UserRoleDO.class).setUserId(userId).setRoleId(200L));
+            RoleDO finance = randomPojo(RoleDO.class, o -> o.setId(100L).setCode("foray_finance")
+                    .setStatus(CommonStatusEnum.ENABLE.getStatus())
+                    .setDataScope(DataScopeEnum.ALL.getScope()));
+            RoleDO disabledLeader = randomPojo(RoleDO.class, o -> o.setId(200L).setCode("attendance_leader")
+                    .setStatus(CommonStatusEnum.DISABLE.getStatus())
+                    .setDataScope(DataScopeEnum.DEPT_CUSTOM.getScope())
+                    .setDataScopeDeptIds(asSet(7101L)));
+            when(roleService.getRoleListFromCache(eq(asSet(100L, 200L))))
+                    .thenReturn(toList(finance, disabledLeader));
+            when(menuService.getMenuIdListByPermissionFromCache(eq(TEAM_QUERY_PERMISSION)))
+                    .thenReturn(singletonList(3043L));
+            roleMenuMapper.insert(randomPojo(RoleMenuDO.class).setRoleId(200L).setMenuId(3043L));
+
+            DeptDataPermissionRespDTO result = permissionService.getDeptDataPermissionByPermission(
+                    userId, TEAM_QUERY_PERMISSION);
+
+            assertFalse(result.getAll());
+            assertTrue(result.getSelf());
+            assertTrue(CollUtil.isEmpty(result.getDeptIds()));
         }
     }
 

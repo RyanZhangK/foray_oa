@@ -36,7 +36,6 @@ import {
   getProcurementApi,
   getProcurementPageApi,
   getProcurementStatisticsApi,
-  purchaseProcurementApi,
   submitProcurementApi,
   updateProcurementApi,
   type ProcurementApplicationSaveVO,
@@ -47,12 +46,17 @@ import {
 } from '@/api/procurement'
 import { getTodoTaskPageApi } from '@/api/bpm'
 import { getUserSimpleListApi } from '@/api/user'
+import { useUserStore } from '@/stores/user'
+import { toUserMessage } from '@/utils/error'
 import { nextSeqFrom } from '@/api/procurement-rules'
 import { formatAmount } from '@/utils/format'
+import { VIEWPORT } from '@/utils/responsive'
 import ProcurementList from './ProcurementList.vue'
 import ProcurementBoard from './ProcurementBoard.vue'
 import ProcurementDetail from './ProcurementDetail.vue'
 import ProcurementCreate from './ProcurementCreate.vue'
+import ProcurementFinance from './ProcurementFinance.vue'
+import PurchaseRegisterDialog from './PurchaseRegisterDialog.vue'
 import {
   STATUS_FILTERS,
   actionsOf,
@@ -76,8 +80,9 @@ function onResize() {
 
 const route = useRoute()
 const router = useRouter()
+const userStore = useUserStore()
 
-const view = ref<'list' | 'board'>('list')
+const view = ref<'list' | 'board' | 'finance'>('list')
 /**
  * 状态筛选。这是**服务端过滤**：值直接进 `application/page?businessStatus=X`，
  * 列表内容与「N 张」计数都来自同一个查询的 total，和首页「审批在途 N 张」同口径。
@@ -99,11 +104,13 @@ const actionBusy = ref(false)
 const viewOptions: SegmentOption[] = [
   { label: '列表', value: 'list' },
   { label: '看板', value: 'board' },
+  { label: '资金', value: 'finance' },
 ]
 
 const layout = computed(() => {
   const width = viewportWidth.value
-  return { compact: width < 768, narrow: width < 1280 }
+  // 公共断点（A3 §3.3）：手机 <768 收紧触控，桌面 1024–1439 为窄栏，宽屏 ≥1440 才启用宽屏布局。
+  return { compact: width < VIEWPORT.tabletMin, narrow: width < VIEWPORT.wideMin }
 })
 
 const filteredRows = computed(() => records.value)
@@ -185,10 +192,14 @@ async function loadTodo() {
 
 /** 用户表：id → 昵称（一次拉 /system/user/simple-list，失败时回退「用户 #id」而不是编造名字） */
 const userNames = ref<Map<number, string>>(new Map())
+const payerOptions = ref<Array<{ id: number; nickname: string }>>([])
 async function loadUsers() {
   try {
     const users = await getUserSimpleListApi()
     userNames.value = new Map(users.map((user) => [user.id, user.nickname]))
+    payerOptions.value = users
+      .map((user) => ({ id: user.id, nickname: user.nickname || `用户 #${user.id}` }))
+      .sort((a, b) => a.id - b.id)
   } catch {
     // 静默：名字缺失不影响单据本身，下面 nickname() 会回退
   }
@@ -334,6 +345,7 @@ function goPage(next: number) {
   if (target === pageNo.value) return
   pageNo.value = target
   void load()
+  document.querySelector('.procurement__list-top')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 /** 重试：重触发当前筛选的全部加载（列表 + 统计 + 待办），不叠加并发请求（旧响应被 token 丢弃） */
@@ -383,6 +395,11 @@ onMounted(async () => {
  */
 async function applyRouteQuery() {
   const query = route.query
+  const rawTab = query.tab
+  const tabValue = Array.isArray(rawTab) ? rawTab[0] : rawTab
+  if (tabValue === 'advances' || tabValue === 'finance' || tabValue === 'stats') {
+    view.value = 'finance'
+  }
   const rawStatus = query.businessStatus
   const statusValue = Array.isArray(rawStatus) ? rawStatus[0] : rawStatus
   if (statusValue !== undefined && statusValue !== '') {
@@ -430,6 +447,85 @@ watch(
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
 })
+
+const purchaseOpen = ref(false)
+const purchaseTarget = ref<ProcurementApplicationVO | null>(null)
+const purchaseCandidates = ref<ProcurementApplicationVO[]>([])
+const purchaseCandidatesLoading = ref(false)
+const purchaseCandidatesError = ref('')
+let purchaseCandidatesToken = 0
+
+const canRegisterPurchase = computed(() => userStore.hasPermission('foray:procurement:payment:register'))
+const purchaseAllowed = computed(
+  () =>
+    canRegisterPurchase.value &&
+    !!active.value &&
+    (active.value.businessStatus === 3 || active.value.businessStatus === 6),
+)
+
+/** 顶部入口：不带当前单，重新拉取 status=3/6 的可登记申请 */
+async function loadPurchaseCandidates() {
+  const token = ++purchaseCandidatesToken
+  purchaseCandidatesLoading.value = true
+  purchaseCandidatesError.value = ''
+  try {
+    const all: ProcurementApplicationVO[] = []
+    let pageNo = 1
+    for (;;) {
+      const page = await getProcurementPageApi({
+        pageNo,
+        pageSize: 100,
+        businessStatuses: [3, 6],
+      })
+      if (token !== purchaseCandidatesToken) return
+      if (typeof page?.total !== 'number') throw new Error('单据总数缺失')
+      all.push(...(page.list ?? []))
+      if (all.length >= page.total || !page.list?.length || pageNo >= 20) break
+      pageNo += 1
+    }
+    purchaseCandidates.value = all
+  } catch (error) {
+    if (token !== purchaseCandidatesToken) return
+    purchaseCandidates.value = []
+    purchaseCandidatesError.value = toUserMessage(error)
+  } finally {
+    if (token === purchaseCandidatesToken) purchaseCandidatesLoading.value = false
+  }
+}
+
+function openPurchaseEntry() {
+  if (!canRegisterPurchase.value) {
+    ElMessage({ type: 'error', message: '当前账号没有采购登记权限。' })
+    return
+  }
+  purchaseTarget.value = null
+  purchaseOpen.value = true
+  void loadPurchaseCandidates()
+}
+
+async function openPurchaseFromDetail(record: ProcurementApplicationVO) {
+  if (!canRegisterPurchase.value) {
+    ElMessage({ type: 'error', message: '当前账号没有采购登记权限。' })
+    return
+  }
+  if (record.businessStatus !== 3 && record.businessStatus !== 6) {
+    ElMessage({ type: 'error', message: '只有已审批或已采购的申请可以登记采购。' })
+    return
+  }
+  purchaseTarget.value = active.value?.id === record.id ? active.value : record
+  purchaseOpen.value = true
+}
+
+async function onPurchaseSubmitted() {
+  await reload()
+  if (purchaseTarget.value) {
+    const id = purchaseTarget.value.id
+    const fresh = active.value?.id === id ? active.value : records.value.find((record) => record.id === id)
+    if (fresh) purchaseTarget.value = fresh
+  } else {
+    await loadPurchaseCandidates()
+  }
+}
 
 async function openDetail(record: ProcurementApplicationVO) {
   active.value = record
@@ -497,6 +593,10 @@ async function runAction(key: ProcurementActionKey) {
   }
   const action = actionsOf(record).find((item) => item.key === key)
   if (!action) return
+  if (key === 'purchase') {
+    await openPurchaseFromDetail(record)
+    return
+  }
 
   const reason = await askAction(action)
   if (reason === null) return
@@ -517,10 +617,6 @@ async function runAction(key: ProcurementActionKey) {
       case 'cancel':
         await cancelProcurementApi(request)
         ElMessage({ type: 'success', message: `${record.applicationNo} 已撤回。`, duration: 2400 })
-        break
-      case 'purchase':
-        await purchaseProcurementApi(request)
-        ElMessage({ type: 'success', message: `${record.applicationNo} 已登记采购。`, duration: 2400 })
         break
       case 'close':
         await closeProcurementApi(request)
@@ -617,7 +713,7 @@ function onFilter(value: string | number) {
     >
       <template #actions>
         <DsSegmentedControl v-model="view" :options="viewOptions" aria-label="视图" />
-        <el-button size="small" type="primary" class="ds-btn--signal" @click="openCreate">新建单据</el-button>
+        <el-button size="small" type="primary" class="ds-btn--signal procurement__create" aria-label="新建采购单据" @click="openCreate">新建单据</el-button>
       </template>
     </DsPageHeader>
 
@@ -626,7 +722,7 @@ function onFilter(value: string | number) {
         <li class="summary__item">
           <span class="summary__label">待我审批</span>
           <span class="summary__value">{{ countText(todoTotal) }}</span>
-          <span class="summary__hint">{{ todoError ? '待办没取到' : '本人采购待办（todo-page，限采购流程）' }}</span>
+          <span class="summary__hint">{{ todoError ? '待办没取到' : '本人采购待办（仅采购流程）' }}</span>
         </li>
         <li class="summary__item">
           <span class="summary__label">在途</span>
@@ -647,7 +743,7 @@ function onFilter(value: string | number) {
         </li>
       </ul>
 
-      <div class="toolbar">
+      <div v-if="view !== 'finance'" class="toolbar">
         <DsSegmentedControl
           :model-value="filter"
           :options="STATUS_FILTERS"
@@ -673,7 +769,7 @@ function onFilter(value: string | number) {
         </el-button>
       </div>
 
-      <section v-if="view === 'list'" class="panel" aria-label="单据列表">
+      <section v-if="view === 'list'" class="panel procurement__list-top" aria-label="单据列表">
         <!-- 列表取数失败：错误条 + 「没取到」空态，绝不拿本地假数据顶（见 §4.4 验收） -->
         <div v-if="loadError" class="load-error" role="alert">
           <span class="load-error__text">单据没取到：{{ loadError }}</span>
@@ -690,14 +786,17 @@ function onFilter(value: string | number) {
         />
       </section>
 
-      <section v-else class="panel panel--board" aria-label="单据看板">
+      <section v-else-if="view === 'board'" class="panel panel--board" aria-label="单据看板">
         <ProcurementBoard :records="records" :nickname="nickname" @open="openDetail" />
       </section>
 
+      <ProcurementFinance v-else @open-purchase="openPurchaseEntry" />
+
       <!-- 服务端分页：当前筛选 + 当前页；列表与看板共用（看板只展示当前页记录） -->
       <el-pagination
-        v-if="!loadError && filterTotal > 0"
+        v-if="view !== 'finance' && !loadError && filterTotal > 0"
         class="pager"
+        aria-label="采购单据分页"
         background
         layout="total, prev, pager, next"
         :total="filterTotal"
@@ -720,6 +819,7 @@ function onFilter(value: string | number) {
       :trail-error="trailError"
       :nickname="nickname"
       :busy="actionBusy"
+      :purchase-allowed="purchaseAllowed"
       @action="onDetailAction"
     />
 
@@ -732,6 +832,18 @@ function onFilter(value: string | number) {
       @submit="onCreateSubmit"
       @save-draft="onSaveDraft"
       @change-header="onHeaderChange"
+    />
+
+    <PurchaseRegisterDialog
+      v-model:open="purchaseOpen"
+      :application="purchaseTarget"
+      :candidates="purchaseCandidates"
+      :candidates-loading="purchaseCandidatesLoading"
+      :candidates-error="purchaseCandidatesError"
+      :payers="payerOptions"
+      :current-user-id="currentUser?.id ?? userStore.user?.id ?? null"
+      @submitted="onPurchaseSubmitted"
+      @retry-candidates="loadPurchaseCandidates"
     />
   </div>
 </template>
@@ -792,12 +904,26 @@ function onFilter(value: string | number) {
   color: var(--color-fg-secondary);
 }
 
+.procurement__create {
+  min-height: 44px;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   flex-wrap: wrap;
   min-width: 0;
+}
+
+/*
+ * 手机：状态筛选共 10 项，横排 min-content 约 544px，会把 390 视口页面撑到 561px。
+ * compact 下让细分段在自身范围内换行（不横向滚动页面、不删选项），保证 A3 §6 全页无横向溢出。
+ */
+.procurement.is-compact .toolbar :deep(.seg) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  border-radius: var(--radius-md);
 }
 
 .toolbar__count {
@@ -830,6 +956,30 @@ function onFilter(value: string | number) {
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-line);
   background: var(--color-surface);
+}
+
+.pager {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 0;
+}
+
+.pager :deep(.el-pagination__total) {
+  margin-right: auto;
+}
+
+.pager :deep(.el-pager) {
+  flex-wrap: wrap;
+  justify-content: center;
+  min-width: 0;
+}
+
+.pager :deep(button),
+.pager :deep(.el-pager li) {
+  min-width: 44px;
+  min-height: 44px;
 }
 
 /* 看板四栏在窄屏换成两栏、手机一栏（scoped 媒体查询在本工程里不稳，用父类判断） */

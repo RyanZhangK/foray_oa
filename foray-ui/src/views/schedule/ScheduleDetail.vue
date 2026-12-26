@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { toUserMessage } from '@/utils/error'
 /**
  * 日程详情抽屉（毛玻璃浮层，视觉沿用主题层对 el-drawer 的定义）
  *
@@ -182,7 +183,7 @@ async function onCancel() {
     ElMessage.success('已取消。')
     await refreshSelf(target.id)
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '取消失败，稍后再试。')
+    ElMessage.error(toUserMessage(error, '取消失败，稍后再试。'))
   } finally {
     busy.value = false
   }
@@ -207,7 +208,7 @@ async function onDelete() {
     emit('update:schedule', null)
     emit('changed')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '删除失败，稍后再试。')
+    ElMessage.error(toUserMessage(error, '删除失败，稍后再试。'))
   } finally {
     busy.value = false
   }

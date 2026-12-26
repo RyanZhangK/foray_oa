@@ -19,7 +19,9 @@ public enum NotifyMessageBusinessTypeEnum {
     /** 假勤申请详情 */
     REQUEST("REQUEST"),
     /** 流程实例详情（审批中心） */
-    PROCESS_INSTANCE("PROCESS_INSTANCE");
+    PROCESS_INSTANCE("PROCESS_INSTANCE"),
+    /** 采购资金归还详情 */
+    FINANCE_REPAYMENT("FINANCE_REPAYMENT");
 
     private final String type;
 

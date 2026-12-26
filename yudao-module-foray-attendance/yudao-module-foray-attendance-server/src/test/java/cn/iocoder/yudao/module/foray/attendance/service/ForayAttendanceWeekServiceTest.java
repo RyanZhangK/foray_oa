@@ -50,6 +50,7 @@ import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRule
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleService;
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleServiceImpl;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceSettlementSourceEnum;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceSessionLoader;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -96,6 +97,10 @@ class ForayAttendanceWeekServiceTest {
         ReflectionTestUtils.setField(weekService, "dutyService", dutyService);
         // R2：生产环境 self 是 Spring 事务代理；纯 Mockito 单测无代理，指向自身以保持语义
         ReflectionTestUtils.setField(weekService, "self", weekService);
+        // t8：结算/预览改走统一会话加载器；用真实组件 + 同一 punchMapper mock，保持既有桩语义
+        ForayAttendanceSessionLoader sessionLoader = new ForayAttendanceSessionLoader();
+        ReflectionTestUtils.setField(sessionLoader, "punchMapper", punchMapper);
+        ReflectionTestUtils.setField(weekService, "sessionLoader", sessionLoader);
 
         // 生产路径已改为「按用户解析档位」，默认档 stub 只留给 Controller 的 /effective 端点
         when(ruleService.resolveForUser(anyLong()))
