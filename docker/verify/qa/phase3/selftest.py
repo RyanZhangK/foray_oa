@@ -48,14 +48,17 @@ def suite(groups):
 
 def browser_report():
     checks = []
-    scenarios = {s: set() for s in ("matrix", "states", "finance-ui", "attendance-ui", "print", "a11y", "refresh", "workbench")}
+    scenarios = {s: set() for s in ("matrix", "states", "finance-ui", "attendance-ui", "print", "a11y", "refresh", "workbench", "workbench-actions")}
     for _, _, _, rules in idx.ITEMS:
         for sc, pages in rules:
             if pages is None:
                 scenarios[sc].update(PAGES)
             else:
                 scenarios[sc].update(pages)
-    scenarios["workbench"].add("overview")
+    for name in ("OA32 own pending amount and count match API", "OA32 recent thirteen week heatmap matches API",
+                 "OA32 month attendance summary matches API", "OA32 detail navigation preserves query advance",
+                 "OA32 detail navigation preserves query day", "OA32 detail navigation preserves query month"):
+        checks.append({"scenario": "workbench", "page": "overview", "name": name, "ok": True})
     for page in sorted(scenarios["matrix"]):
         for vp in SIX:
             checks.append({"scenario": "matrix", "page": page, "vp": vp, "name": "m %s %s" % (page, vp), "ok": True})
@@ -74,9 +77,12 @@ def browser_report():
 def valid_evidence():
     fin_groups = sorted({g for _, _, fg, _ in idx.ITEMS for g in fg if g.startswith("G")})
     att_groups = sorted({g for _, _, fg, _ in idx.ITEMS for g in fg if g.startswith("A")})
+    attendance = suite([g for g in att_groups if g != "A15"])
+    for name in ("A15 本人待归还摘要含金额与笔数", "A15 本人近13周热力图范围与天数正确", "A15 同一热力图响应含本月出勤摘要"):
+        attendance["results"].append({"group": "A15", "name": name, "ok": True})
     return {
         "finance/results_finance.json": suite(fin_groups),
-        "attendance/results_attendance.json": suite(att_groups),
+        "attendance/results_attendance.json": attendance,
         "auth/results_auth.json": suite(["C1", "C2", "C3", "C4"]),
         "browser/report.json": browser_report(),
     }
@@ -121,6 +127,13 @@ def index_cases():
         ]
     rc, out, errs = run_index(None, mutate=missing_a15)
     expect("index missing OA-32 A15 workbench group fails", rc != 0 and "FAIL" in out, out)
+    rc, out, errs = run_index(None, mutate=lambda ev: ev["attendance/results_attendance.json"]["results"].pop())
+    expect("index partial OA-32 A15 projections fail", rc != 0, out)
+    def skipped_day_link(ev):
+        check = next(x for x in ev["browser/report.json"]["checks"] if x["name"] == "OA32 detail navigation preserves query day")
+        check.update(skipped=True, informational=True)
+    rc, out, errs = run_index(None, mutate=skipped_day_link)
+    expect("index informational skip cannot replace OA-32 day detail", rc != 0, out)
     def missing_workbench(ev):
         ev["browser/report.json"]["checks"] = [
             x for x in ev["browser/report.json"]["checks"] if x.get("scenario") != "workbench"

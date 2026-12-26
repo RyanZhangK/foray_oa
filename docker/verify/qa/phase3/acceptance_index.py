@@ -35,7 +35,8 @@ ITEMS = [
     ("OA-31", "出勤汇总/连续/达标周/日详情时间线与权限范围", ["A9", "A11", "A12", "A16"],
      [("attendance-ui", ["attendance-day", "attendance-heatmap"])]),
     ("OA-32", "工作台三块数据正确/直链/动作后同步刷新", ["A15"],
-     [("matrix", ["overview"]), ("refresh", ["overview"])]),
+     [("matrix", ["overview"]), ("refresh", ["overview"]),
+      ("workbench", ["overview"]), ("workbench-actions", ["overview"])]),
     ("OA-21", "16 页统一模板/筛选/表格/分页/详情分组/按权限动作", [],
      [("matrix", None)]),
     ("OA-17", "统一业务术语/加载-空-失败可重试/不假成功", [],
@@ -198,9 +199,16 @@ def main():
 
     items = []
     n_pass = n_fail = n_not = 0
-    # OA-32 requires both the API contract (A15) and real browser evidence for
-    # its three blocks, deep links, and post-action refresh.
-    a15_ran = any(isinstance(x, dict) and str(x.get("group")) == "A15" for x in att_items)
+    # A non-empty group alone is insufficient: require each projection, every
+    # destination and the four writes. Skipped notes never count as evidence.
+    oa32_required = {
+        "A15": ["A15 本人待归还摘要含金额与笔数", "A15 本人近13周热力图范围与天数正确", "A15 同一热力图响应含本月出勤摘要"],
+        "workbench": ["OA32 own pending amount and count match API", "OA32 recent thirteen week heatmap matches API",
+                      "OA32 month attendance summary matches API"] + [
+                          "OA32 detail navigation preserves query " + view for view in ("advance", "day", "month")],
+        "workbench-actions": ["OA32 API-triggered %s: open overview automatically refetches and matches changed API" % action
+                              for action in ("repayment confirmation", "refund", "correction approval", "settlement recalculation")],
+    }
 
     for oid, desc, fgroups, brules in ITEMS:
         checks = suite_checks(fin_items, [g for g in fgroups if g.startswith("G")], "finance", fin_path,
@@ -209,25 +217,18 @@ def main():
                                "python3 docker/verify/qa/phase3/attendance_api_qa.py", att is not None)
         checks += browser_checks(brules)
         if oid == "OA-32":
-            if not a15_ran:
-                checks.append({"name": "attendance A15 workbench API contract", "status": "failed",
-                               "evidence": ["attendance/results_attendance.json"],
-                               "command": "python3 docker/verify/qa/phase3/attendance_api_qa.py",
-                               "detail": "零执行：attendance A15 工作台数据契约未运行"})
-            oa32_browser = [c for c in br_checks if isinstance(c, dict) and c.get("scenario") == "workbench"]
-            if not oa32_browser:
-                checks.append({"name": "browser workbench overview interaction", "status": "failed",
-                               "evidence": ["browser/report.json"],
-                               "command": "node docker/verify/qa/phase3/browser/phase3.mjs",
-                               "detail": "零执行：工作台 UI/直链/动作后刷新专项未运行"})
-            else:
-                checks += browser_checks([("workbench", ["overview"])])
-            for action in ("repayment confirmation", "refund", "correction approval", "settlement recalculation"):
-                name = "OA32 API-triggered %s: open overview automatically refetches and matches changed API" % action
-                found = [c for c in br_checks if isinstance(c, dict) and c.get("scenario") == "workbench-actions" and c.get("name") == name and not c.get("skipped")]
-                checks.append({"name": name, "status": "passed" if found and all(c.get("ok") is True for c in found) else "failed",
-                               "evidence": ["browser/report.json"], "command": "node docker/verify/qa/phase3/browser/phase3.mjs --scenarios=full",
-                               "detail": "真实外部 API 写后自然刷新" if found else "零执行：缺少实际动作后工作台刷新证据"})
+            for group, names in oa32_required.items():
+                api = group == "A15"
+                evidence = att_items if api else br_checks
+                executed = {c.get("name") for c in evidence if isinstance(c, dict) and not c.get("skipped")
+                            and c.get("ok") is True and (c.get("group") == group if api else
+                                                       c.get("scenario") == group and c.get("page") == "overview")}
+                for name in names:
+                    checks.append({"name": name, "status": "passed" if name in executed else "failed",
+                                   "evidence": ["attendance/results_attendance.json" if api else "browser/report.json"],
+                                   "command": "python3 docker/verify/qa/phase3/attendance_api_qa.py" if api else
+                                              "node docker/verify/qa/phase3/browser/phase3.mjs --scenarios=full",
+                                   "detail": group if name in executed else "工作台必测断言未通过或零执行：" + group})
 
         if any(c["status"] == "failed" for c in checks):
             verdict = "fail"; n_fail += 1

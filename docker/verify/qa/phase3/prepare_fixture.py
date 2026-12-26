@@ -33,7 +33,8 @@ USERS = {
 # role_id: (code, name, data_scope, menus)
 ROLES = {
     9151: ("qa7_applicant", "QA7申请人(申请菜单+week查询)", 5, [25702, 25703, 25704, 25706, 25707, 3040]),
-    9152: ("qa7_member", "QA7成员(week查询)", 5, [3040]),
+    # OA-32: submit/get a real personal correction (3011); no management permissions.
+    9152: ("qa7_member", "QA7成员(本人打卡与周查询)", 5, [3011, 3040]),
     9153: ("qa7_leader1", "QA7一部负责人(审批+3043)", 3, [179, 180, 3040, 3043]),
     9154: ("qa7_teamlead", "QA7组长(3043)", 1, [3040, 3043]),
     9155: ("qa7_handler", "QA7经办(week查询)", 5, [3040]),
@@ -127,7 +128,7 @@ INSERT INTO system_users(id,username,password,nickname,dept_id,mobile,status,cre
             ur.append((uid, rid))
     sql("INSERT INTO system_user_role(user_id,role_id,creator,tenant_id) VALUES " +
         ",".join(f"({uid},{rid},'qa',1)" for uid, rid in ur) + ";")
-    missing = dbvals("SELECT id FROM system_menu WHERE id IN (3040,3043,179,180,25702,25703,25704,25706,25707) AND deleted=0 ORDER BY id")
+    missing = dbvals("SELECT id FROM system_menu WHERE id IN (3011,3040,3043,179,180,25702,25703,25704,25706,25707) AND deleted=0 ORDER BY id")
     print("menus present:", [m[0] for m in missing], flush=True)
 
 

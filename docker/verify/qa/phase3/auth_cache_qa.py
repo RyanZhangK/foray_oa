@@ -29,7 +29,7 @@ from qa_api import (Results, TOKENS, TODAY, call, redis_evict_qa_permission_cach
 
 USER_IDS = list(range(9101, 9114))
 ROLE_IDS = list(range(9151, 9165))
-MENU_IDS = [3040, 3043, 179, 180, 25702, 25703, 25704, 25706, 25707]
+MENU_IDS = [3011, 3040, 3043, 179, 180, 25702, 25703, 25704, 25706, 25707]
 DEPT_IDS = [7101, 7102]
 HEATMAP = "/foray/attendance/heatmap/my"
 HEATMAP_USER = "/foray/attendance/heatmap/user"
@@ -147,6 +147,9 @@ def main():
         res.check("C4 普通成员 qa9102 热力图 200（未放宽到无权用户）",
                   r.get("http") == 200 and r.get("code") == 0,
                   "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), group="C4")
+        personal_requests = "/foray/attendance/request/my-page"
+        res.expect_ok("C4 本人成员 qa9102 可读本人假勤申请（3011）", api(t2, personal_requests, PAGE_PARAMS), group="C4")
+        res.expect_forbidden("C4 无权限 qa9113 假勤申请仍 403", api(t3, personal_requests, PAGE_PARAMS), group="C4")
     except Exception as e:  # noqa: BLE001 - report and restore fixture state
         ok = False
         try:

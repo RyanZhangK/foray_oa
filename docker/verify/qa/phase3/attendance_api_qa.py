@@ -530,11 +530,18 @@ def test_a15_workbench():
     summary = data.get("summary") or {}
     R.check("A15 本人近13周热力图范围与天数正确", result.get("code") == 0
             and int(data.get("userId") or 0) == MAIN and data.get("startDate") == start
-            and data.get("endDate") == end and len(days) == 85,
+            and data.get("endDate") == end
+            and [row.get("date") for row in days] == [dstr(TODAY - timedelta(days=i)) for i in range(84, -1, -1)],
             {"http": result.get("http"), "code": result.get("code"), "userId": data.get("userId"),
              "startDate": data.get("startDate"), "endDate": data.get("endDate"), "days": len(days)}, "A15")
-    R.check("A15 同一热力图响应含本月出勤摘要", isinstance(summary.get("monthAttendanceDays"), int)
-            and isinstance(summary.get("monthEffectiveMinutes"), int),
+    month = end[:7]
+    month_days = [row for row in days if str(row.get("date", "")).startswith(month + "-")]
+    R.check("A15 同一热力图响应含本月出勤摘要", summary.get("month") == month
+            and len(month_days) == TODAY.day
+            and isinstance(summary.get("monthAttendanceDays"), int)
+            and isinstance(summary.get("monthEffectiveMinutes"), int)
+            and summary["monthAttendanceDays"] == sum(row["effectiveMinutes"] > 0 for row in month_days)
+            and summary["monthEffectiveMinutes"] == sum(row["effectiveSeconds"] for row in month_days) // 60,
             {"monthAttendanceDays": summary.get("monthAttendanceDays"),
              "monthEffectiveMinutes": summary.get("monthEffectiveMinutes")}, "A15")
 
