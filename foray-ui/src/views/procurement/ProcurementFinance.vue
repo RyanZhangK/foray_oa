@@ -616,7 +616,9 @@ async function revokeDesignation(row: FinanceRow) {
 
     <div v-if="tab !== 'stats' && !isRepaymentList" class="toolbar filters no-print">
       <el-input v-model="keyword" clearable placeholder="单号或物料" aria-label="单号或物料" @change="onStatus" />
-      <el-date-picker :model-value="advanceDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="支付开始日期" end-placeholder="支付结束日期" @update:model-value="applyRange" />
+      <label class="date-label" for="payment-from">支付开始日期</label>
+      <label class="date-label" for="payment-to">支付结束日期</label>
+      <el-date-picker :id="['payment-from', 'payment-to']" :model-value="advanceDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="支付开始日期" end-placeholder="支付结束日期" @update:model-value="applyRange" />
       <el-button size="small" @click="resetFilters">清空筛选</el-button>
     </div>
     <template v-if="tab === 'advances'">
@@ -786,7 +788,9 @@ v-if="reconcileTotal > pageSize" v-model:current-page="reconcilePage" small layo
 
     <template v-else>
       <div class="toolbar filters no-print">
-        <el-date-picker :model-value="statDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="统计开始日期" end-placeholder="统计结束日期" @update:model-value="applyRange" />
+        <label class="date-label" for="stats-from">统计开始日期</label>
+        <label class="date-label" for="stats-to">统计结束日期</label>
+        <el-date-picker :id="['stats-from', 'stats-to']" :model-value="statDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="统计开始日期" end-placeholder="统计结束日期" @update:model-value="applyRange" />
         <el-select v-model="filters.granularity" aria-label="趋势粒度" @change="onStatus">
           <el-option label="按月" value="month" /><el-option label="按季" value="quarter" /><el-option label="按年" value="year" />
         </el-select>
@@ -885,6 +889,7 @@ v-if="reconcileTotal > pageSize" v-model:current-page="reconcilePage" small layo
 .finance__print-head p { margin: 0; font-size: 11px; color: #333; }
 .finance__bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.date-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .filters { margin-bottom: 12px; }
 .filters :deep(.el-input), .filters :deep(.el-select) { width: 154px; max-width: 100%; }
 .filters :deep(.el-range-editor) { flex: 0 1 300px; min-width: 0; max-width: 100%; }

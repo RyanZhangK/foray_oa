@@ -82,7 +82,12 @@ try {
     }
     assert.fail(`Expected request missing: ${JSON.stringify(calls.slice(since))}`)
   }
+  const checkLabels = async () => {
+    assert.equal(await page.eval(`Array.from(document.querySelectorAll('input:not([type=hidden]), select, textarea')).filter(el => el.offsetWidth && el.offsetHeight && !el.labels?.length && !el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby') && !el.title).length`), 0)
+    assert.equal(await page.eval(`document.querySelectorAll('.el-range-input').length`), 2)
+  }
   await waitText('QA-SETTLED')
+  await checkLabels()
   for (const [group, status, action, endpoint] of [[0, '待确认', '确认到账', 'repayment/confirm'], [1, '有异议', '撤回异议', 'repayment/objection/withdraw']]) {
     await click('[aria-label="垫付状态"] button', status)
     await waitText(`QA-${group}-0`)
@@ -107,6 +112,7 @@ try {
   console.log('PASS: settled list/render and export filter parity without pagination')
   await page.goto('/procurement?tab=stats')
   await waitText('QA group')
+  await checkLabels()
   const select = async (label, option) => {
     await page.eval(`document.querySelector('input[aria-label="${label}"]').closest('.el-select__wrapper').click()`)
     await page.waitFor(`Array.from(document.querySelectorAll('.el-select-dropdown__item')).some(e => e.offsetWidth && e.innerText.trim() === '${option}')`)
