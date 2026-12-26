@@ -52,9 +52,7 @@ public class FundStatsService {
     @Transactional(readOnly = true)
     public Map<String, Object> mySummary() {
         Long uid = needLogin();
-        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())).stream()
-                .filter(p -> FundConstants.SOURCE_PERSONAL.equals(p.getSourceType()) && Objects.equals(p.getPayerUserId(), uid))
-                .sorted(Comparator.comparing(FundPaymentDO::getPaidAt).thenComparing(FundPaymentDO::getId)).collect(Collectors.toList());
+        List<FundPaymentDO> pays = personalPayments(uid);
         Map<String, Object> r = new LinkedHashMap<>();
         BigDecimal pendingReturn = BigDecimal.ZERO, totalPaid = BigDecimal.ZERO, refund = BigDecimal.ZERO,
                 net = BigDecimal.ZERO, confirmed = BigDecimal.ZERO, pendingConfirm = BigDecimal.ZERO, disputed = BigDecimal.ZERO, receivable = BigDecimal.ZERO;
@@ -93,18 +91,14 @@ public class FundStatsService {
     @Transactional(readOnly = true)
     public PageResult<Map<String, Object>> myPage(Map<String, Object> q, Integer pageNo, Integer pageSize) {
         Long uid = needLogin();
-        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())).stream()
-                .filter(p -> FundConstants.SOURCE_PERSONAL.equals(p.getSourceType()) && Objects.equals(p.getPayerUserId(), uid))
-                .sorted(Comparator.comparing(FundPaymentDO::getPaidAt).thenComparing(FundPaymentDO::getId)).collect(Collectors.toList());
+        List<FundPaymentDO> pays = personalPayments(uid);
         return pageRows(pays, q, pageNo, pageSize);
     }
 
     public String myExport(Map<String, Object> q) {
         Long uid = needLogin();
-        List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())).stream()
-                .filter(p -> FundConstants.SOURCE_PERSONAL.equals(p.getSourceType()) && Objects.equals(p.getPayerUserId(), uid))
-                .sorted(Comparator.comparing(FundPaymentDO::getPaidAt).thenComparing(FundPaymentDO::getId)).collect(Collectors.toList());
-        List<Map<String, Object>> rows = filterRows(pays, q, true);
+        List<FundPaymentDO> pays = personalPayments(uid);
+        List<Map<String, Object>> rows = filterRows(pays, q);
         StringBuilder sb = new StringBuilder("\uFEFF");
         sb.append("paymentId,applicationNo,materialSummary,paymentTime,originalAmount,refundAmount,confirmedReturnedAmount,pendingConfirmAmount,outstandingAmount,receivableAmount,status,returnId\n");
         BigDecimal total = BigDecimal.ZERO;
@@ -115,7 +109,7 @@ public class FundStatsService {
                     .append(',').append(r.get("receivableAmount")).append(',').append(csv(r.get("status"))).append(',').append(csv(r.get("returnId"))).append('\n');
             total = total.add(dec(r.get("outstandingAmount")));
         }
-        sb.append("TOTAL,合计,,,,,,,,,,,").append(FundSupport.money(total)).append('\n');
+        sb.append(totalRow(12, 9, total));
         return sb.toString();
     }
 
@@ -135,7 +129,7 @@ public class FundStatsService {
         support.requirePerm(FundConstants.PERM_STATS_EXPORT);
         List<FundPaymentDO> pays = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId())).stream()
                 .sorted(Comparator.comparing(FundPaymentDO::getPaidAt).thenComparing(FundPaymentDO::getId)).collect(Collectors.toList());
-        List<Map<String, Object>> rows = filterRows(pays, q, false);
+        List<Map<String, Object>> rows = filterRows(pays, q);
         StringBuilder sb = new StringBuilder("\uFEFF");
         sb.append("payerUserId,payerName,payerDeptId,payerDeptName,paymentId,applicationNo,materialSummary,purchaseNo,paymentTime,sourceType,originalAmount,refundAmount,confirmedReturnedAmount,pendingConfirmAmount,outstandingAmount,receivableAmount,status,returnId\n");
         BigDecimal totalOutstanding = BigDecimal.ZERO;
@@ -148,7 +142,7 @@ public class FundStatsService {
                     .append(',').append(csv(r.get("status"))).append(',').append(csv(r.get("returnId"))).append('\n');
             totalOutstanding = totalOutstanding.add(dec(r.get("outstandingAmount")));
         }
-        sb.append("TOTAL,合计,,,,,,,,,,,,,,,,,").append(FundSupport.money(totalOutstanding)).append('\n');
+        sb.append(totalRow(18, 15, totalOutstanding));
         return sb.toString();
     }
 
@@ -167,14 +161,14 @@ public class FundStatsService {
     }
 
     private PageResult<Map<String, Object>> pageRows(List<FundPaymentDO> pays, Map<String, Object> q, Integer pageNo, Integer pageSize) {
-        List<Map<String, Object>> rows = filterRows(pays, q, false);
+        List<Map<String, Object>> rows = filterRows(pays, q);
         int p = pageNo == null || pageNo < 1 ? 1 : pageNo;
         int sz = pageSize == null || pageSize < 1 ? 10 : Math.min(pageSize, 1000);
         int from = Math.min(rows.size(), (p - 1) * sz);
         return new PageResult<>(rows.subList(from, Math.min(rows.size(), from + sz)), (long) rows.size());
     }
 
-    private List<Map<String, Object>> filterRows(List<FundPaymentDO> pays, Map<String, Object> q, boolean personalOnly) {
+    private List<Map<String, Object>> filterRows(List<FundPaymentDO> pays, Map<String, Object> q) {
         Map<String, Object> query = q == null ? Collections.emptyMap() : q;
         Long memberId = FundSupport.lng(query.get("memberId"));
         Long deptId = FundSupport.lng(query.get("deptId"));
@@ -190,7 +184,6 @@ public class FundStatsService {
         List<Map<String, Object>> out = new ArrayList<>();
         Map<Long, ProcurementApplicationDO> apps = appMap();
         for (FundPaymentDO p : pays) {
-            if (personalOnly && !FundConstants.SOURCE_PERSONAL.equals(p.getSourceType())) continue;
             if (fromT != null && p.getPaidAt().isBefore(fromT)) continue;
             if (toT != null && !p.getPaidAt().isBefore(toT)) continue;
             if (memberId != null && !Objects.equals(p.getPayerUserId(), memberId)) continue;
@@ -201,9 +194,8 @@ public class FundStatsService {
             if (categoryId != null && app != null && !Objects.equals(strToLong(app.getCategory1()), categoryId)) continue;
             Map<String, Object> row = row(p);
             if (row == null) continue;
-            if (personalOnly && dec(row.get("effectiveAmount")).compareTo(BigDecimal.ZERO) <= 0) continue;
-            if (settleStatus != null && !settleStatus.isBlank() && FundConstants.SOURCE_PERSONAL.equals(p.getSourceType())
-                    && !settleStatus.equals(row.get("status"))) continue;
+            if (settleStatus != null && !settleStatus.isBlank()
+                    && (!FundConstants.SOURCE_PERSONAL.equals(p.getSourceType()) || !settleStatus.equals(row.get("status")))) continue;
             if (keyword != null && !keyword.isBlank()) {
                 String k = keyword.trim();
                 boolean hit = (row.get("applicationNo") != null && String.valueOf(row.get("applicationNo")).contains(k))
@@ -285,7 +277,7 @@ public class FundStatsService {
         LocalDate[] range = range(q);
         LocalDate start = range[0], end = range[1];
         LocalDateTime s = start.atStartOfDay(), e = end.plusDays(1).atStartOfDay(), asOf = end.atTime(23, 59, 59, 999_000_000);
-        StatsData d = load();
+        StatsData d = load(q, end.atTime(23, 59, 59, 999_000_000));
         Period p = period(d, s, e);
         Bal b = balance(d, asOf);
         Map<String, Object> r = new LinkedHashMap<>();
@@ -318,7 +310,7 @@ public class FundStatsService {
         if (!"month".equals(granularity) && !"quarter".equals(granularity) && !"year".equals(granularity)) {
             throw exception(FUND_PARAM_INVALID);
         }
-        StatsData d = load();
+        StatsData d = load(q, end.atTime(23, 59, 59, 999_000_000));
         List<String> periods = new ArrayList<>();
         List<LocalDate[]> windows = new ArrayList<>();
         LocalDate cur = start;
@@ -374,76 +366,73 @@ public class FundStatsService {
             throw exception(FUND_PARAM_INVALID);
         }
         LocalDateTime s = start.atStartOfDay(), e = end.plusDays(1).atStartOfDay(), asOf = end.atTime(23, 59, 59, 999_000_000);
-        StatsData d = load();
+        StatsData d = load(q, asOf);
         List<Map<String, Object>> out = new ArrayList<>();
+        Map<Long, Flow> flows = new HashMap<>();
+        if (!"settleStatus".equals(dimension)) period(d, s, e, flows);
+        if ("member".equals(dimension)) {
+            Set<Long> items = d.ledger.stream().filter(ev -> ev.getOperateTime() != null
+                    && !ev.getOperateTime().isBefore(s) && ev.getOperateTime().isBefore(e)
+                    && ev.getRepaymentItemId() != null).map(FundLedgerDO::getRepaymentItemId).collect(Collectors.toSet());
+            for (FundRepaymentItemDO item : d.repaymentItems) {
+                if (items.contains(item.getId())) flows.computeIfAbsent(item.getPaymentId(), k -> new Flow());
+            }
+        }
+        Map<String, BigDecimal> amt = new LinkedHashMap<>(), net = new HashMap<>();
+        Map<String, BigDecimal> outstanding = new HashMap<>(), receivable = new HashMap<>();
+        Map<String, Integer> cnt = new HashMap<>(), unsettled = new HashMap<>();
+        Map<String, String> labels = new HashMap<>();
         if ("fundSource".equals(dimension)) {
-            Period pp = period(d, s, e);
-            addBreak(out, "PERSONAL", "个人垫付", pp.personalPaid, countPayments(d, s, e, "PERSONAL"), pp.personalPaid);
-            addBreak(out, "PUBLIC", "对公支付", pp.publicPaid, countPayments(d, s, e, "PUBLIC"), pp.publicPaid);
-        } else if ("dept".equals(dimension)) {
-            Map<String, BigDecimal> amt = new LinkedHashMap<>();
-            Map<String, Integer> cnt = new LinkedHashMap<>();
-            for (FundPaymentDO p : d.payments) {
-                if (p.getPaidAt() == null || p.getPaidAt().isBefore(s) || !p.getPaidAt().isBefore(e)) continue;
-                if (p.getSourceType() == null) continue;
-                String key = p.getPayerDeptId() == null ? "NONE" : String.valueOf(p.getPayerDeptId());
-                amt.merge(key, FundSupport.nz(p.getAmount()), BigDecimal::add);
-                cnt.merge(key, 1, Integer::sum);
-            }
-            for (String key : amt.keySet()) {
-                String label = d.deptNames.getOrDefault(key, key);
-                addBreak(out, key, label, amt.get(key), cnt.getOrDefault(key, 0), amt.get(key));
-            }
-        } else if ("category".equals(dimension)) {
-            Map<String, BigDecimal> amt = new LinkedHashMap<>();
-            Map<String, Integer> cnt = new LinkedHashMap<>();
-            for (FundPaymentDO p : d.payments) {
-                if (p.getPaidAt() == null || p.getPaidAt().isBefore(s) || !p.getPaidAt().isBefore(e)) continue;
-                ProcurementApplicationDO app = d.apps.get(p.getApplicationId());
-                String key = app == null || app.getCategory1() == null ? "NONE" : app.getCategory1();
-                amt.merge(key, FundSupport.nz(p.getAmount()), BigDecimal::add);
-                cnt.merge(key, 1, Integer::sum);
-            }
-            for (String key : amt.keySet()) addBreak(out, key, key, amt.get(key), cnt.getOrDefault(key, 0), amt.get(key));
-        } else if ("settleStatus".equals(dimension)) {
-            Bal b = balance(d, asOf);
-            Map<String, BigDecimal> amt = new LinkedHashMap<>();
-            Map<String, Integer> cnt = new LinkedHashMap<>();
-            for (FundPaymentDO p : d.payments) {
+            amt.put("PERSONAL", BigDecimal.ZERO);
+            amt.put("PUBLIC", BigDecimal.ZERO);
+            labels.put("PERSONAL", "个人垫付");
+            labels.put("PUBLIC", "对公支付");
+        }
+        for (FundPaymentDO p : d.payments) {
+            Flow flow = flows.get(p.getId());
+            String key;
+            if ("member".equals(dimension) || "settleStatus".equals(dimension)) {
                 if (!FundConstants.SOURCE_PERSONAL.equals(p.getSourceType())) continue;
                 PerPay pp = perPay(d, p, asOf);
                 if (pp == null) continue;
-                if (pp.aEff.compareTo(BigDecimal.ZERO) <= 0) continue;
-                String st = purchaseService.primaryStatus(pp.aEff, pp.rf, pp.confirmed, pp.returned, pp.u, pp.d, pp.r, pp.open, pp.disputed);
-                amt.merge(st, pp.u, BigDecimal::add);
-                cnt.merge(st, 1, Integer::sum);
-            }
-            for (String st : amt.keySet()) addBreak(out, st, statusLabel(st), amt.get(st), cnt.getOrDefault(st, 0), amt.get(st));
-        } else {
-            Map<String, BigDecimal> amt = new LinkedHashMap<>();
-            Map<String, Integer> cnt = new LinkedHashMap<>();
-            Map<String, BigDecimal> netAmt = new LinkedHashMap<>();
-            Map<String, BigDecimal> outstanding = new LinkedHashMap<>();
-            Map<String, Integer> unsettled = new LinkedHashMap<>();
-            for (FundPaymentDO p : d.payments) {
-                if (!FundConstants.SOURCE_PERSONAL.equals(p.getSourceType())) continue;
-                if (p.getPaidAt() == null || p.getPaidAt().isBefore(s) || !p.getPaidAt().isBefore(e)) continue;
-                PerPay pp = perPay(d, p, asOf);
-                if (pp == null || pp.aEff.compareTo(BigDecimal.ZERO) <= 0) continue;
-                String key = String.valueOf(p.getPayerUserId());
-                amt.merge(key, pp.aEff, BigDecimal::add);
-                cnt.merge(key, 1, Integer::sum);
-                netAmt.merge(key, pp.net, BigDecimal::add);
+                if ("settleStatus".equals(dimension)) {
+                    if (pp.aEff.signum() <= 0) continue;
+                    key = status(pp);
+                    labels.put(key, statusLabel(key));
+                    amt.merge(key, pp.u, BigDecimal::add);
+                    cnt.merge(key, 1, Integer::sum);
+                    continue;
+                }
+                // 发生额取期间事件；期末存量不能按支付日期截断。
+                if (flow == null && pp.u.signum() == 0 && pp.r.signum() == 0 && pp.open.signum() == 0) continue;
+                key = String.valueOf(p.getPayerUserId());
                 outstanding.merge(key, pp.u, BigDecimal::add);
-                if (pp.u.compareTo(BigDecimal.ZERO) > 0) unsettled.merge(key, 1, Integer::sum);
+                receivable.merge(key, pp.r, BigDecimal::add);
+                if (pp.u.signum() > 0) unsettled.merge(key, 1, Integer::sum);
+                if (flow != null) net.merge(key, flow.paid.subtract(flow.refund), BigDecimal::add);
+            } else {
+                if (flow == null || (flow.count == 0 && flow.paid.signum() == 0)) continue;
+                if ("dept".equals(dimension)) {
+                    key = Objects.toString(p.getPayerDeptId(), "NONE");
+                    labels.put(key, Objects.toString(p.getPayerDeptName(), key));
+                } else if ("category".equals(dimension)) {
+                    ProcurementApplicationDO app = d.apps.get(p.getApplicationId());
+                    key = app == null ? "NONE" : Objects.toString(app.getCategory1(), "NONE");
+                } else key = p.getSourceType();
             }
-            for (String key : amt.keySet()) {
-                Map<String, Object> m = baseBreak(key, key, amt.get(key), cnt.getOrDefault(key, 0), amt.get(key));
-                m.put("netAmount", money(netAmt.get(key)));
+            amt.merge(key, flow == null ? BigDecimal.ZERO : flow.paid, BigDecimal::add);
+            cnt.merge(key, flow == null ? 0 : flow.count, Integer::sum);
+        }
+        BigDecimal total = amt.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        for (String key : amt.keySet()) {
+            Map<String, Object> m = baseBreak(key, labels.getOrDefault(key, key), amt.get(key), cnt.getOrDefault(key, 0), total);
+            if ("member".equals(dimension)) {
+                m.put("netAmount", money(net.getOrDefault(key, BigDecimal.ZERO)));
                 m.put("outstandingAmount", money(outstanding.get(key)));
+                m.put("receivableAmount", money(receivable.get(key)));
                 m.put("unsettledCount", unsettled.getOrDefault(key, 0));
-                out.add(m);
             }
+            out.add(m);
         }
         out.sort((a, b) -> {
             int c = dec(b.get("amount")).compareTo(dec(a.get("amount")));
@@ -472,7 +461,7 @@ public class FundStatsService {
                     .append(csv(r.get("count"))).append(',').append(r.get("sharePercent")).append(',')
                     .append(csv(r.get("outstandingAmount"))).append(',').append(csv(r.get("unsettledCount"))).append('\n');
         }
-        sb.append("TOTAL,合计,").append(money(totalAmount)).append(',').append(totalCount).append(",100.00,").append(money(totalOutstanding)).append(",\n");
+        sb.append("TOTAL,合计,").append(money(totalAmount)).append(',').append(totalCount).append(totalAmount.signum() > 0 ? ",100.00," : ",0.00,").append(money(totalOutstanding)).append(",\n");
         return sb.toString();
     }
 
@@ -483,7 +472,7 @@ public class FundStatsService {
         LocalDate asOf = q != null && q.get("asOfDate") != null ? parseDate(q.get("asOfDate")) : null;
         if (asOf == null) asOf = LocalDate.now();
         LocalDateTime asOfT = asOf.atTime(23, 59, 59, 999_000_000);
-        StatsData d = load();
+        StatsData d = load(q, asOfT);
         String[] buckets = {"0-7", "8-30", "31-60", "60+"};
         Map<String, BigDecimal> amt = new LinkedHashMap<>();
         Map<String, Integer> cnt = new LinkedHashMap<>();
@@ -492,9 +481,7 @@ public class FundStatsService {
             if (!FundConstants.SOURCE_PERSONAL.equals(p.getSourceType())) continue;
             PerPay pp = perPay(d, p, asOfT);
             if (pp == null || pp.u.compareTo(BigDecimal.ZERO) <= 0) continue;
-            long days = java.time.temporal.ChronoUnit.DAYS.between(p.getPaidAt().toLocalDate(), asOf);
-            if (days < 0) days = 0;
-            String b = days <= 7 ? "0-7" : days <= 30 ? "8-30" : days <= 60 ? "31-60" : "60+";
+            String b = bucket(p, asOf);
             amt.merge(b, pp.u, BigDecimal::add);
             cnt.merge(b, 1, Integer::sum);
         }
@@ -521,12 +508,21 @@ public class FundStatsService {
         List<FundReceivableReturnItemDO> returnItems = new ArrayList<>();
         List<FundReceivableReturnDO> returns = new ArrayList<>();
         Map<Long, ProcurementApplicationDO> apps = new HashMap<>();
-        Map<String, String> deptNames = new HashMap<>();
+
         Map<Long, FundLedgerDO> paymentEntry = new HashMap<>();
         Map<Long, List<FundLedgerDO>> reversalOf = new HashMap<>();
     }
 
-    private StatsData load() {
+    private String status(PerPay pp) {
+        return purchaseService.primaryStatus(pp.aEff, pp.rf, pp.confirmed, pp.returned, pp.u, pp.d, pp.r, pp.open, pp.disputed);
+    }
+
+    private static String bucket(FundPaymentDO p, LocalDate end) {
+        long days = java.time.temporal.ChronoUnit.DAYS.between(p.getPaidAt().toLocalDate(), end);
+        return days <= 7 ? "0-7" : days <= 30 ? "8-30" : days <= 60 ? "31-60" : "60+";
+    }
+
+    private StatsData load(Map<String, Object> q, LocalDateTime end) {
         StatsData d = new StatsData();
         d.payments = paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>().eq(FundPaymentDO::getTenantId, support.loginTenantId()));
         d.refundItems = refundItemMapper.selectList(new LambdaQueryWrapper<FundRefundItemDO>().eq(FundRefundItemDO::getTenantId, support.loginTenantId()));
@@ -537,13 +533,34 @@ public class FundStatsService {
         d.returnItems = returnItemMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnItemDO>().eq(FundReceivableReturnItemDO::getTenantId, support.loginTenantId()));
         d.returns = returnMapper.selectList(new LambdaQueryWrapper<FundReceivableReturnDO>().eq(FundReceivableReturnDO::getTenantId, support.loginTenantId()));
         for (ProcurementApplicationDO a : applicationMapper.selectList(null)) d.apps.put(a.getId(), a);
-        for (FundPaymentDO p : d.payments) if (p.getPayerDeptId() != null) d.deptNames.put(String.valueOf(p.getPayerDeptId()), p.getPayerDeptName());
+
         d.ledger.sort(Comparator.comparing(FundLedgerDO::getOperateTime, Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(FundLedgerDO::getId));
         for (FundLedgerDO e : d.ledger) {
             if (FundConstants.BIZ_PAYMENT_REGISTERED.equals(e.getBizType()) && e.getPaymentId() != null) d.paymentEntry.putIfAbsent(e.getPaymentId(), e);
             if (FundConstants.BIZ_REVERSAL.equals(e.getBizType()) && e.getReversalOfId() != null)
                 d.reversalOf.computeIfAbsent(e.getReversalOfId(), k -> new ArrayList<>()).add(e);
         }
+        if (q == null) return d;
+        Long member = FundSupport.lng(q.get("memberId")), dept = FundSupport.lng(q.get("deptId"));
+        String source = FundSupport.str(q.get("fundSource")), state = FundSupport.str(q.get("settleStatus"));
+        String season = FundSupport.str(q.get("season")), category = FundSupport.str(q.get("category"));
+        String age = FundSupport.str(q.get("agingBucket"));
+        if (member == null && dept == null && source == null && state == null && season == null && category == null && age == null) return d;
+        d.payments = d.payments.stream().filter(p -> {
+            if (member != null && !member.equals(p.getPayerUserId())) return false;
+            if (dept != null && !dept.equals(p.getPayerDeptId())) return false;
+            if (source != null && !source.equals(p.getSourceType())) return false;
+            ProcurementApplicationDO app = d.apps.get(p.getApplicationId());
+            if (season != null && (app == null || !season.equals(app.getSeason()))) return false;
+            if (category != null && (app == null || !category.equals(app.getCategory1()))) return false;
+            if (state == null && age == null) return true;
+            if (!FundConstants.SOURCE_PERSONAL.equals(p.getSourceType())) return false;
+            PerPay pp = perPay(d, p, end);
+            return pp != null && (state == null || state.equals(status(pp)))
+                    && (age == null || (pp.u.signum() > 0 && age.equals(bucket(p, end.toLocalDate()))));
+        }).collect(Collectors.toList());
+        Set<Long> ids = d.payments.stream().map(FundPaymentDO::getId).collect(Collectors.toSet());
+        d.refundItems = d.refundItems.stream().filter(r -> ids.contains(r.getPaymentId())).collect(Collectors.toList());
         return d;
     }
 
@@ -553,12 +570,26 @@ public class FundStatsService {
         BigDecimal publicPaid = BigDecimal.ZERO, publicRefund = BigDecimal.ZERO, publicNet = BigDecimal.ZERO;
     }
 
+    private static class Flow {
+        BigDecimal paid = BigDecimal.ZERO, refund = BigDecimal.ZERO;
+        int count;
+    }
+
     private Period period(StatsData d, LocalDateTime s, LocalDateTime e) {
+        return period(d, s, e, null);
+    }
+
+    private Period period(StatsData d, LocalDateTime s, LocalDateTime e, Map<Long, Flow> flows) {
         Period p = new Period();
         for (FundPaymentDO pay : d.payments) {
             if (pay.getPaidAt() == null || pay.getPaidAt().isBefore(s) || !pay.getPaidAt().isBefore(e)) continue;
             BigDecimal a = FundSupport.nz(pay.getAmount());
             p.purchasePaid = p.purchasePaid.add(a);
+            if (flows != null) {
+                Flow f = flows.computeIfAbsent(pay.getId(), k -> new Flow());
+                f.paid = f.paid.add(a);
+                f.count++;
+            }
             if (FundConstants.SOURCE_PERSONAL.equals(pay.getSourceType())) p.personalPaid = p.personalPaid.add(a);
             else if (FundConstants.SOURCE_PUBLIC.equals(pay.getSourceType())) p.publicPaid = p.publicPaid.add(a);
         }
@@ -572,6 +603,10 @@ public class FundStatsService {
             if (pay == null) continue;
             BigDecimal a = FundSupport.nz(ev.getAmount());
             p.purchasePaid = p.purchasePaid.subtract(a);
+            if (flows != null) {
+                Flow f = flows.computeIfAbsent(pay.getId(), k -> new Flow());
+                f.paid = f.paid.subtract(a);
+            }
             if (FundConstants.SOURCE_PERSONAL.equals(pay.getSourceType())) p.personalPaid = p.personalPaid.subtract(a);
             else if (FundConstants.SOURCE_PUBLIC.equals(pay.getSourceType())) p.publicPaid = p.publicPaid.subtract(a);
         }
@@ -584,6 +619,10 @@ public class FundStatsService {
             if (rt.isBefore(s) || !rt.isBefore(e)) continue;
             BigDecimal a = FundSupport.nz(ri.getAmount());
             p.refund = p.refund.add(a);
+            if (flows != null) {
+                Flow f = flows.computeIfAbsent(ri.getPaymentId(), k -> new Flow());
+                f.refund = f.refund.add(a);
+            }
             if (FundConstants.SOURCE_PERSONAL.equals(ri.getSourceType())) p.personalRefund = p.personalRefund.add(a);
             else if (FundConstants.SOURCE_PUBLIC.equals(ri.getSourceType())) p.publicRefund = p.publicRefund.add(a);
         }
@@ -594,6 +633,10 @@ public class FundStatsService {
             if (ri == null) continue;
             BigDecimal a = FundSupport.nz(ev.getAmount());
             p.refund = p.refund.subtract(a);
+            if (flows != null) {
+                Flow f = flows.computeIfAbsent(ri.getPaymentId(), k -> new Flow());
+                f.refund = f.refund.subtract(a);
+            }
             if (FundConstants.SOURCE_PERSONAL.equals(ri.getSourceType())) p.personalRefund = p.personalRefund.subtract(a);
             else if (FundConstants.SOURCE_PUBLIC.equals(ri.getSourceType())) p.publicRefund = p.publicRefund.subtract(a);
         }
@@ -850,8 +893,12 @@ public class FundStatsService {
         try { return LocalDate.parse(s, DATE_FMT); } catch (Exception e) { throw exception(FUND_PARAM_INVALID); }
     }
 
-    private long countPayments(StatsData d, LocalDateTime s, LocalDateTime e, String source) {
-        return d.payments.stream().filter(p -> source.equals(p.getSourceType()) && p.getPaidAt() != null && !p.getPaidAt().isBefore(s) && p.getPaidAt().isBefore(e)).count();
+    private List<FundPaymentDO> personalPayments(Long uid) {
+        return paymentMapper.selectList(new LambdaQueryWrapper<FundPaymentDO>()
+                .eq(FundPaymentDO::getTenantId, support.loginTenantId())
+                .eq(FundPaymentDO::getSourceType, FundConstants.SOURCE_PERSONAL)
+                .eq(FundPaymentDO::getPayerUserId, uid)
+                .orderByAsc(FundPaymentDO::getPaidAt).orderByAsc(FundPaymentDO::getId));
     }
 
     private Map<Long, ProcurementApplicationDO> appMap() {
@@ -860,8 +907,13 @@ public class FundStatsService {
         return m;
     }
 
-    private void addBreak(List<Map<String, Object>> out, String key, String label, BigDecimal amount, long count, BigDecimal total) {
-        out.add(baseBreak(key, label, amount, count, total));
+    private static String totalRow(int width, int column, BigDecimal total) {
+        String[] cells = new String[width];
+        Arrays.fill(cells, "");
+        cells[0] = "TOTAL";
+        cells[1] = "合计";
+        cells[column - 1] = money(total);
+        return String.join(",", cells) + "\n";
     }
 
     private Map<String, Object> baseBreak(String key, String label, BigDecimal amount, long count, BigDecimal total) {
