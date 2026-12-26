@@ -178,7 +178,7 @@ def test_g1_g3():
     pid = one("SELECT id FROM foray_procurement_purchase WHERE application_id=%d ORDER BY id DESC LIMIT 1" % app_id)
     pays = payments_of(int(pid))
     R.check("G1 支付 3 笔(800+380+200)", len(pays) == 3 and near(sum(p["amount"] for p in pays), 1380), pays, "G1")
-    p_a = next(p["id"] for p in pays if p["payer"] == PAYER_A)
+    p_a = next(p["id"] for p in pays if p["sourceType"] == "PERSONAL" and p["payer"] == PAYER_A)
     p_b = next(p["id"] for p in pays if p["payer"] == PAYER_B)
     s1 = summary()
     d = delta(base, s1, ["purchasePaidTotal", "netSpendTotal", "personalPaidTotal", "personalNetAdvanceTotal",
@@ -694,18 +694,19 @@ def test_g9_roles(app_ctx):
                      as_user=uid, idem_tag="g9-%s-reg" % uid, expect_ok=False)
         R.expect_forbidden("G9 %s 登记 -> 403" % label, r, "G9")
     # 9101 applicant can register (already covered G1); realFinance 9104 can register (G4/G5 covered).
-    # financial writes: 9105/9106/9103/9102 no
+    # G1's live PERSONAL payments survive G3; cleanup does not reset auto-increment.
+    g1_app, p_a, p_b = app_ctx
     for uid in (9105, 9106, 9103, 9102):
         r = call("POST", "/foray/procurement/refund/create", token=tok(uid), body={
-            "applicationId": app_id, "refundDate": dstr(TODAY), "totalAmount": "1.00", "reason": "QA7 负例",
-            "allocations": [{"paymentId": 1, "amount": "1.00", "sourceType": "PERSONAL"}]}, idem=idem("g9-%s-refund" % uid))
+            "applicationId": g1_app, "refundDate": dstr(TODAY), "totalAmount": "1.00", "reason": "QA7 负例",
+            "allocations": [{"paymentId": p_a, "amount": "1.00", "sourceType": "PERSONAL"}]}, idem=idem("g9-%s-refund" % uid))
         R.expect_forbidden("G9 %d 退款创建 -> 403" % uid, r, "G9")
     for uid in (9105, 9103, 9102):
-        r = repayment_create(PAYER_B, 1, [(1, 1)], as_user=uid, idem_tag="g9-%s-rep" % uid, expect_ok=False)
+        r = repayment_create(PAYER_B, 1, [(p_b, 1)], as_user=uid, idem_tag="g9-%s-rep" % uid, expect_ok=False)
         R.expect_forbidden("G9 %d 归还登记 -> 403" % uid, r, "G9")
     # 9106 holds role 25703, which carries 25733 repayment:create; it must pass
-    # authorization and be rejected by the business rule (not 403).
-    r = repayment_create(PAYER_B, 1, [(1, 1)], as_user=9106, idem_tag="g9-9106-rep", expect_ok=False)
+    # authorization but fail because PAYER_A's payment does not belong to PAYER_B.
+    r = repayment_create(PAYER_B, 1, [(p_a, 1)], as_user=9106, idem_tag="g9-9106-rep", expect_ok=False)
     R.check("G9 9106 归还登记非 403（25703 自带 repayment:create，业务校验拒绝）",
             r.get("http") != 403 and str(r.get("code")) == "1020000115",
             "http=%s code=%s msg=%s" % (r.get("http"), r.get("code"), r.get("msg")), "G9")
@@ -761,7 +762,7 @@ def test_g9_roles(app_ctx):
     remove_temp_menu(25703, 25730)
     remove_temp_menu(25703, 25753)
     # 9106 + 25750/25751 must still 403 on receivable return confirm/void (Captain correction)
-    # seed a receivable return via 25749 later; here assert permission-level denial with id=1.
+    # No return is seeded: both endpoints must reject before looking up this placeholder.
     add_temp_menu(25703, 25750)
     add_temp_menu(25703, 25751)
     for path, label, tag in (("/foray/procurement/receivable/return/confirm", "确认", "g9-9106-confirm"), ("/foray/procurement/receivable/return/void", "作废", "g9-9106-void")):
