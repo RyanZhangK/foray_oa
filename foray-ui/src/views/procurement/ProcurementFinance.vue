@@ -112,7 +112,20 @@ const returnRemark = ref('')
 const returnTarget = ref<FinanceRow | null>(null)
 const upload = ref<HTMLInputElement | null>(null)
 
-const isRepaymentList = computed(() => status.value === 'pending_confirm' || status.value === 'objected')
+const isRepaymentList = computed(() => tab.value === 'advances' && ['pending_confirm', 'objected'].includes(status.value))
+const returnPage = ref(1)
+const returnTotal = ref(0)
+const reconcilePage = ref(1)
+const reconcileTotal = ref(0)
+const keyword = ref('')
+const advanceDates = ref<string[]>([])
+const statDates = ref<string[]>([])
+const dimensions = { member: '成员', dept: '组别', category: '物料类别', fundSource: '资金来源', settleStatus: '结算状态' }
+const statDefaults = {
+  dimension: 'member', granularity: 'month', memberId: '', deptId: '', season: '', category: '',
+  fundSource: '', settleStatus: '', agingBucket: '',
+}
+const filters = ref({ ...statDefaults })
 /** 统一错误文案：不把接口/堆栈/英文错误码直接透给用户（OA-17）。 */
 const errText = (e: unknown) => toUserMessage(e)
 
@@ -158,10 +171,33 @@ function readRoute() {
   returnId.value = Number.isFinite(rid) && rid > 0 ? rid : null
 }
 
-function q(): Record<string, unknown> {
-  const out: Record<string, unknown> = { pageNo: pageNo.value, pageSize }
-  if (status.value !== 'all') out.status = status.value
-  return out
+function dates(range: string[] | null) {
+  return range?.length === 2 ? { startDate: range[0], endDate: range[1] } : {}
+}
+function advanceQuery() {
+  return {
+    ...dates(advanceDates.value),
+    ...(keyword.value.trim() ? { keyword: keyword.value.trim() } : {}),
+    ...(status.value === 'all' ? {} : { settleStatus: status.value }),
+  }
+}
+function statsQuery() {
+  const values = Object.entries(filters.value).filter(([, value]) => value?.trim())
+  return { ...Object.fromEntries(values), ...dates(statDates.value) }
+}
+function resetFilters() {
+  if (tab.value === 'stats') {
+    filters.value = { ...statDefaults }
+    statDates.value = []
+  } else {
+    keyword.value = ''
+    status.value = 'all'
+    advanceDates.value = []
+  }
+  onStatus()
+}
+function clampPage(page: number, count: number) {
+  return Math.min(page, Math.max(1, Math.ceil(count / pageSize)))
 }
 
 /**
@@ -174,7 +210,9 @@ let unsubscribeRefresh: (() => void) | null = null
 async function reload(options: { silent?: boolean } = {}) {
   const seq = ++reloadSeq
   const activeTab = tab.value
-  const listQuery = q()
+  const listQuery = { ...advanceQuery(), pageNo: pageNo.value, pageSize }
+  const returnQuery = { pageNo: returnPage.value, pageSize }
+  const repaymentQuery = { status: status.value.toUpperCase(), pageNo: pageNo.value, pageSize }
   const repaymentList = isRepaymentList.value
   if (!options.silent) loading.value = true
   error.value = ''
@@ -185,7 +223,7 @@ async function reload(options: { silent?: boolean } = {}) {
       let nextRepayments = repayments.value
       let nextTotal = total.value
       if (repaymentList) {
-        const p = await getRepaymentPageApi({ status: status.value, pageNo: pageNo.value, pageSize })
+        const p = await getRepaymentPageApi(repaymentQuery)
         nextRepayments = p.list ?? []
         nextTotal = p.total ?? 0
       } else {
@@ -194,8 +232,8 @@ async function reload(options: { silent?: boolean } = {}) {
         nextTotal = p.total ?? 0
       }
       const rp = can('foray:procurement:receivable:return:query')
-        ? await getReceivableReturnPageApi({ pageNo: 1, pageSize: 20 })
-        : await getReceivableReturnMyPageApi({ pageNo: 1, pageSize: 20 })
+        ? await getReceivableReturnPageApi(returnQuery)
+        : await getReceivableReturnMyPageApi(returnQuery)
       let nextDetail = repaymentDetail.value
       let nextDetailError = ''
       let detailFailed = false
@@ -214,6 +252,7 @@ async function reload(options: { silent?: boolean } = {}) {
       repayments.value = nextRepayments
       total.value = nextTotal
       returns.value = rp.list ?? []
+      returnTotal.value = rp.total ?? 0
       if (returnId.value) {
         repaymentDetail.value = nextDetail
         repaymentDetailError.value = nextDetailError
@@ -221,24 +260,34 @@ async function reload(options: { silent?: boolean } = {}) {
       }
     } else if (activeTab === 'finance') {
       const p = await getAdvancePageApi(listQuery)
-      const rec = await getReconcilePageApi({ status: 'OPEN', pageNo: 1, pageSize: 20 })
-      const rp = await getReceivableReturnPageApi({ pageNo: 1, pageSize: 20 })
+      const rec = await getReconcilePageApi({ status: 'OPEN', pageNo: reconcilePage.value, pageSize })
       if (seq !== reloadSeq) return
       rows.value = p.list ?? []
       total.value = p.total ?? 0
       reconciles.value = rec.list ?? []
-      returns.value = rp.list ?? []
+      reconcileTotal.value = rec.total ?? 0
     } else {
-      const params = { startDate: undefined, endDate: undefined }
+      const params = statsQuery()
       const nextStats = await getStatsSummaryApi(params)
       const nextTrend = await getStatsTrendApi(params)
       const nextBreakdown = await getStatsBreakdownApi(params)
-      const nextAging = await getStatsAgingApi(params)
+      const nextAging = await getStatsAgingApi({ ...params, asOfDate: params.endDate })
       if (seq !== reloadSeq) return
       stats.value = nextStats
       trend.value = nextTrend
       breakdown.value = nextBreakdown
       aging.value = nextAging
+    }
+    if (activeTab !== 'stats') {
+      const last = clampPage(pageNo.value, total.value)
+      const lastReturn = clampPage(returnPage.value, returnTotal.value)
+      const lastRec = clampPage(reconcilePage.value, reconcileTotal.value)
+      if (last !== pageNo.value || lastReturn !== returnPage.value || lastRec !== reconcilePage.value) {
+        pageNo.value = last
+        returnPage.value = lastReturn
+        reconcilePage.value = lastRec
+        await reload(options)
+      }
     }
   } catch (e) {
     if (seq === reloadSeq) error.value = errText(e)
@@ -249,6 +298,7 @@ async function reload(options: { silent?: boolean } = {}) {
 
 function onTab() {
   pageNo.value = 1
+  returnPage.value = reconcilePage.value = 1
   void reload()
 }
 function onStatus() {
@@ -429,10 +479,10 @@ function printPage() {
 async function exportCsv(kind: 'my' | 'all' | 'stats') {
   try {
     const blob = kind === 'my'
-      ? await getMyAdvanceExportApi({})
+      ? await getMyAdvanceExportApi(advanceQuery())
       : kind === 'all'
-        ? await getAdvanceExportApi({})
-        : await getStatsExportApi({})
+        ? await getAdvanceExportApi(advanceQuery())
+        : await getStatsExportApi(statsQuery())
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -448,7 +498,7 @@ watch(
   () => route.query,
   () => {
     readRoute()
-    void reload()
+    onTab()
   },
   { immediate: true },
 )
@@ -559,17 +609,22 @@ async function revokeDesignation(row: FinanceRow) {
       <el-button size="small" @click="reload()">重试</el-button>
     </div>
 
+    <div v-if="tab !== 'stats' && !isRepaymentList" class="toolbar filters no-print">
+      <el-input v-model="keyword" clearable placeholder="单号或物料" aria-label="单号或物料" @change="onStatus" />
+      <el-date-picker v-model="advanceDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="支付开始日期" end-placeholder="支付结束日期" @change="onStatus" />
+      <el-button size="small" @click="resetFilters">清空筛选</el-button>
+    </div>
     <template v-if="tab === 'advances'">
       <ul v-if="summary" class="cards" aria-label="我的垫付概览">
         <li><span class="label">待归还</span><b>{{ formatAmount(summary.pendingReturnAmount) }}</b><span class="hint">未结 {{ summary.unsettledCount }} 笔</span></li>
-        <li><span class="label">待确认到账</span><b>{{ formatAmount(summary.pendingConfirmAmount) }}</b><span class="hint">{{ summary.pendingConfirmCount }} 笔（异议项另见 objected）</span></li>
+        <li><span class="label">待确认到账</span><b>{{ formatAmount(summary.pendingConfirmAmount) }}</b><span class="hint">{{ summary.pendingConfirmCount }} 笔（异议项请查看“有异议”）</span></li>
         <li><span class="label">已确认归还</span><b>{{ formatAmount(summary.confirmedReturnedAmount) }}</b><span class="hint">净垫付 {{ formatAmount(summary.netAdvance) }}</span></li>
         <li><span class="label">异议冻结</span><b>{{ formatAmount(summary.disputedAmount) }}</b><span class="hint">退款 {{ formatAmount(summary.refundTotal) }}</span></li>
       </ul>
 
       <div class="toolbar no-print">
         <DsSegmentedControl v-model="status" :options="STATUS_FILTERS" aria-label="垫付状态" @update:model-value="onStatus" />
-        <el-button size="small" @click="exportCsv('my')">导出我的垫付</el-button>
+        <el-button v-if="!isRepaymentList" size="small" @click="exportCsv('my')">导出我的垫付</el-button>
       </div>
 
       <section v-if="isRepaymentList" class="panel">
@@ -606,10 +661,12 @@ async function revokeDesignation(row: FinanceRow) {
       </section>
 
       <el-pagination
-        v-if="!isRepaymentList && total > pageSize"
+        v-if="total > pageSize"
         class="pager no-print"
         aria-label="资金记录分页"
         background
+        :pager-count="5"
+        small
         layout="prev, pager, next"
         :total="total"
         :page-size="pageSize"
@@ -631,6 +688,9 @@ async function revokeDesignation(row: FinanceRow) {
             </template>
           </el-table-column>
         </el-table>
+        <el-pagination
+v-if="returnTotal > pageSize" v-model:current-page="returnPage" small layout="prev, pager, next"
+          :pager-count="5" :page-size="pageSize" :total="returnTotal" @current-change="reload()" />
         <div v-if="returnDetail" class="detail">
           <h4>返还详情：{{ s(returnDetail, 'returnNo') }}（{{ statusLabel(returnDetail.status) }}）</h4>
           <p>登记不减应收；财务确认实际归还后才减少应收，冲销后恢复。金额：{{ formatAmount(s(returnDetail, 'totalAmount')) }}</p>
@@ -659,6 +719,19 @@ async function revokeDesignation(row: FinanceRow) {
           </el-table-column>
         </el-table>
       </section>
+      <el-pagination
+        v-if="total > pageSize"
+        class="pager no-print"
+        aria-label="资金记录分页"
+        background
+        :pager-count="5"
+        small
+        layout="prev, pager, next"
+        :total="total"
+        :page-size="pageSize"
+        :current-page="pageNo"
+        @current-change="goPage"
+      />
 
       <section class="panel">
         <h3>采购人指定</h3>
@@ -700,11 +773,35 @@ async function revokeDesignation(row: FinanceRow) {
             </template>
           </el-table-column>
         </el-table>
+        <el-pagination
+v-if="reconcileTotal > pageSize" v-model:current-page="reconcilePage" small layout="prev, pager, next"
+          :pager-count="5" :page-size="pageSize" :total="reconcileTotal" @current-change="reload()" />
       </section>
     </template>
 
     <template v-else>
-      <div class="toolbar no-print">
+      <div class="toolbar filters no-print">
+        <el-date-picker v-model="statDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="统计开始日期" end-placeholder="统计结束日期" @change="onStatus" />
+        <el-select v-model="filters.granularity" aria-label="趋势粒度" @change="onStatus">
+          <el-option label="按月" value="month" /><el-option label="按季" value="quarter" /><el-option label="按年" value="year" />
+        </el-select>
+        <el-select v-model="filters.dimension" aria-label="分类维度" @change="onStatus">
+          <el-option v-for="(label, key) in dimensions" :key="key" :label="`按${label}分类`" :value="key" />
+        </el-select>
+        <el-input v-model.trim="filters.memberId" inputmode="numeric" placeholder="成员 ID" aria-label="成员 ID" clearable @change="onStatus" />
+        <el-input v-model.trim="filters.deptId" inputmode="numeric" placeholder="组别 ID" aria-label="组别 ID" clearable @change="onStatus" />
+        <el-input v-model.trim="filters.season" placeholder="赛季" aria-label="赛季" clearable @change="onStatus" />
+        <el-input v-model.trim="filters.category" placeholder="物料一级类别" aria-label="物料一级类别" clearable @change="onStatus" />
+        <el-select v-model="filters.fundSource" placeholder="资金来源" aria-label="资金来源" clearable @change="onStatus">
+          <el-option label="个人垫付" value="PERSONAL" /><el-option label="公款" value="PUBLIC" />
+        </el-select>
+        <el-select v-model="filters.settleStatus" placeholder="结算状态" aria-label="结算状态" clearable @change="onStatus">
+          <el-option v-for="opt in STATUS_FILTERS.slice(1)" :key="String(opt.value)" :label="String(opt.label)" :value="String(opt.value)" />
+        </el-select>
+        <el-select v-model="filters.agingBucket" placeholder="期末未结账龄" aria-label="期末未结账龄" clearable @change="onStatus">
+          <el-option v-for="age in ['0-7', '8-30', '31-60', '60+']" :key="age" :label="age === '60+' ? '超过 60 天' : `${age} 天`" :value="age" />
+        </el-select>
+        <el-button size="small" @click="resetFilters">清空筛选</el-button>
         <el-button size="small" @click="exportCsv('stats')">导出统计</el-button>
       </div>
       <ul v-if="stats" class="cards">
@@ -730,8 +827,10 @@ async function revokeDesignation(row: FinanceRow) {
         <el-table :data="breakdown" size="small" empty-text="无分类数据">
           <el-table-column label="分类" min-width="140"><template #default="{ row }">{{ s(row, 'label') || s(row, 'key') }}</template></el-table-column>
           <el-table-column label="金额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'amount')) }}</template></el-table-column>
+          <el-table-column label="占比" min-width="90"><template #default="{ row }">{{ s(row, 'sharePercent') }}%</template></el-table-column>
           <el-table-column label="笔数" min-width="80"><template #default="{ row }">{{ s(row, 'count') }}</template></el-table-column>
-          <el-table-column label="未结金额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'outstandingAmount')) }}</template></el-table-column>
+          <el-table-column v-if="filters.dimension === 'member'" label="未结金额" min-width="100"><template #default="{ row }">{{ formatAmount(s(row, 'outstandingAmount')) }}</template></el-table-column>
+          <el-table-column v-if="filters.dimension === 'member'" label="未结笔数" prop="unsettledCount" min-width="100" />
         </el-table>
       </section>
       <section class="panel">
@@ -781,6 +880,9 @@ async function revokeDesignation(row: FinanceRow) {
 .finance__print-head p { margin: 0; font-size: 11px; color: #333; }
 .finance__bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.filters { margin-bottom: 12px; }
+.filters :deep(.el-input), .filters :deep(.el-select) { width: 154px; max-width: 100%; }
+.filters :deep(.el-range-editor) { flex: 0 1 300px; min-width: 0; max-width: 100%; }
 .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
 .cards li { display: flex; flex-direction: column; gap: 2px; padding: 12px; border: 1px solid var(--el-border-color-lighter, #ebeef5); border-radius: 8px; }
 .cards b { font-size: 20px; font-variant-numeric: tabular-nums; }
