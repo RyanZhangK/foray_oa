@@ -2221,6 +2221,35 @@ test('A31 采购登记入口：资金台账顶部按权限显示登记采购/登
   assertNoPageErrors(page)
 })
 
+test('t45 概览：待办与最近提醒的空态重试至少 44×44，点击后独立恢复', async () => {
+  const { mock, page } = h
+  const schedulePath = '/foray/schedule/list-by-user-and-period'
+  mock.on('GET', schedulePath, () => ({ error: { code: 403, msg: '没有该操作权限' } }))
+  await page.conn.send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false }, page.sessionId)
+  try {
+    await openAs(page, '/overview')
+    await waitUntil(() => page.eval(`['待办暂未取到', '最近提醒暂未取到'].every(title => document.body.innerText.includes(title))`), { label: '两张日程卡加载失败' })
+    const buttons = await page.eval(`Array.from(document.querySelectorAll('.empty__action.el-button--primary'))
+      .filter(b => b.innerText.trim() === '重试').map(b => {
+        const r = b.getBoundingClientRect()
+        return { title: b.closest('.empty').querySelector('.empty__title').innerText, w: r.width, h: r.height }
+      })`)
+    for (const label of ['待办暂未取到', '最近提醒暂未取到']) {
+      const target = buttons.find(b => b.title.includes(label))
+      assert.ok(target && target.w >= 44 && target.h >= 44, `概览 ${label} 触控: ${JSON.stringify(buttons)}`)
+    }
+    mock.on('GET', schedulePath, () => ({ data: [] }))
+    for (const [label, recovered] of [['待办暂未取到', '新建日程'], ['最近提醒暂未取到', '这几天没有节点']]) {
+      const before = mock.calls('GET', schedulePath).length
+      await page.eval(`Array.from(document.querySelectorAll('.empty')).find(el => el.innerText.includes('${label}')).querySelector('button').click()`)
+      await waitUntil(() => mock.calls('GET', schedulePath).length > before && hasText(page, null, recovered), { label: `${label} 重试成功` })
+    }
+    assertNoPageErrors(page)
+  } finally {
+    await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  }
+})
+
 test('t45 公共失败重试与 body 归还弹窗：触控、对比度和真实提交', async () => {
   const { mock, page } = h
   mock.on('GET', '/bpm/task/todo-page', () => ({ error: { code: 500, msg: '暂不可用' } }))
