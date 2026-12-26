@@ -41,9 +41,15 @@ def write(path, obj):
         f.write(obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False))
 
 
-def suite(groups):
-    return {"results": [{"group": g, "name": "%s ok" % g, "ok": True} for g in groups],
-            "summary": {"failed": 0, "skipped": 0}}
+def recount(report):
+    rows = report["results"]
+    passed = sum(x["ok"] for x in rows)
+    report.update(total=len(rows), passed=passed, failed=len(rows) - passed)
+    return report
+
+
+def suite(name, groups):
+    return recount({"suite": name, "results": [{"group": g, "name": "%s ok" % g, "ok": True} for g in groups]})
 
 
 def browser_report():
@@ -77,21 +83,27 @@ def browser_report():
 def valid_evidence():
     fin_groups = sorted({g for _, _, fg, _ in idx.ITEMS for g in fg if g.startswith("G")})
     att_groups = sorted({g for _, _, fg, _ in idx.ITEMS for g in fg if g.startswith("A")})
-    attendance = suite([g for g in att_groups if g != "A15"])
+    auth = suite("auth", [])
+    for group, cases in idx.AUTH_REQUIRED.items():
+        for name, expected in cases.items():
+            detail = {"allow": "http=200 code=0", "deny": "http=200 code=403", "guard": "deleted=0"}[expected]
+            auth["results"].append({"group": group, "name": name, "ok": True, "detail": detail})
+    attendance = suite("attendance", [g for g in att_groups if g != "A15"])
     for name in ("A15 本人待归还摘要含金额与笔数", "A15 本人近13周热力图范围与天数正确", "A15 同一热力图响应含本月出勤摘要"):
         attendance["results"].append({"group": "A15", "name": name, "ok": True})
     return {
-        "finance/results_finance.json": suite(fin_groups),
-        "attendance/results_attendance.json": attendance,
-        "auth/results_auth.json": suite(["C1", "C2", "C3", "C4"]),
+        "finance/results_finance.json": suite("finance", fin_groups),
+        "attendance/results_attendance.json": recount(attendance),
+        "auth/results_auth.json": recount(auth),
         "browser/report.json": browser_report(),
     }
 
 
-def run_index(evidence, mutate=None, raw=None):
-    tmp = tempfile.mkdtemp(prefix="qa7-index-selftest-")
+def run_index(evidence, mutate=None, raw=None, entry=False):
+    root = tempfile.mkdtemp(prefix="qa7-index-selftest-")
+    tmp = os.path.join(root, "phase3")
     try:
-        ev = valid_evidence()
+        ev = evidence if evidence is not None else valid_evidence()
         if mutate:
             mutate(ev)
         for rel, obj in ev.items():
@@ -99,8 +111,18 @@ def run_index(evidence, mutate=None, raw=None):
         if raw:
             for rel, text in raw.items():
                 write(os.path.join(tmp, rel), text)
-        env = dict(os.environ, QA_PHASE3_EVIDENCE=tmp)
-        p = subprocess.run([sys.executable, INDEX], env=env, capture_output=True, text=True)
+        env = dict(os.environ, QA_PHASE3_EVIDENCE=tmp, QA_EVIDENCE_DIR=tmp)
+        cmd = [sys.executable, INDEX]
+        if entry:
+            # Exercise the unmodified phase3 entry and its PIPESTATUS propagation.
+            # Only evidence producers are stubbed; no browser/DB or real secrets.
+            scripts = os.path.join(root, "repo", "docker", "verify", "qa", "phase3")
+            for name in ("prepare_fixture.py", "auth_cache_qa.py", "finance_api_qa.py",
+                         "attendance_api_qa.py", "browser/seed_finance.py", "browser/run.sh"):
+                write(os.path.join(scripts, name), "# use the isolated evidence above\n")
+            shutil.copy(INDEX, scripts)
+            cmd = ["bash", shutil.copy(os.path.join(HERE, "run.sh"), scripts)]
+        p = subprocess.run(cmd, env=env, capture_output=True, text=True)
         errors = []
         try:
             with open(os.path.join(tmp, "acceptance-index.json"), encoding="utf-8") as f:
@@ -109,7 +131,7 @@ def run_index(evidence, mutate=None, raw=None):
             pass
         return p.returncode, (p.stdout + p.stderr), errors
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def expect(name, cond, detail=""):
@@ -118,17 +140,76 @@ def expect(name, cond, detail=""):
         raise AssertionError(name + (": " + detail if detail else ""))
 
 
+def api_gate_cases():
+    def rejects(label, ev, reason):
+        for entry in (False, True):
+            rc, out, errors = run_index(ev, entry=entry)
+            propagated = not entry or "auth=0 finance=0 attendance=0 browser_seed=0 browser=0 index=1" in out
+            expect("%s rejects %s" % ("phase3 entry" if entry else "index", label),
+                   rc == 1 and propagated and any(reason in e for e in errors), out + str(errors))
+
+    auth = "auth/results_auth.json"
+    rc, out, errs = run_index(None, entry=True)
+    expect("phase3 entry complete evidence passes", rc == 0 and "index=0" in out and not errs, out)
+    for key, value in (("total", 0), ("passed", -1), ("failed", 1), ("failed", False)):
+        ev = valid_evidence()
+        ev[auth][key] = value
+        rejects("auth.%s=%r" % (key, value), ev, "auth." + key)
+    ev = valid_evidence()
+    ev[auth].pop("passed")
+    rejects("missing API count", ev, "auth.passed")
+    ev = valid_evidence()
+    ev[auth] = None
+    rejects("null auth report", ev, "结果结构非法")
+    for suite, group in (("attendance", "A7"), ("finance", "X")):
+        ev = valid_evidence()
+        report = ev["%s/results_%s.json" % (suite, suite)]
+        report["results"].append({"group": group, "name": "unmapped", "ok": False})
+        recount(report)  # totals agree, failure must still block independently of OA mapping
+        rejects("failed " + group, ev, "API 断言失败：" + suite)
+    for group in ("C1", "C2", "C3", "C4"):
+        ev = valid_evidence()
+        report = ev[auth]
+        report["results"] = [x for x in report["results"] if x["group"] != group]
+        recount(report)
+        rejects("missing " + group, ev, "授权必测证据缺失或重复：" + group)
+        ev = valid_evidence()
+        rows = [x for x in ev[auth]["results"] if x["group"] == group]
+        rows[-1]["ok"] = False
+        recount(ev[auth])
+        rejects("failed " + group, ev, "API 断言失败：auth " + group)
+        for row in rows:
+            row.update(ok=True, skipped=True, informational=True)
+        recount(ev[auth])
+        rejects("no execution in " + group, ev, "授权必测证据缺失或重复：" + group)
+        ev = valid_evidence()
+        target = next(x for x in ev[auth]["results"] if x["group"] == group and
+                      ("403" in x["name"] if group != "C3" else "第2轮" in x["name"]))
+        target.update(skipped=True, informational=True)
+        rejects("informational skip replacing " + target["name"], ev, "授权必测证据缺失或重复：" + group)
+        target.pop("skipped")
+        target.pop("informational")
+        target["detail"] = "http=200 code=403" if group == "C3" else "http=200 code=0"
+        rejects("wrong response for " + group, ev, "授权响应与预期不符：" + group)
+
+
 def index_cases():
+    api_gate_cases()
     rc, out, errs = run_index(None)
     expect("index complete evidence passes", rc == 0 and not errs, out)
     def missing_a15(ev):
         ev["attendance/results_attendance.json"]["results"] = [
             x for x in ev["attendance/results_attendance.json"]["results"] if x.get("group") != "A15"
         ]
+        recount(ev["attendance/results_attendance.json"])
     rc, out, errs = run_index(None, mutate=missing_a15)
-    expect("index missing OA-32 A15 workbench group fails", rc != 0 and "FAIL" in out, out)
-    rc, out, errs = run_index(None, mutate=lambda ev: ev["attendance/results_attendance.json"]["results"].pop())
-    expect("index partial OA-32 A15 projections fail", rc != 0, out)
+    expect("index missing OA-32 A15 workbench group fails", rc != 0 and "FAIL" in out and not errs, out)
+    def partial_a15(ev):
+        report = ev["attendance/results_attendance.json"]
+        report["results"].pop()
+        recount(report)
+    rc, out, errs = run_index(None, mutate=partial_a15)
+    expect("index partial OA-32 A15 projections fail", rc != 0 and not errs, out)
     def skipped_day_link(ev):
         check = next(x for x in ev["browser/report.json"]["checks"] if x["name"] == "OA32 detail navigation preserves query day")
         check.update(skipped=True, informational=True)

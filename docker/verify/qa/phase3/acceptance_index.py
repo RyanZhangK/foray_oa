@@ -59,24 +59,94 @@ def load_json(rel):
         return None, p, "索引错误：%s 无法解析（%s）" % (rel, e)
 
 
+# auth_cache_qa.py publishes assertion names, not stable case IDs. Match both
+# group and name so a repeated allow cannot stand in for a missing denial.
+AUTH_REQUIRED = {
+    "C1": {
+        "C1 精确失效 QA 权限缓存（未全局清空，哨兵保留）": "guard",
+        "C1 冷缓存 qa9101 热力图 200": "allow",
+        "C1 冷缓存 qa9101 采购分页 200": "allow",
+        "C1 反例 qa9113 热力图 403": "deny",
+        "C1 反例 qa9113 采购分页 403": "deny",
+        "C1 普通成员 qa9102 采购分页 200（角色 25704 自带 query 权限）": "allow",
+    },
+    "C2": {
+        "C2 预热：9112 查看 9107 热力图 200（填充 3043 角色缓存）": "allow",
+        "C2 热缓存因果：DB 撤销 3043 但不失效缓存仍 200（旧授权滞留）": "allow",
+        "C2 精确失效后缺 3043 授权：9112 查看 9107 热力图 403（未放宽团队查看）": "deny",
+        "C2 fixture 精确失效后 9112 查看 9107 热力图 200": "allow",
+        "C2 fixture 精确失效后 qa9101 热力图 200": "allow",
+        "C2 fixture 精确失效后 qa9101 采购分页 200（25704 自带 query 权限）": "allow",
+    },
+    "C3": {
+        "C3 第1轮预热调用 qa9101 热力图 200": "allow",
+        "C3 第1轮再跑 fixture 后采购分页 200": "allow",
+        "C3 第2轮预热调用 qa9101 热力图 200": "allow",
+        "C3 第2轮再跑 fixture 后采购分页 200": "allow",
+        "C3 连续 fixture 后热力图 200": "allow",
+    },
+    "C4": {
+        "C4 连续运行后 qa9113 热力图仍 403": "deny",
+        "C4 连续运行后 qa9102 采购分页仍 200（角色 25704 合法）": "allow",
+        "C4 普通成员 qa9102 热力图 200（未放宽到无权用户）": "allow",
+        "C4 本人成员 qa9102 可读本人假勤申请（3011）": "allow",
+        "C4 无权限 qa9113 假勤申请仍 403": "deny",
+    },
+}
+
+
+def validate_auth(executed, errors):
+    for group, cases in AUTH_REQUIRED.items():
+        for name, expected in cases.items():
+            rows = [x for x in executed if x["group"] == group and x["name"] == name and x["ok"]]
+            if len(rows) != 1:
+                errors.append("授权必测证据缺失或重复：%s/%s（通过 %d 次）" % (group, name, len(rows)))
+                continue
+            # See Results.expect_forbidden: either transport or business code 403.
+            fields = str(rows[0].get("detail", "")).split()[:2]
+            if ((expected == "allow" and fields != ["http=200", "code=0"]) or
+                    (expected == "deny" and "http=403" not in fields and "code=403" not in fields)):
+                errors.append("授权响应与预期不符：%s/%s" % (group, name))
+
+
 def validate_suite(data, suite, errors):
-    """Validate one API results file; returns (items, ok)."""
+    """Cross-check qa_api.Results.summary and return executed assertions only."""
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
         errors.append("索引错误：%s 结果结构非法（缺少 results 列表）" % suite)
         return []
+    if data.get("suite") != suite:
+        errors.append("索引错误：%s suite 不匹配" % suite)
     items = data["results"]
-    if not items:
-        errors.append("零执行：%s 未产生任何断言" % suite)
+    passed = 0
+    executed = []
     for i, x in enumerate(items):
-        if not isinstance(x, dict) or not isinstance(x.get("ok"), bool) or "name" not in x or "group" not in x:
+        if (not isinstance(x, dict) or not isinstance(x.get("ok"), bool)
+                or not all(isinstance(x.get(k), str) and x[k].strip() for k in ("name", "group"))
+                or not all(isinstance(x.get(k, False), bool) for k in ("skipped", "informational"))):
             errors.append("索引错误：%s results[%d] 结构非法" % (suite, i))
-        elif x.get("skipped") and not x.get("informational"):
-            errors.append("必测跳过：%s %s/%s" % (suite, x.get("group"), x.get("name")))
+            continue
+        if x["ok"]:
+            passed += 1
+        else:
+            errors.append("API 断言失败：%s %s/%s" % (suite, x["group"], x["name"]))
+        if x.get("skipped"):
+            if not x.get("informational"):
+                errors.append("必测跳过：%s %s/%s" % (suite, x["group"], x["name"]))
+            continue
+        executed.append(x)
+    if not executed:
+        errors.append("零执行：%s 未产生任何执行断言" % suite)
+    counts = {"total": len(items), "passed": passed, "failed": len(items) - passed}
+    for key, actual in counts.items():
+        if type(data.get(key)) is not int or data[key] != actual:
+            errors.append("索引错误：%s.%s=%r 与逐条结果 %d 不符" % (suite, key, data.get(key), actual))
+    if suite == "auth":
+        validate_auth(executed, errors)
     if isinstance(data.get("summary"), dict):
         summary = data["summary"]
         if summary.get("failed", 0) or summary.get("skipped", 0):
             errors.append("索引错误：%s summary 含 failed=%s skipped=%s" % (suite, summary.get("failed"), summary.get("skipped")))
-    return items
+    return executed
 
 
 def validate_browser(br, errors):
@@ -150,9 +220,9 @@ def main():
     for err in (fin_err, att_err, auth_err, br_err):
         if err:
             errors.append(err)
-    fin_items = validate_suite(fin, "finance", errors) if fin is not None else []
-    att_items = validate_suite(att, "attendance", errors) if att is not None else []
-    auth_items = validate_suite(auth, "auth", errors) if auth is not None else []
+    fin_items = validate_suite(fin, "finance", errors) if not fin_err else []
+    att_items = validate_suite(att, "attendance", errors) if not att_err else []
+    auth_items = validate_suite(auth, "auth", errors) if not auth_err else []
     br_checks = validate_browser(br, errors) if br is not None else []
     br_failed = sum(1 for c in br_checks if isinstance(c, dict) and not c.get("ok") and not c.get("skipped"))
     br_skipped = sum(1 for c in br_checks if isinstance(c, dict) and c.get("skipped"))
