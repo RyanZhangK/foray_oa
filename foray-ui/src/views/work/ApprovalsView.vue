@@ -78,7 +78,9 @@ function openProcurement(applicationNo: string) {
           :type="box[0] === key ? 'primary' : 'default'"
           :class="{ 'ds-btn--signal': box[0] === key }"
           :aria-label="`${label}审批`"
-        >{{ label }}</el-button>
+        >
+          {{ label }}
+        </el-button>
       </RouterLink>
     </el-space>
     <!-- @vue-generic {Row} -->
