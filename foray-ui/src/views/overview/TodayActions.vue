@@ -49,12 +49,18 @@ function confirmPunch() {
 <template>
   <el-space wrap>
     <el-button v-if="error" @click="retry">{{ error }} · 重试</el-button>
-    <el-button v-else type="primary" :loading="busy || !data" @click="confirmPunch"
-      >
-今日{{ data }}
+    <el-button v-else type="primary" class="ds-btn--signal" :loading="busy || !data" @click="confirmPunch">
+      今日{{ data }}
     </el-button>
     <span v-if="failure" role="alert">{{ failure }}，请重试</span>
     <el-button v-if="todoError" @click="reload">待办未知 · 重试</el-button>
     <RouterLink v-else to="/approvals?box=todo">我的待办 {{ count ?? '—' }}</RouterLink>
   </el-space>
 </template>
+
+<style scoped>
+.el-button {
+  min-width: 44px;
+  min-height: 44px;
+}
+</style>

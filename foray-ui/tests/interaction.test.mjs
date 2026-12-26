@@ -2221,6 +2221,49 @@ test('A31 采购登记入口：资金台账顶部按权限显示登记采购/登
   assertNoPageErrors(page)
 })
 
+test('t45 概览：桌面与手机的签到、签退按钮触控至少 44×44，亮暗主题文字达到 AA', async () => {
+  const { mock, page } = h
+  let punched = false
+  registerOverview(mock, {
+    punchPage: () => punched
+      ? { list: [{ id: 1, punchType: 1, punchTime: `${TODAY} 08:55:00`, source: 1, status: 0 }], total: 1 }
+      : { list: [], total: 0 },
+  })
+  try {
+    for (const width of [1366, 390]) {
+      await page.conn.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width === 390 }, page.sessionId)
+      for (const action of ['今日签到', '今日签退']) {
+        punched = action === '今日签退'
+        await openAs(page, '/overview')
+        await waitUntil(() => hasAction(page, null, action), { label: action })
+        for (const dark of [false, true]) {
+          const target = await page.eval(`(() => {
+            document.documentElement.classList.toggle('dark', ${dark})
+            const b = Array.from(document.querySelectorAll('button')).find(el => el.innerText.trim() === '${action}')
+            b.getAnimations().forEach(animation => animation.finish())
+            const rect = b.getBoundingClientRect()
+            const rgb = color => color.match(/[\\d.]+/g).map(Number)
+            const lum = channels => {
+              const [r, g, b] = channels.map(n => n / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4)
+              return .2126 * r + .7152 * g + .0722 * b
+            }
+            const base = rgb(getComputedStyle(document.body).backgroundColor)
+            const bg = rgb(getComputedStyle(b).backgroundColor)
+            const alpha = bg[3] ?? 1
+            const surface = lum(bg.slice(0, 3).map((n, i) => n * alpha + base[i] * (1 - alpha)))
+            const text = lum(rgb(getComputedStyle(b.querySelector('span') || b).color))
+            return { w: rect.width, h: rect.height, ratio: (Math.max(surface, text) + .05) / (Math.min(surface, text) + .05) }
+          })()`)
+          assert.ok(target.w >= 44 && target.h >= 44 && target.ratio >= 4.5, `${width}px ${action} dark=${dark}: ${JSON.stringify(target)}`)
+        }
+      }
+    }
+    assertNoPageErrors(page)
+  } finally {
+    await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+  }
+})
+
 test('t45 概览：待办与最近提醒的空态重试至少 44×44，点击后独立恢复', async () => {
   const { mock, page } = h
   const schedulePath = '/foray/schedule/list-by-user-and-period'
