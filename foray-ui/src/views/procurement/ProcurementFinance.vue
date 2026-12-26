@@ -171,6 +171,11 @@ function readRoute() {
   returnId.value = Number.isFinite(rid) && rid > 0 ? rid : null
 }
 
+function applyRange(value: string[] | null) {
+  if (tab.value === 'stats') statDates.value = value ?? []
+  else advanceDates.value = value ?? []
+  onStatus()
+}
 function dates(range: string[] | null) {
   return range?.length === 2 ? { startDate: range[0], endDate: range[1] } : {}
 }
@@ -611,7 +616,7 @@ async function revokeDesignation(row: FinanceRow) {
 
     <div v-if="tab !== 'stats' && !isRepaymentList" class="toolbar filters no-print">
       <el-input v-model="keyword" clearable placeholder="单号或物料" aria-label="单号或物料" @change="onStatus" />
-      <el-date-picker v-model="advanceDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="支付开始日期" end-placeholder="支付结束日期" @change="onStatus" />
+      <el-date-picker :model-value="advanceDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="支付开始日期" end-placeholder="支付结束日期" @update:model-value="applyRange" />
       <el-button size="small" @click="resetFilters">清空筛选</el-button>
     </div>
     <template v-if="tab === 'advances'">
@@ -781,7 +786,7 @@ v-if="reconcileTotal > pageSize" v-model:current-page="reconcilePage" small layo
 
     <template v-else>
       <div class="toolbar filters no-print">
-        <el-date-picker v-model="statDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="统计开始日期" end-placeholder="统计结束日期" @change="onStatus" />
+        <el-date-picker :model-value="statDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="统计开始日期" end-placeholder="统计结束日期" @update:model-value="applyRange" />
         <el-select v-model="filters.granularity" aria-label="趋势粒度" @change="onStatus">
           <el-option label="按月" value="month" /><el-option label="按季" value="quarter" /><el-option label="按年" value="year" />
         </el-select>

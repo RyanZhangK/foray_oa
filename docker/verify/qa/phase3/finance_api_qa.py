@@ -4,12 +4,15 @@
 All data is synthetic and lives in the isolated QA stack. Amounts are strings
 with two decimals; every money write carries Idempotency-Key.
 """
+import csv
+import io
 import json
 import os
 import sys
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from decimal import Decimal, ROUND_HALF_UP
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qa_api import (EVIDENCE, TOKENS, TODAY, Results, amount, as_num, call, create_and_approve_application,
@@ -628,6 +631,13 @@ def test_g7():
             rows = rows.get("list") or []
         total = round(sum(num(x, "amount") for x in rows), 2)
         R.check("G7 breakdown %s 合计 = summary.%s" % (dim, key), near(total, num(s, key)), {"sum": total, "summary": num(s, key), "rows": rows[:3]}, "G7")
+        denominator = sum((Decimal(str(x["amount"])) for x in rows), Decimal(0))
+        for row in rows:
+            expected = (Decimal(str(row["amount"])) * 100 / denominator).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP) if denominator else Decimal(0)
+            R.check("G7 %s %s 占比按同维度总额计算" % (dim, row.get("key")),
+                    row.get("sharePercent") is not None and Decimal(str(row["sharePercent"])) == expected,
+                    {"row": row, "expected": str(expected)}, "G7")
     r = call("GET", "/foray/procurement/stats/aging", token=tok(FIN), params=dict(params, asOfDate=END))
     R.expect_ok("G7 aging 可调用", r, "G7")
     rows = (r.get("data") or []) if R.ok(r) else []
@@ -642,6 +652,13 @@ def test_g7():
     raw = r.get("raw") or b""
     text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
     R.check("G7 export 含表头/TOTAL", "key,label,amount,count,share_percent" in text and "TOTAL,合计" in text, text[:200], "G7")
+    csv_rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
+    widths = [len(row) for row in csv_rows if row]
+    R.check("G7 CSV 每行列数与表头一致", bool(widths) and all(w == widths[0] for w in widths), widths, "G7")
+    totals = [row for row in csv_rows[1:] if row and row[0] == "TOTAL"]
+    R.check("G7 CSV TOTAL 行金额位于 amount 列",
+            len(totals) == 1 and len(totals[0]) > 2 and bool(totals[0][2])
+            and Decimal(totals[0][2]) == Decimal(str(s["personalPaidTotal"])), totals, "G7")
     with open(os.path.join(EVIDENCE, "export-g07.csv"), "w", encoding="utf-8") as f:
         f.write(text)
     try:
@@ -650,6 +667,31 @@ def test_g7():
             _json.dump({"summary": s, "asOfDate": END, "note": "QA 独立 API 汇总对账（字段直读 summary 与 trend/breakdown/aging 合计）"}, f, ensure_ascii=False, indent=1)
     except Exception:
         pass
+
+
+    for scope, user, width, money_index, id_index in (
+            ("my-", PAYER_A, 12, 8, 0), ("", FIN, 18, 14, 4)):
+        prefix = "/foray/procurement/advance/" + scope
+        page = call("GET", prefix + "page", token=tok(user), params=dict(params, pageNo=1, pageSize=100))
+        R.expect_ok("G7 %s垫付列表可调用" % scope, page, "G7")
+        listed = page.get("data") or {}
+        lines = listed.get("list") or []
+        export = call("GET", prefix + "export", token=tok(user), params=params)
+        parsed = list(csv.reader(io.StringIO((export.get("raw") or b"").decode("utf-8-sig"))))
+        shape_ok = export.get("http") == 200 and len(parsed) >= 3 and all(len(row) == width for row in parsed)
+        R.check("G7 %s垫付 CSV 每行 %d 列" % (scope, width), shape_ok, [len(row) for row in parsed], "G7")
+        if shape_ok:
+            expected_ids = sorted(str(row["paymentId"]) for row in lines)
+            exported_ids = sorted(row[id_index] for row in parsed[1:-1])
+            R.check("G7 %s垫付列表和 CSV ID 集合一致" % scope,
+                    bool(lines) and len(lines) == listed.get("total") and expected_ids == exported_ids,
+                    {"list": expected_ids, "export": exported_ids}, "G7")
+            expected_total = sum((Decimal(str(row["outstandingAmount"])) for row in lines), Decimal(0))
+            footer = parsed[-1]
+            R.check("G7 %s未结金额合计在第 %d 列" % (scope, money_index + 1),
+                    parsed[0][money_index] == "outstandingAmount" and footer[:2] == ["TOTAL", "合计"]
+                    and bool(footer[money_index]) and Decimal(footer[money_index]) == expected_total
+                    and all(not cell for i, cell in enumerate(footer[2:], 2) if i != money_index), footer, "G7")
 
 
 def test_g8():
