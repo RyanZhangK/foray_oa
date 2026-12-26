@@ -565,7 +565,7 @@ public class FundPurchaseService {
             BigDecimal U = FundSupport.maxZero(net.subtract(confirmed));
             BigDecimal open = FundSupport.maxZero(FundSupport.nz(queryMapper.sumOpenByPayment(paymentId, support.loginTenantId())));
             BigDecimal D = FundSupport.maxZero(open.subtract(U));
-            if (D.compareTo(BigDecimal.ZERO) <= 0) return BigDecimal.ZERO;
+            // D=0 只表示无冲突，异议单仍须计入全部未结额。
             Map<Long, BigDecimal> conflicts = FundConflicts.conflictsByItem(items, D);
             Map<Long, Boolean> objectedByHeader = new HashMap<>();
             BigDecimal disputed = BigDecimal.ZERO;

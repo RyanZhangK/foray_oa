@@ -1142,6 +1142,58 @@ class FundMysqlConcurrencyTest {
     // ==================== F11/F12：多 header 退款后 disputed 与列表/导出/汇总/统计同一 FIFO ====================
 
     @Test
+    void disputed_noConflict_multiHeader_confirmOtherAndWithdraw_allViewsConsistent() {
+        Map<String, Object> purchase = registerPayments(newApplication(), PAYER, "800.00");
+        Long purchaseId = idOf(purchase);
+        Long paymentId = paymentIds(purchase).get(0);
+        Long first = repayCreateAs(FIN, PAYER, paymentId, "300.00");
+        Long second = repayCreateAs(FIN, PAYER, paymentId, "500.00");
+        assertNoConflictViews(purchaseId, paymentId, second, false, "800.00", "0.00");
+
+        as(PAYER);
+        repaymentService.object(key(), body("repaymentId", second, "reason", "第二笔未到账"));
+        assertMoney("0.00", repItemVO(first).get("disputedAmount"));
+        assertNoConflictViews(purchaseId, paymentId, second, true, "800.00", "0.00");
+        asTenant(PAYER, 2L);
+        assertMoney("0.00", purchaseService.disputedByPayment(paymentId));
+        assertMoney("0.00", statsService.mySummary().get("disputedAmount"));
+
+        repayConfirm(first);
+        assertEquals("CONFIRMED", repaymentVO(first).get("status"));
+        assertNoConflictViews(purchaseId, paymentId, second, true, "500.00", "300.00");
+        as(PAYER);
+        repaymentService.withdraw(key(), body("repaymentId", second));
+        assertNoConflictViews(purchaseId, paymentId, second, false, "500.00", "300.00");
+    }
+
+    private static void assertNoConflictViews(Long purchaseId, Long paymentId, Long second, boolean objected,
+                                              String outstanding, String confirmed) {
+        String disputed = objected ? "500.00" : "0.00";
+        String status = objected ? "OBJECTED" : "PENDING_CONFIRM";
+        Map<String, Object> header = repaymentVO(second);
+        assertEquals(status, header.get("status"));
+        Map<String, Object> item = castList(header.get("items")).get(0);
+        assertEquals(status, item.get("status"));
+        assertMoney("0.00", item.get("conflictAmount"));
+        assertMoney(disputed, item.get("disputedAmount"));
+        Map<String, Object> payment = castList(purchaseService.get(purchaseId).get("payments")).get(0);
+        as(PAYER);
+        for (Map<String, Object> row : List.of(payment, statsService.advanceGet(paymentId))) {
+            assertEquals(objected ? "objected" : "pending_confirm", row.get("status"));
+            assertMoney("0.00", row.get("conflictAmount"));
+            assertMoney(disputed, row.get("disputedAmount"));
+            assertMoney(outstanding, row.get("outstandingAmount"));
+            assertMoney(outstanding, row.get("pendingConfirmAmount"));
+            assertMoney(confirmed, row.get("confirmedReturnedAmount"));
+        }
+        Map<String, Object> my = statsService.mySummary();
+        assertMoney(disputed, my.get("disputedAmount"));
+        assertMoney(outstanding, my.get("pendingConfirmAmount"));
+        assertMoney(outstanding, my.get("pendingReturnAmount"));
+        assertMoney(confirmed, my.get("confirmedReturnedAmount"));
+    }
+
+    @Test
     void disputed_fifo_multiHeader_objected_100_refund880_allViewsConsistent() {
         Long app = newApplication();
         Map<String, Object> purchaseVo = registerPayments(app, PAYER, "1000.00");
