@@ -313,6 +313,9 @@ public class FundRepaymentService {
         Long uid = support.loginUserId();
         boolean all = support.allFinance(uid);
         boolean handler = support.handler(uid);
+        // 页面筛选值与归还单存储枚举区分，避免依赖数据库排序规则。
+        if ("pending_confirm".equals(status)) status = FundConstants.PENDING_CONFIRM;
+        if ("objected".equals(status)) status = FundConstants.OBJECTED;
         List<FundRepaymentDO> list = repaymentMapper.selectList(
                 new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FundRepaymentDO>().eq(FundRepaymentDO::getTenantId, support.loginTenantId())
                         .eq(payerUserId != null, FundRepaymentDO::getPayerUserId, payerUserId)

@@ -26,7 +26,8 @@ const server = createServer(async (req, res) => {
     let data = { list: [], total: 0 }
     if (resource.endsWith('/get-permission-info')) data = { user: { id: 9101, nickname: 'QA', deptName: 'QA' }, roles: ['super_admin'], permissions: [] }
     if (resource === 'repayment/page') {
-      const all = rows[query.status] ?? []
+      assert.ok(['pending_confirm', 'objected'].includes(query.status))
+      const all = rows[query.status.toUpperCase()]
       const offset = (Number(query.pageNo) - 1) * Number(query.pageSize)
       data = { list: all.slice(offset, offset + Number(query.pageSize)), total: all.length }
     }
