@@ -913,7 +913,7 @@ async function runStates() {
               if (state === 'loading') net.hook((url, method) => method === 'GET' && url.includes('/admin-api/'), async () => ({ delay: 2500, then: 'continue' }))
               if (state === 'error') net.hook((url, method) => method === 'GET' && url.includes('/admin-api/'), () => ({ fail: { status: 500, code: 500, msg: '模拟服务异常' } }))
               if (state === 'empty') net.hook(
-                (url, method) => method === 'GET' && (/\/admin-api\/.*\/(page|my-page)(\?|$)/.test(url) || /\/admin-api\/.*\/stats\/(summary|trend|breakdown|aging)(\?|$)/.test(url)),
+                (url, method) => method === 'GET' && (/\/admin-api\/.*\/(page|my-page|todo-page)(\?|$)/.test(url) || /\/admin-api\/.*\/stats\/(summary|trend|breakdown|aging)(\?|$)/.test(url)),
                 (url) => {
                   if (/\/stats\/summary(\?|$)/.test(url)) return { body: {} }
                   if (/\/stats\/(trend|breakdown|aging)(\?|$)/.test(url)) return { body: [] }
@@ -924,17 +924,34 @@ async function runStates() {
               await page.goto(resolveRoute(def.route))
               await sleep(state === 'loading' ? 600 : 1400)
               await page.screenshot(shot(`s-${def.key}-${state}-${vpKey}.png`), { fullPage: true }).catch(() => {})
+              // 采购页还有统计和待办，不能用旁边卡片的提示替代列表本身的状态。
+              const listPage = key === 'procurement-list'
               const probe = await page.eval(`(() => {
-                const text = document.body ? document.body.innerText : '';
-                const sel = '[data-state],[class*="state"],[class*="skeleton"],[class*="empty"],[class*="error"],[class*="loading"],.el-loading-mask,.el-loading-spinner,[aria-busy="true"]';
-                return { text: text.slice(0, 4000), markers: Array.from(document.querySelectorAll(sel)).map((e) => ({ cls: String(e.className || '').slice(0, 80), state: e.getAttribute('data-state'), busy: e.getAttribute('aria-busy') })).slice(0, 8) };
+                const root = document.querySelector('${listPage ? '.procurement__list-top' : 'body'}');
+                if (!root) return { text: '', busyText: '' };
+                const visible = (e) => {
+                  const r = e.getBoundingClientRect();
+                  return r.width > 0 && r.height > 0 && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+                };
+                const text = [], busyText = [];
+                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                while (walker.nextNode()) {
+                  const node = walker.currentNode, el = node.parentElement, value = node.data.trim();
+                  if (!value || !visible(el)) continue;
+                  text.push(value);
+                  const busy = el.closest('[role="status"][aria-busy="true"]');
+                  if (busy && visible(busy)) busyText.push(value);
+                }
+                return { text: text.join(' '), busyText: busyText.join(' ') };
               })()`)
               const t = probe.text
+              const loading = /正在加载|加载中|请稍候|Loading/i
+              const empty = /暂无|没有|无.{0,6}数据|空空如也/
               let ok = false
-              if (state === 'loading') ok = /加载中|请稍候|Loading|skeleton/i.test(t) || probe.markers.some((m) => m.busy === 'true' || /loading/.test(m.cls))
-              if (state === 'empty') ok = /暂无|没有|无.{0,6}数据|空空如也/.test(t) || probe.markers.some((m) => /empty/.test(m.state || '') || /empty/.test(m.cls))
-              if (state === 'error') ok = /失败|异常|错误|重试|稍后再试/.test(t) || probe.markers.some((m) => /error/.test(m.state || '') || /error/.test(m.cls))
-              check(`${def.key} ${state} 态可见 (${vpKey})`, ok, { text: t.slice(0, 200), markers: probe.markers.slice(0, 3) })
+              if (state === 'loading') ok = listPage ? loading.test(probe.busyText) && !empty.test(t) : loading.test(t)
+              if (state === 'empty') ok = empty.test(t) && (!listPage || !probe.busyText)
+              if (state === 'error') ok = /失败|异常|错误|重试|稍后再试/.test(t)
+              check(`${def.key} ${state} 态可见 (${vpKey})`, ok, { text: t.slice(0, 200), busyText: probe.busyText.slice(0, 200) })
             },
           })
         } catch (e) {

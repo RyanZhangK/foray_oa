@@ -2386,6 +2386,136 @@ test('t40 采购：360/390/430 多页可分页，触屏命中可用且空态可�
   assertNoPageErrors(page)
 })
 
+test('t57 采购：390/1366 首屏加载与空态互斥，翻页更新期间保留单据', async () => {
+  const { page, mock } = h
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [], total: 0 } }))
+  mock.on('GET', '/foray/procurement/application/statistics', () => ({ data: { statusCounts: [] } }))
+  await openAs(page, '/approvals') // 预置身份；hold 阶段只等待目标 DOM，不等网络空闲。
+  const path = '/foray/procurement/application/page'
+  const busy = '.plist [role="status"][aria-busy="true"]'
+  const empty = '本周还没有采购单'
+  async function pendingList(start, list, updating = false) {
+    let release
+    const hold = new Promise((resolve) => { release = resolve })
+    const before = mock.calls('GET', path).length
+    mock.on('GET', path, () => ({ hold, data: { list, total: list.length ? 21 : 0 } }))
+    try {
+      await start()
+      await waitUntil(() => mock.calls('GET', path).length > before, { label: '列表请求已挂起' })
+      await waitVisible(page, busy, { includes: updating ? '正在更新采购单据' : '正在加载采购单据' })
+      const title = await page.eval(`(() => {
+        const el = document.querySelector('${busy} p')
+        const r = el.getBoundingClientRect()
+        return { visible: el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+          width: r.width, height: r.height, text: el.innerText }
+      })()`)
+      assert.ok(title.visible && title.width > 0 && title.height > 0 && title.text.trim(), JSON.stringify(title))
+      assert.doesNotMatch(await page.eval(`document.querySelector('.plist').innerText`), /没有单据|没有采购单/)
+      if (updating) assert.ok(await hasText(page, '.plist', 'PO-FIRST'))
+    } finally {
+      release()
+    }
+    await waitUntil(() => hasText(page, '.plist', list[0]?.applicationNo ?? empty), { label: '挂起结束后呈现采购结果' })
+    assert.equal(await page.count(busy), 0)
+    assert.equal(await hasText(page, '.plist', empty), !list.length)
+  }
+  for (const width of [390, 1366]) {
+    await page.conn.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width === 390 }, page.sessionId)
+    try {
+      await pendingList(() => page.goto('/procurement'), [])
+      await pendingList(() => page.goto('/procurement'), [procurementApp({ applicationNo: 'PO-FIRST' })])
+      await pendingList(() => page.eval(`document.querySelector('.pager .btn-next').click()`),
+        [procurementApp({ id: 56, applicationNo: 'PO-NEXT' })], true)
+      assert.equal(mock.last('GET', path).query.pageNo, '2')
+      assert.ok(!(await hasText(page, '.plist', 'PO-FIRST')))
+    } finally {
+      await page.conn.send('Emulation.clearDeviceMetricsOverride', {}, page.sessionId)
+    }
+  }
+  assertNoPageErrors(page)
+})
+
+// 由 CDP 在页面内执行。透明链接、半透明信号按钮都须从根到文字逐层合成，不能假设白底。
+async function buttonContrast(selector) {
+  const button = document.querySelector(selector)
+  const label = button.querySelector('span') || button
+  const over = (css, base) => {
+    const [r, g, b, a = 1] = css.match(/[\d.]+/g).map(Number)
+    return [r, g, b].map((v, i) => v * a + base[i] * (1 - a))
+  }
+  const lum = (color) => {
+    const [r, g, b] = color.map((v) => v / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  await Promise.all(button.getAnimations({ subtree: true }).map((a) => a.finished))
+  const layers = []
+  for (let el = label; el; el = el.parentElement) layers.unshift(getComputedStyle(el).backgroundColor)
+  const bg = layers.reduce((color, layer) => over(layer, color), [255, 255, 255])
+  const fg = over(getComputedStyle(label).color, bg)
+  const r = button.getBoundingClientRect()
+  return {
+    width: r.width, height: r.height, x: r.x + r.width / 2, y: r.y + r.height / 2,
+    visible: label.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && !!label.innerText.trim(),
+    hover: button.matches(':hover'), focus: button.matches(':focus'), fg, bg,
+    ratio: (Math.max(lum(bg), lum(fg)) + 0.05) / (Math.min(lum(bg), lum(fg)) + 0.05),
+  }
+}
+
+async function checkButtonStates(page, selector, theme) {
+  const target = `document.querySelector(${JSON.stringify(selector)})`
+  const move = (x, y) => page.conn.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, page.sessionId)
+  await page.eval(`window.dispatchEvent(new StorageEvent('storage', { key: 'foray:theme', newValue: '${theme}' }))`)
+  assert.equal(await page.eval('document.documentElement.dataset.theme'), theme)
+  await page.eval(`${target}.scrollIntoView({ block: 'center' }); ${target}.blur()`)
+  await move(0, 0)
+  let point
+  for (const state of ['rest', 'hover', 'focus']) {
+    if (state === 'hover') await move(point.x, point.y)
+    if (state === 'focus') {
+      await move(0, 0)
+      await page.eval(`${target}.focus()`)
+    }
+    const result = await page.eval(`(${buttonContrast})(${JSON.stringify(selector)})`)
+    const message = `${selector} ${theme} ${state}: ${JSON.stringify(result)}`
+    assert.equal(result.hover, state === 'hover', message)
+    assert.equal(result.focus, state === 'focus', message)
+    assert.ok(result.visible && result.width >= 44 && result.height >= 44, message)
+    assert.ok(result.ratio >= 4.5, message)
+    point = { x: result.x, y: result.y }
+  }
+  return point
+}
+
+test('t57 审批：亮暗主题实心按钮、透明任务链接对比度及鼠标和键盘打开流程', async () => {
+  const { page, mock } = h
+  registerApprovalHistory(mock)
+  const task = { ...taskProc, id: '123', taskId: '123', processInstanceId: '456' }
+  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [task], total: 1 } }))
+  const history = '/bpm/task/list-by-process-instance-id'
+  for (const theme of ['light', 'dark']) {
+    await openAs(page, '/approvals', { permissions: ['bpm:process-instance:query'] })
+    await waitVisible(page, 'h1', { includes: '审批中心' })
+    const link = '[data-task-id="123"]'
+    await waitVisible(page, link, { includes: '采购申请 #123' })
+    await checkButtonStates(page, '[aria-label="待办审批"]', theme)
+    const point = await checkButtonStates(page, link, theme)
+    const count = mock.calls('GET', history).length
+    if (theme === 'light') {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await page.conn.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, page.sessionId)
+      }
+    } else {
+      const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+      await page.conn.send('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r' }, page.sessionId)
+      await page.conn.send('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' }, page.sessionId)
+    }
+    await waitVisible(page, '.el-drawer', { includes: '初审' })
+    assert.equal(mock.calls('GET', history).length, count + 1)
+    assert.equal(mock.last('GET', history).query.processInstanceId, '456')
+  }
+  assertNoPageErrors(page)
+})
+
 test('t40 无障碍：九项目标逐项验证标签、触控和对比度', async () => {
   const { mock, page } = h
   mock.on('GET', '/foray/procurement/advance/my-summary', () => ({ data: { pendingReturnAmount: 0, unsettledCount: 0, pendingConfirmAmount: 0, pendingConfirmCount: 0, confirmedReturnedAmount: 0, netAdvance: 0, disputedAmount: 0, refundTotal: 0, repaidAmount: 0 } }))
@@ -2414,34 +2544,23 @@ test('t40 无障碍：九项目标逐项验证标签、触控和对比度', asyn
 
   await openAs(page, '/procurement?view=finance&tab=stats', { permissions: ['foray:procurement:payment:register'], roles: ['foray_finance'] })
   await waitUntil(() => hasText(page, '.finance', '采购支付'), { label: '资金统计就绪' })
-  await waitVisible(page, '.finance__bar button')
-  const fund = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('button')).find(x=>x.innerText.includes('登记支付')); const r=b?.getBoundingClientRect(); const cs=b&&getComputedStyle(b.querySelector('span')||b); const bg=b&&getComputedStyle(b).backgroundColor; function rgb(x){return (x.match(/[\\d.]+/g)||[]).map(Number)} function lum(c){const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]} return b?{h:r.height,w:r.width,ratio:(Math.max(lum(bg),lum(cs.color))+.05)/(Math.min(lum(bg),lum(cs.color))+.05)}:null })()`)
-  assert.ok(fund && fund.h >= 44 && fund.w >= 44, `fund-stats primary action touch: ${JSON.stringify(fund)}`)
-  assert.ok(fund.ratio >= 4.5, `fund-stats primary action contrast: ${fund.ratio}`)
+  await waitVisible(page, '.finance__bar .el-button--primary', { includes: '登记支付' })
+  for (const theme of ['light', 'dark']) {
+    await checkButtonStates(page, '.finance__bar .el-button--primary', theme)
+  }
 
   mock.on('GET', '/foray/procurement/advance/my-summary', () => ({ data: {} }))
   mock.on('GET', '/foray/procurement/advance/my-page', () => ({ data: { list: [{ id: 81, payerUserId: 7, receivableAmount: 50, purchaseNo: 'ADV-81' }], total: 1 } }))
   mock.on('GET', '/foray/procurement/receivable/return/page', () => ({ data: { list: [], total: 0 } }))
   await openAs(page, '/procurement?tab=advances', { permissions: ['foray:procurement:receivable:return:create'], id: 7 })
   await waitUntil(() => hasText(page, '.finance', 'ADV-81'), { label: '返还表格就绪' })
-  const returnButton = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('button')).find(x=>x.innerText.includes('登记应退返还')); if (!b) return null; return {height:b.getBoundingClientRect().height} })()`)
-  assert.ok(returnButton && returnButton.height >= 44, `returns touch target: ${JSON.stringify(returnButton)}`)
+  for (const theme of ['light', 'dark']) {
+    await checkButtonStates(page, '.finance .el-table__body .el-button--primary', theme)
+  }
   await click(page, null, '登记应退返还')
   const returns = await page.eval(`Array.from(document.querySelectorAll('.el-dialog input')).map(x => x.getAttribute('aria-label'))`)
   assert.ok(returns.includes('应退返还金额') && returns.includes('应退返还凭证文件') && returns.includes('应退返还备注'), `actual return controls labels: ${JSON.stringify(returns)}`)
-  const returnsContrast = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('.finance button')).find(x=>x.innerText.includes('登记应退返还')); const cs=b&&getComputedStyle(b.querySelector('span')||b); const bg=b&&getComputedStyle(b).backgroundColor; function rgb(x){return (x.match(/[\\d.]+/g)||[]).map(Number)} function lum(c){const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]} return b?{ratio:(Math.max(lum(bg),lum(cs.color))+.05)/(Math.min(lum(bg),lum(cs.color))+.05),text:cs.color,bg}:null })()`)
-  assert.ok(returnsContrast && returnsContrast.ratio >= 4.5, `returns contrast: ${JSON.stringify(returnsContrast)}`)
-
-  mock.on('GET', '/bpm/task/todo-page', () => ({ data: { list: [], total: 0 } }))
-  mock.on('GET', '/bpm/task/done-page', () => ({ data: { list: [], total: 0 } }))
-  mock.on('GET', '/bpm/task/copy-page', () => ({ data: { list: [], total: 0 } }))
-  await openAs(page, '/approvals')
-  await waitUntil(() => hasText(page, 'h1', '审批中心'), { label: '审批中心就绪' })
-  const approvals = await page.eval(`(() => { const b=Array.from(document.querySelectorAll('button')).find(x => x.getAttribute('aria-label') === '待办审批'); const r=b?.getBoundingClientRect(); const bg=b?getComputedStyle(b).backgroundColor:''; const fg=b?getComputedStyle(b.querySelector('span')||b).color:''; function rgb(x){return (x.match(/[\\d.]+/g)||[]).map(Number)} function lum(c){const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]} return {h:r?.height,ratio:bg&&fg?(Math.max(lum(bg),lum(fg))+.05)/(Math.min(lum(bg),lum(fg))+.05):0} })()`)
-  assert.ok(approvals.h >= 44, `approvals target ${approvals.h}`)
-  assert.ok(approvals.ratio >= 4.5, `approvals contrast ${approvals.ratio}`)
-  const darkContrast = await page.eval(`(() => { document.documentElement.classList.add('dark'); const b=Array.from(document.querySelectorAll('button')).find(x=>x.getAttribute('aria-label')==='待办审批'); const bg=getComputedStyle(b).backgroundColor, fg=getComputedStyle(b.querySelector('span')||b).color; const rgb=x=>(x.match(/[\\d.]+/g)||[]).map(Number); const lum=c=>{const q=rgb(c).slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*q[0]+.7152*q[1]+.0722*q[2]}; return (Math.max(lum(bg),lum(fg))+.05)/(Math.min(lum(bg),lum(fg))+.05) })()`)
-  assert.ok(darkContrast >= 4.5, `approvals dark contrast ${darkContrast}`)
+  // 审批按钮与任务入口在 t57 非空待办中一起验证。
   assertNoPageErrors(page)
 })
 

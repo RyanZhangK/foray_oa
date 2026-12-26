@@ -10,7 +10,7 @@
  *   - 行高 44px（DsDataGrid 合同值），分隔只靠明度差，不画竖线。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { DsDataGrid, DsEmptyState, DsStatusTag, procurementToneOf, type DsGridColumn } from '@/components/ds'
+import { DsDataGrid, DsEmptyState, DsStateBlock, DsStatusTag, procurementToneOf, type DsGridColumn } from '@/components/ds'
 import type { ProcurementApplicationVO } from '@/api/procurement'
 import { formatAmount } from '@/utils/format'
 import { settleTextOf, subtitleOf, timeTextOf, totalOf } from './helpers'
@@ -80,9 +80,11 @@ function onRowClick(row: Record<string, unknown>) {
 </script>
 
 <template>
-  <div class="plist" :class="{ 'is-loading': loading }">
+  <div class="plist">
+    <DsStateBlock v-if="loading && rows.length" state="refreshing" title="正在更新采购单据…" />
+    <DsStateBlock v-if="loading && !rows.length" state="loading" title="正在加载采购单据…" />
     <DsEmptyState
-      v-if="compact && !loading && !rows.length"
+      v-else-if="compact && !rows.length"
       :title="emptyTitle"
       :description="emptyDescription"
       :action-text="filtered ? '' : '发起采购'"
@@ -147,10 +149,6 @@ function onRowClick(row: Record<string, unknown>) {
 <style scoped lang="scss">
 .plist {
   min-width: 0;
-}
-
-.plist.is-loading {
-  opacity: 0.72;
 }
 
 /* 单据号一列两行：单号等宽上浮，身份信息 12px 弱字下沉 */

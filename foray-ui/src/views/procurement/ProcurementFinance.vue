@@ -545,6 +545,7 @@ async function revokeDesignation(row: FinanceRow) {
         v-if="can('foray:procurement:payment:register')"
         size="small"
         type="primary"
+        class="ds-btn--signal"
         :data-testid="purchaseEntryTestid"
         @click="emit('open-purchase')"
       >
@@ -578,7 +579,7 @@ async function revokeDesignation(row: FinanceRow) {
           <el-table-column label="状态" min-width="110"><template #default="{ row }">{{ statusLabel(row.status) }}</template></el-table-column>
           <el-table-column label="操作" min-width="200">
             <template #default="{ row }">
-              <el-button v-if="s(row, 'status') === 'PENDING_CONFIRM' || s(row, 'status') === 'PARTIAL_CONFIRM'" size="small" type="primary" @click="confirmHeader(row)">确认到账</el-button>
+              <el-button v-if="s(row, 'status') === 'PENDING_CONFIRM' || s(row, 'status') === 'PARTIAL_CONFIRM'" size="small" type="primary" class="ds-btn--signal" @click="confirmHeader(row)">确认到账</el-button>
               <el-button v-if="s(row, 'status') !== 'OBJECTED'" size="small" @click="objectHeader(row)">有异议</el-button>
               <el-button v-if="s(row, 'status') === 'OBJECTED'" size="small" @click="withdrawHeader(row)">撤回异议</el-button>
             </template>
@@ -598,7 +599,7 @@ async function revokeDesignation(row: FinanceRow) {
           <el-table-column label="状态" min-width="100"><template #default="{ row }">{{ statusLabel(row.status) }}</template></el-table-column>
           <el-table-column label="操作" min-width="130">
             <template #default="{ row }">
-              <el-button v-if="n(row, 'receivableAmount') > 0 && (can('foray:procurement:receivable:return:create') || n(row, 'payerUserId') === (userStore.user?.id ?? 0))" size="small" type="primary" @click="openReturnCreate(row)">登记应退返还</el-button>
+              <el-button v-if="n(row, 'receivableAmount') > 0 && (can('foray:procurement:receivable:return:create') || n(row, 'payerUserId') === (userStore.user?.id ?? 0))" size="small" type="primary" class="ds-btn--signal" @click="openReturnCreate(row)">登记应退返还</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -625,7 +626,7 @@ async function revokeDesignation(row: FinanceRow) {
           <el-table-column label="操作" min-width="160">
             <template #default="{ row }">
               <el-button size="small" @click="openReturn(row)">详情</el-button>
-              <el-button v-if="can('foray:procurement:receivable:return:confirm')" size="small" type="primary" @click="confirmReturn(row)">确认归还</el-button>
+              <el-button v-if="can('foray:procurement:receivable:return:confirm')" size="small" type="primary" class="ds-btn--signal" @click="confirmReturn(row)">确认归还</el-button>
               <el-button v-if="can('foray:procurement:receivable:return:void')" size="small" @click="voidReturn(row)">作废</el-button>
             </template>
           </el-table-column>
@@ -651,7 +652,7 @@ async function revokeDesignation(row: FinanceRow) {
           <el-table-column label="状态" min-width="110"><template #default="{ row }">{{ statusLabel(row.status) }}</template></el-table-column>
           <el-table-column label="操作" min-width="240">
             <template #default="{ row }">
-              <el-button v-if="n(row, 'outstandingAmount') > 0 && can('foray:procurement:repayment:create')" size="small" type="primary" @click="registerRepayment(row)">登记归还</el-button>
+              <el-button v-if="n(row, 'outstandingAmount') > 0 && can('foray:procurement:repayment:create')" size="small" type="primary" class="ds-btn--signal" @click="registerRepayment(row)">登记归还</el-button>
               <el-button v-if="n(row, 'netAmount') > 0 && can('foray:procurement:refund:create')" size="small" @click="refund(row)">退款登记</el-button>
               <el-button v-if="s(row, 'purchaseId') && s(row, 'purchaseStatus') !== 'CANCELLED' && can('foray:procurement:purchase:cancel')" size="small" @click="cancelPurchase(row)">取消采购批次</el-button>
             </template>
@@ -667,7 +668,7 @@ async function revokeDesignation(row: FinanceRow) {
           <el-button size="small" @click="loadDesignation">查询指定</el-button>
           <el-input v-model.number="designationUserId" placeholder="被指定人用户 ID" aria-label="被指定人用户 ID" style="width: 150px" />
           <el-input v-model="designationReason" placeholder="变更原因（可选）" aria-label="变更原因（可选）" style="width: 180px" />
-          <el-button v-if="can('foray:procurement:purchaser:designate') || designationLoaded" size="small" type="primary" @click="designate">指定采购人</el-button>
+          <el-button v-if="can('foray:procurement:purchaser:designate') || designationLoaded" size="small" type="primary" class="ds-btn--signal" @click="designate">指定采购人</el-button>
         </div>
         <p v-if="designationError" class="err no-print" role="alert">
           <span>指定信息没取到：{{ designationError }}</span>
@@ -694,7 +695,7 @@ async function revokeDesignation(row: FinanceRow) {
           <el-table-column label="原因" min-width="180"><template #default="{ row }">{{ s(row, 'reason') }}</template></el-table-column>
           <el-table-column label="操作" min-width="180">
             <template #default="{ row }">
-              <el-button v-if="can('foray:procurement:reconcile:resolve')" size="small" type="primary" @click="resolveRec(row, 'CONFIRM')">确认</el-button>
+              <el-button v-if="can('foray:procurement:reconcile:resolve')" size="small" type="primary" class="ds-btn--signal" @click="resolveRec(row, 'CONFIRM')">确认</el-button>
               <el-button v-if="can('foray:procurement:reconcile:resolve')" size="small" @click="resolveRec(row, 'CANCEL')">取消</el-button>
             </template>
           </el-table-column>
@@ -755,7 +756,7 @@ async function revokeDesignation(row: FinanceRow) {
         <p v-if="s(repaymentDetail, 'status') === 'OBJECTED'" class="muted">已提出异议，等待核对。</p>
         <div class="toolbar">
           <el-button v-if="s(repaymentDetail, 'status') === 'OBJECTED'" size="small" @click="withdrawHeader(repaymentDetail)">撤回异议</el-button>
-          <el-button v-if="s(repaymentDetail, 'status') === 'PENDING_CONFIRM' || s(repaymentDetail, 'status') === 'PARTIAL_CONFIRM'" size="small" type="primary" @click="confirmHeader(repaymentDetail)">确认到账</el-button>
+          <el-button v-if="s(repaymentDetail, 'status') === 'PENDING_CONFIRM' || s(repaymentDetail, 'status') === 'PARTIAL_CONFIRM'" size="small" type="primary" class="ds-btn--signal" @click="confirmHeader(repaymentDetail)">确认到账</el-button>
         </div>
       </template>
     </el-dialog>
@@ -767,7 +768,7 @@ async function revokeDesignation(row: FinanceRow) {
       <label class="field">备注 <el-input v-model="returnRemark" aria-label="应退返还备注" /></label>
       <template #footer>
         <el-button @click="returnDialogOpen = false">取消</el-button>
-        <el-button type="primary" @click="submitReturnCreate">提交</el-button>
+        <el-button type="primary" class="ds-btn--signal" @click="submitReturnCreate">提交</el-button>
       </template>
     </el-dialog>
   </div>
@@ -793,8 +794,6 @@ async function revokeDesignation(row: FinanceRow) {
 .pager :deep(.el-pager) { flex-wrap: wrap; justify-content: center; min-width: 0; }
 .pager :deep(button), .pager :deep(.el-pager li) { min-width: 44px; min-height: 44px; }
 .finance :deep(.el-button) { min-height: 44px; padding-top: 10px; padding-bottom: 10px; }
-.finance :deep(.el-button--primary) { --el-button-text-color: var(--color-bg); --el-button-bg-color: var(--color-on-surface-progress); --el-button-border-color: var(--color-on-surface-progress); --el-button-hover-bg-color: #00458f; --el-button-hover-border-color: #00458f; }
-html.dark .finance :deep(.el-button--primary) { --el-button-text-color: var(--color-bg); --el-button-bg-color: var(--color-blue); --el-button-border-color: var(--color-blue); --el-button-hover-bg-color: #0066cc; --el-button-hover-border-color: #0066cc; }
 .finance :deep(.el-button.is-link) { min-height: 44px; }
 .field :deep(.el-input__inner), .field :deep(.el-input__wrapper) { min-height: 44px; }
 .detail { padding: 8px 0; }

@@ -74,7 +74,11 @@ function openProcurement(applicationNo: string) {
     </section>
     <el-space wrap>
       <RouterLink v-for="[key, label] in boxes" :key="key" :to="{ query: { box: key } }">
-        <el-button :type="box[0] === key ? 'primary' : 'default'" :aria-label="`${label}审批`">{{ label }}</el-button>
+        <el-button
+          :type="box[0] === key ? 'primary' : 'default'"
+          :class="{ 'ds-btn--signal': box[0] === key }"
+          :aria-label="`${label}审批`"
+        >{{ label }}</el-button>
       </RouterLink>
     </el-space>
     <!-- @vue-generic {Row} -->
@@ -120,19 +124,10 @@ function openProcurement(applicationNo: string) {
 
 <style scoped lang="scss">
 .page :deep(.el-button) { min-height: 44px; }
-.page :deep(.el-button--primary) {
-  --el-button-text-color: var(--color-bg);
-  --el-button-bg-color: var(--color-on-surface-progress);
-  --el-button-border-color: var(--color-on-surface-progress);
-  --el-button-hover-bg-color: #00458f;
-  --el-button-hover-border-color: #00458f;
-}
-html.dark .page :deep(.el-button--primary) {
-  --el-button-text-color: var(--color-bg);
-  --el-button-bg-color: var(--color-blue);
-  --el-button-border-color: var(--color-blue);
-  --el-button-hover-bg-color: #0066cc;
-  --el-button-hover-border-color: #0066cc;
+.page :deep(.el-button.is-link[data-task-id]) {
+  --el-button-text-color: var(--color-on-surface-progress);
+  --el-button-hover-link-text-color: var(--color-fg-strong);
+  --el-button-active-color: var(--color-fg-strong);
 }
 .page :deep(.el-input__wrapper) { min-height: 44px; }
 </style>
