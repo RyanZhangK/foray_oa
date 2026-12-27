@@ -131,7 +131,7 @@ docker compose --env-file .env.nas.example -f docker-compose.yml -f docker-compo
 
 ### 锁定隔离 Compose 目标
 
-只在自有或获授权的本地隔离环境或专属 runner 运行，不套用到真实 NAS、生产或未知目标。以下从仓库根、在同一个 Bash 中设置。源项目使用独立、权限 600 的未跟踪合成环境文件：基础模板用 `.env.example` 作参考；NAS 预演用 `.env.nas.example`，`FORAY_DEPLOY_ROOT` 指向本次独占的可丢弃目录。勿覆盖既有环境文件。项目名为示例，须换成经登记的独立名称；同机还要区分容器名前缀、宿主端口以及挂载源。恢复项目不用基础模板或 NAS 模板，见下节。
+只在自有或获授权的本地隔离环境或专属 runner 运行，不套用到真实 NAS、生产或未知目标。以下从仓库根、在同一个 Bash 中设置。源项目使用独立、权限 600 的未跟踪合成环境文件：基础模板用 `.env.example` 作参考；NAS 预演用 `.env.nas.example`，`FORAY_DEPLOY_ROOT` 指向本次独占的可丢弃目录。勿覆盖既有环境文件。项目名为示例，须换成经登记的独立名称；同机还要区分容器名前缀、宿主端口以及挂载源。恢复项目不用基础模板或 NAS 模板，见[空库预置](#预置空的恢复实例)。不要打开 shell 跟踪或输出完整模型/inspect；这些输出可能含口令。
 
 ```bash
 drill_context=$(docker context show)  # 必须成功；核对它指向获授权的专用本地 daemon
@@ -191,19 +191,22 @@ for name, service in m["services"].items():
 
 回环预演须在上例成功且运行环境确实不会经反代、容器网络或宿主转发向未授权方开放时才继续。若改用专属隔离网段，须另行核对实际发布地址和宿主/网络入站策略，证明无未授权入站；否则只允许静态配置预检，不执行 `up` 或 `build`。启动后再用实际端口映射和网络策略复核，不以设置变量或通过 `config -q` 代替隔离证据。
 
-只有在各自的项目、容器名、宿主地址/端口、解析后卷名、MySQL/Redis/日志等绑定源目录、镜像以及连接的本地 Docker context/daemon **都核对无误且与其它栈不冲突**时，才可继续。区分新库空目录与已有卷，确认绑定路径实际不指向同一目录（含软链接）。静态预演不能发现宿主端口、资源已占用等运行时冲突；若 Docker 可用，继续前在同一已核对的 daemon 检查实际容器、卷与端口归属；未知即停。清除会盖过专用 env 的冲突 shell 变量；不打印 env、完整 Compose 模型或存有密钥的配置。
+在同一 daemon 实查容器、端口、卷及 MySQL/Redis/日志绑定路径（含软链接），确认独占且不指向旧数据；清除会盖过专用 env 的冲突 shell 变量。静态配置不能证明资源未被占用，未知即停。
 
-**镜像标签不是项目隔离的一部分。** 基础及 NAS 模板使用固定 `foray-oa-server:local`、`foray-oa-ui:local`，`-p` 不会改变标签；只能在不与其它栈或工作共享的专属 daemon/runner 上沿用原标签。若 daemon 共享，另行准备给 `server`、`ui` 指定不同且专用镜像标签的 Compose 覆盖文件，并用同一个数组的最终 `config` 核对；同一 daemon 上两个需要不同镜像版本的演练目标也必须用不同标签，不用重打原标签来切换。若基础模板的 `./logs` 源目录会共享，同样需另行覆盖/换独立工作树；NAS 的 `FORAY_DEPLOY_ROOT` 必须独立。不能确认者仅做静态预检，不执行 `up`、构建、写库或其它运行态操作。
+`-p` 不隔离固定的 `foray-oa-server:local`、`foray-oa-ui:local` 标签。共享 daemon 或同一 daemon 上并存不同版本时，用专用覆盖分别指定两个服务的独占标签，不重打共享标签；`./logs` 若共享，另行覆盖或换工作树，NAS 使用独占 `FORAY_DEPLOY_ROOT`。以最终渲染为准，不能证明隔离则只做静态预检。
 
 ### 预置空的恢复实例
 
-只为备份恢复演练准备。**不用基础 Compose，也不叠 NAS 覆盖**：它们即使只启动 `mysql`，也会从 `initdb` 导入业务表。以下最小模型保存为本轮专用的未跟踪文件（如 `/path/to/restore-only.yml`）。镜像使用相同的 MySQL 8.0 系列；复现实跑要记录源/目标实际镜像 ID 与 MySQL 版本。它只创建 `foray_oa` 空库（以及 MySQL 自身的系统库），无 initdb 业务挂载、无宿主端口、无应用或消费者。使用独立、权限 600 的未跟踪 `restore_env`，只设本轮合成的 `MYSQL_ROOT_PASSWORD`，不复用源 env 或真实凭据。
+**不叠基础或 NAS 模板**，它们会导入业务表。保存以下独立模型为未跟踪的 `/path/to/restore-only.yml`，源/目标均使用 MySQL 8.0 并记录实际版本及镜像 ID。目标仅创建 `foray_oa` 空库，无网络、端口、业务挂载或消费者。独立的 `restore_env`（权限 600）只设合成的 `MYSQL_ROOT_PASSWORD`。空库使用**源库实际的 schema 默认值**，不是服务器 `@@collation_server`、客户端编码或 Compose 默认推断；OA-10 的 `oa_notice_file.name` 等新列会继承库默认值。
 
 ```yaml
 services:
   mysql:
     image: mysql:8.0
     network_mode: none
+    command:
+      - --character-set-server=${restore_charset:?缺少源库默认字符集}
+      - --collation-server=${restore_collation:?缺少源库默认排序规则}
     environment:
       MYSQL_DATABASE: foray_oa
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set a synthetic restore password}
@@ -213,7 +216,7 @@ volumes:
   restore-db:
 ```
 
-在同一 Bash 会话执行下列设置。替换示例路径和项目名；按项目名及解析后的卷名登记独占资源。清除会覆盖专用 env 的同名 shell 变量，不打印完整配置。随后执行预置命令，失败停止，不改用已有卷或重复运行预置命令；恢复写入时还会重新通过实际数组检查目标。
+替换专用路径和项目名，在同一 Bash 会话定义函数并预置；失败停止，不改用已有卷。连接源库前先完成上节隔离和归属核对。
 
 ```bash
 restore_project=foray-verify-restore-example
@@ -223,7 +226,36 @@ runtime_docker=(docker --context "${drill_context:?先核对隔离 daemon}")
 restore_compose=("${runtime_docker[@]}" compose -p "$restore_project" --env-file "$restore_env" -f "$restore_file")
 restore_volume="${restore_project}_restore-db"
 
-# 只输出校验结论；不输出 config JSON 或口令。
+resolve_mysql_id() (
+  set -euo pipefail
+  local expected=$1 project id identity
+  shift
+  test "$#" -ge 4 && test "$1" = docker && test "$2" = --context &&
+    test "$3" = "$drill_context" && test "$4" = compose || exit 1
+  project=$("$@" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
+  test -n "$expected" && test "$project" = "$expected" || exit 1
+  id=$("$@" ps -a --no-trunc -q mysql)
+  [[ $id =~ ^[a-f0-9]{64}$ ]] || { echo '拒绝：MySQL 容器 ID 缺失或不唯一' >&2; exit 1; }
+  identity=$("${runtime_docker[@]}" inspect --type container --format '{{.Id}} {{.State.Status}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' "$id")
+  test "$identity" = "$id running $expected mysql" || exit 1
+  printf '%s\n' "$id"
+)
+
+mysql_at() {
+  local id=$1; shift
+  "${runtime_docker[@]}" exec -i "$id" sh -c \
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --no-defaults --protocol=socket --default-character-set=utf8mb4 -uroot "$@"' sh "$@"
+}
+
+schema_defaults() {
+  local actual
+  actual=$(mysql_at "$1" -NB -e "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME
+    FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME='foray_oa';") || return 1
+  [[ $actual =~ ^[a-z0-9_]+$'\t'[a-z0-9_]+$ ]] || { echo '拒绝：库默认字符集或排序规则未知' >&2; return 1; }
+  printf '%s\n' "$actual"
+}
+
+# 只输出错误；不显示完整模型。
 check_restore_model() (
   set -euo pipefail
   test -r "$source_env" && test -r "$restore_env" && test -r "$restore_file" || exit 1
@@ -244,50 +276,47 @@ if (m.get("name") != sys.argv[1] or set(services) != {"mysql"}
     or set(volumes) != {"restore-db"} or v.get("name") != sys.argv[2]
     or v.get("external") or v.get("driver_opts") or v.get("driver", "local") != "local"
     or s.get("image") != "mysql:8.0" or s.get("build") or s.get("ports") or s.get("network_mode") != "none"
-    or s.get("entrypoint") or s.get("command") or s.get("volumes_from")
+    or s.get("entrypoint") or s.get("volumes_from")
+    or s.get("command") != ["--character-set-server=" + sys.argv[3], "--collation-server=" + sys.argv[4]]
     or s.get("environment", {}).get("MYSQL_DATABASE") != "foray_oa"
     or not s.get("environment", {}).get("MYSQL_ROOT_PASSWORD")
     or [(a.get("type"), a.get("source"), a.get("target"), a.get("read_only", False))
         for a in s.get("volumes", [])] != [("volume", "restore-db", "/var/lib/mysql", False)]):
     sys.exit("拒绝：实际恢复模型不是专用的空 MySQL 模型")
-' "$restore_project" "$restore_volume"
+' "$restore_project" "$restore_volume" "${restore_charset:?}" "${restore_collation:?}"
 )
 
-(
+prepare_restore() (
   set -euo pipefail
   test "$source_project" != "$restore_project"
   check_restore_model
   existing=$("${runtime_docker[@]}" ps -aq --filter "label=com.docker.compose.project=$restore_project")
-  test -z "$existing" || { echo '拒绝：恢复项目名称已使用' >&2; exit 1; }
+  test -z "$existing"
   volumes=$("${runtime_docker[@]}" volume ls --format '{{.Name}}')
-  while IFS= read -r name; do
-    test "$name" != "$restore_volume" || { echo '拒绝：恢复卷已存在' >&2; exit 1; }
-  done <<< "$volumes"
+  while IFS= read -r name; do test "$name" != "$restore_volume"; done <<< "$volumes"
   "${restore_compose[@]}" up -d mysql
 )
+
+prepare_from_source() {
+  local id defaults
+  id=$(resolve_mysql_id "$source_project" "${source_compose[@]}") || return 1
+  defaults=$(schema_defaults "$id") || return 1
+  IFS=$'\t' read -r restore_charset restore_collation <<< "$defaults" || return 1
+  export restore_charset restore_collation
+  prepare_restore
+}
+
+prepare_from_source  # 失败就停；不重新使用已存在的项目/卷
 ```
 
-只有上例成功、MySQL 启动完成（核对本轮容器日志）才做下面空库及恢复检查；不执行任何平台或业务初始化 SQL，不绑定 UI。检查失败时保留证据并停止，不自动删卷；全程独占项目和 daemon 操作窗口，禁止其它进程并发变更这些配置、容器、卷或数据库。
+仅在 MySQL 启动完成后继续。不导入业务 initdb，不自动删卷；在一个独占窗口内停相关写入与消费者，不并发更换文件、容器、卷或库。核对源/目标提交、已应用迁移、表结构、关键授权、密钥兼容及 BPM 在途任务；保留旧镜像 ID/digest，配置和密钥另行受控保管。
 
-### 已有库升级前置
+### 备份、恢复与校验
 
-先定义以下 Bash 校验函数。它从**实际执行的数组**获得两个渲染项目和正在运行的 MySQL 容器 ID，再用固定 context 从 daemon 查容器和恢复卷。要求两端标签、容器、数据挂载与项目身份一致且互斥；恢复侧只接受该独立项目的专属命名卷。无法确定归属就失败。检查及导入固定使用同一容器 ID，不用可能重绑的服务名或容器名。只在前述独占操作窗口内使用；它不替代对运行环境/config 变化的控制。
+以下函数用实际 Compose 命令与挂载、项目标签核对源和目标，确认互斥后才返回完整容器 ID。检测/导入始终用固定 ID，不用可能改绑的容器名。备份写入仓库外的私有临时目录；**把打印的 `manifest.tsv` 摘要另存到可信记录**，不要从待恢复包重新计算后当作批准值。
 
 ```bash
-resolve_mysql_id() (
-  set -euo pipefail
-  local expected=$1 project id
-  shift
-  test "$#" -ge 4 && test "$1" = docker && test "$2" = --context &&
-    test "$3" = "$drill_context" && test "$4" = compose || exit 1
-  project=$("$@" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
-  test -n "$expected" && test "$project" = "$expected" || exit 1
-  id=$("$@" ps -a --no-trunc -q mysql)
-  [[ $id =~ ^[a-f0-9]{64}$ ]] || { echo '拒绝：MySQL 容器 ID 缺失或不唯一' >&2; exit 1; }
-  printf '%s\n' "$id"
-)
-
-inspect_restore_target() (
+inspect_restore_pair() (
   set -euo pipefail
   test "$source_project" != "$restore_project"
   check_restore_model
@@ -365,66 +394,88 @@ require((a["Type"] == "volume" and rendered == ["volume", a.get("Name")])
             and os.path.realpath(rendered[1]) == x), "源容器数据挂载与实际源模型不符")
 require(a.get("Name") != vn and os.path.commonpath([x, y]) not in {x, y}, "源与恢复数据挂载重叠")
 ' "$source_project" "$restore_project" "$sid" "$rid" "$restore_volume"
-  printf '%s\n' "$rid"
+  printf '%s %s\n' "$sid" "$rid"
 )
 ```
 
-1. 停相关写入和消费者，确认目标项目、库名、源/目标提交与镜像、已应用迁移、BPM 在途任务、密文键兼容、表结构和关键授权；不得在已有卷重放整个 initdb。保留旧镜像 ID/digest、发布所用配置、引入/删除的角色与权限快照；配置和密钥保管在独立受控位置。
-2. 用批准的备份方式保存库与旧版本恢复材料。以下示例沿用已核对的 `source_compose`（备份源）；先停写，在同一 Bash 中运行。已有卷/目标环境必须按另行批准的方案和已核对的身份操作。不要把备份写进仓库、镜像或 CI artifacts。
+先运行备份。清单把格式版本、库名、源容器 ID、实测 schema 默认值与压缩 dump 的 SHA256 绑定；只复制完整的两文件包，不拼接其它备份。源默认值读不到或在备份期间改变就停。
 
 ```bash
 (
   set -euo pipefail
   umask 077
-  inspect_restore_target >/dev/null  # 先证明两端隔离且容器/卷归属明确
-  source_mysql=$(resolve_mysql_id "$source_project" "${source_compose[@]}")
+  pair=$(inspect_restore_pair)
+  read -r source_mysql _ <<< "$pair"
+  defaults=$(schema_defaults "$source_mysql")
   backup_dir=$(mktemp -d)
-  "${runtime_docker[@]}" exec "$source_mysql" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --default-character-set=utf8mb4 -uroot --single-transaction --routines --triggers --set-gtid-purged=OFF foray_oa' \
-    | gzip > "$backup_dir/foray_oa.sql.gz"
-  gzip -t "$backup_dir/foray_oa.sql.gz"
-  sha256sum "$backup_dir/foray_oa.sql.gz"
-  printf '隔离备份：%s/foray_oa.sql.gz\n' "$backup_dir"
+  dump="$backup_dir/foray_oa.sql.gz"
+  "${runtime_docker[@]}" exec "$source_mysql" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --no-defaults --protocol=socket --default-character-set=utf8mb4 -uroot --single-transaction --routines --triggers --set-gtid-purged=OFF foray_oa' | gzip > "$dump"
+  test "$(schema_defaults "$source_mysql")" = "$defaults"
+  gzip -t -- "$dump"
+  digest=$(sha256sum -- "$dump")
+  printf 'foray-recovery-v1\tforay_oa\t%s\t%s\t%s\n' "$source_mysql" "$defaults" "${digest%% *}" > "$backup_dir/manifest.tsv"
+  sha256sum -- "$backup_dir/manifest.tsv"  # 另存到可信记录，恢复时作 approved_manifest_sha256
 )
 ```
 
-3. 只接受上一步生成且已审核的单库 dump：确认一同记录的 SHA256、无越出 `foray_oa` 的 `USE` 或库级/外部操作，来源或内容不明就停。下例在任何恢复写入前重新确认实际容器和卷，核对 `foray_oa` 存在且没有表/视图、例程、触发器或事件；查询错误、额外输出或非空结果都拒绝。检查和导入用同一个固定 ID，只写隔离恢复库。恢复后比较表/列/索引、关键行数和指纹/校验和、中文与金额、权限及 BPM 历史/待办。备份可读或 SHA 一致不能单独证明恢复成功。
+恢复前需审阅 dump（单库、不越出 `foray_oa`，无库级 DDL 或外部操作），按可信记录设置 `approved_bundle`（私有只读包目录）及 `approved_manifest_sha256`。从读取到导入不要替换文件。找不到记录、文件/来源错绑、源或目标默认值未知/不同、目标不是空库，一律拒绝导入；不自动 `ALTER DATABASE`。此示例只用于**源与恢复实例均可核验的隔离演练**，不是源已失联后的灾难恢复指令。
+
+```bash
+restore_inputs() {
+  local id=$1 current=$2 manifest digest recorded charset collation tag db origin extra
+  manifest="${approved_bundle:?}/manifest.tsv"
+  digest=$(sha256sum -- "$manifest") || return 1
+  [[ ${approved_manifest_sha256:?} =~ ^[a-f0-9]{64}$ && ${digest%% *} = "$approved_manifest_sha256" ]] || return 1
+  IFS=$'\t' read -r tag db origin charset collation recorded extra < "$manifest" || return 1
+  [[ $tag = foray-recovery-v1 && $db = foray_oa && $origin = "$id" && -z $extra && $recorded =~ ^[a-f0-9]{64}$ ]] || return 1
+  # 严格比对一行，拒绝空字段、额外行或非预期格式。
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$tag" "$db" "$origin" "$charset" "$collation" "$recorded" | cmp -s - "$manifest" || return 1
+  [[ $current = "$charset"$'\t'"$collation" ]] || return 1
+  digest=$(sha256sum -- "$approved_bundle/foray_oa.sql.gz") || return 1
+  [[ ${digest%% *} = "$recorded" ]] && gzip -t -- "$approved_bundle/foray_oa.sql.gz"
+}
+
+gated_restore() (
+  set -euo pipefail
+  local pair source_mysql restore_mysql defaults inventory
+  pair=$(inspect_restore_pair)
+  read -r source_mysql restore_mysql <<< "$pair"
+  defaults=$(schema_defaults "$source_mysql")
+  restore_inputs "$source_mysql" "$defaults" || { echo '拒绝：备份来源、元数据或摘要不符' >&2; exit 1; }
+  test "$(schema_defaults "$restore_mysql")" = "$defaults" || { echo '拒绝：恢复库默认值不符' >&2; exit 1; }
+  inventory=$(mysql_at "$restore_mysql" -NB foray_oa -e "SELECT CONCAT_WS(':',
+    (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME='foray_oa'),
+    (SELECT COUNT(*) FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA='foray_oa'),
+    (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE BINARY ROUTINE_SCHEMA='foray_oa'),
+    (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE BINARY TRIGGER_SCHEMA='foray_oa'),
+    (SELECT COUNT(*) FROM information_schema.EVENTS WHERE BINARY EVENT_SCHEMA='foray_oa'));")
+  test "$inventory" = 1:0:0:0:0 || { echo '拒绝：恢复库非空或身份不明' >&2; exit 1; }
+  gzip -dc -- "$approved_bundle/foray_oa.sql.gz" | mysql_at "$restore_mysql" --binary-mode foray_oa
+  test "$(schema_defaults "$restore_mysql")" = "$defaults" || { echo '失败：恢复后库默认值改变' >&2; exit 1; }
+)
+
+gated_restore  # 必须成功；失败保留证据，不继续 UP
+```
+
+恢复后还要比较表/列/索引、关键行数和指纹、中文、金额及 BPM 历史。业务 dump 不含系统账号及权限；按另行保管的授权快照及受控原密钥核验账号、权限和密文。
+
+1. 仅在已验收恢复副本按[迁移清单](../sql/mysql/README.md#6-增量迁移)执行审核后的单段 UP。考勤 3043 仅定义、不授权；遇冲突就停。采购 25710 不向角色授权、收口维护员写权限；资金会变更授权且无 DOWN。
+2. 复核库默认值、新列的实际字符集/排序规则和排序/比较语义（OA-10 检查 `information_schema.COLUMNS` 的 `oa_notice_file.name`）。在另行获授权的隔离完整栈验证 API/UI、权限及 BPM 历史和新流程；这里的恢复实例无网络，不替代业务验证。
+3. 失败先停写、保全数据和日志。MySQL DDL 可能隐式提交，不能假定事务或 DOWN 会还原一切。
 
 ```bash
 (
   set -euo pipefail
-  : "${approved_backup:?先核对并指定备份文件}"
-  : "${approved_sha256:?填入备份时记录并核对的 SHA256}"
-  digest=$(sha256sum -- "$approved_backup")
-  test "${digest%% *}" = "$approved_sha256"
-  gzip -t -- "$approved_backup"
-  restore_mysql=$(inspect_restore_target)
-  restore_client=(docker --context "$drill_context" exec -i "$restore_mysql" sh -c
-    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot "$@"' sh)
-  inventory=$("${restore_client[@]}" -N -B foray_oa -e "SELECT CONCAT_WS(':',
-    (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='foray_oa'),
-    (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='foray_oa'),
-    (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='foray_oa'),
-    (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='foray_oa'),
-    (SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='foray_oa'));")
-  test "$inventory" = 1:0:0:0:0 || { echo '拒绝：恢复库非空或身份无法确认' >&2; exit 1; }
-  gzip -dc -- "$approved_backup" | "${restore_client[@]}" foray_oa
+  test -s "${approved_up_file:?指定已审核且不含 DOWN 的 UP 文件}"
+  pair=$(inspect_restore_pair)
+  read -r source_mysql restore_mysql <<< "$pair"
+  defaults=$(schema_defaults "$source_mysql")
+  restore_inputs "$source_mysql" "$defaults"
+  test "$(schema_defaults "$restore_mysql")" = "$defaults"
+  mysql_at "$restore_mysql" --binary-mode foray_oa < "$approved_up_file"
+  test "$(schema_defaults "$restore_mysql")" = "$defaults"
 )
 ```
-
-业务库 dump 不包含 MySQL 系统库中的账号及权限；在恢复实例按单独保管的授权快照核验应用账号，并用受控的原密钥验证密文兼容。
-4. 按[迁移清单与切分步骤](../sql/mysql/README.md#6-增量迁移)在恢复副本核验已审批的 UP、表结构和授权变化。恢复实例无网络，应用/BPM 行为另在获授权的独立完整栈（不是备份源）按发布演练验证。容器内导入前再次通过 `inspect_restore_target` 检查身份并用返回的完整 ID；此时库应含刚恢复的数据，不能重跑空库导入步骤。考勤 3043 仅定义权限、不授权；遇到占用/已删/异处同码立即停。采购 25710 不向角色授权，收口维护员写权限；采购资金种子会改变授权且无 DOWN。生产变更需另行授权；通过隔离演练不等于可以直接套用命令。
-
-```bash
-(
-  set -euo pipefail
-  test -s "${approved_up_file:?先指定已审核且不含 DOWN 的 UP 文件}"
-  restore_mysql=$(inspect_restore_target)
-  docker --context "$drill_context" exec -i "$restore_mysql" sh -c \
-    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot foray_oa' < "$approved_up_file"
-)
-```
-
-5. 升级健康以容器健康/API/UI 之外的业务数据为准：记录迁移版本和退出码、保留日志、复查权限没有扩大，核对 BPM 旧任务和新申请能否按预期处理。若失败先停写/停服务、保全已变数据和日志、区分镜像失败与 DDL/DML 部分成功；MySQL DDL 可能隐式提交，不能用事务或 `DOWN` 的存在假定一键回滚。
 
 ### 回退判据
 
