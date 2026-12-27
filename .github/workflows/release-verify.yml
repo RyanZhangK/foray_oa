@@ -257,6 +257,7 @@ jobs:
       - name: 运行原 QA 及完整 Phase3，不允许缺失/陈旧验收索引
         run: |
           bash docker/verify/qa/run.sh
+          test -s "$EVIDENCE_DIR/phase3/report.md"
           python3 docker/verify/ci/evidence.py acceptance "$EVIDENCE_DIR/phase3/acceptance-index.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - if: ${{ always() }}
         name: 清理本轮 Compose 项目/卷，保存脱敏状态
@@ -334,12 +335,17 @@ jobs:
           bash docker/verify/ci/stack.sh start
           bash docker/verify/ci/stack.sh admin
           bash docker/verify/release-drill.sh | tee "$EVIDENCE_DIR/release-drill-console.log"
-          grep -q 'DRILL_OK' "$EVIDENCE_DIR/recovery-drill.log"
+      - name: 验证真实回滚、最终健康及完整同轮 release 证据
+        run: |
+          bash docker/verify/ci/stack.sh stack-status > "$EVIDENCE_DIR/container-health.txt"
+          python3 docker/verify/ci/evidence.py release "$EVIDENCE_DIR" | tee "$EVIDENCE_DIR/release-index.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - if: ${{ always() }}
-        name: 清理本轮 Compose 项目/卷及单独的旧版临时树
+        name: 保存脱敏失败诊断并清理本轮栈与单独的旧版临时树
         run: |
           mkdir -p "$EVIDENCE_DIR"
-          bash docker/verify/ci/stack.sh stack-status > "$EVIDENCE_DIR/container-health.txt" 2>&1 || true
+          if [[ ! -s "$EVIDENCE_DIR/container-health.txt" ]]; then
+            bash docker/verify/ci/stack.sh stack-status > "$EVIDENCE_DIR/container-health.txt" 2>&1 || true
+          fi
           bash docker/verify/ci/stack.sh stop
           bash docker/verify/ci/stack.sh previous-cleanup
       - if: ${{ always() }}
@@ -353,10 +359,12 @@ jobs:
             artifacts/recovery-drill.log
             artifacts/rollback-drill.log
             artifacts/release-drill-console.log
+            artifacts/metadata-check.log
             artifacts/schema.diff
             artifacts/data.diff
+            artifacts/release-index.json
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
 
   backend_required:
     name: Maven 构建 + 单元测试（Java 17）

@@ -222,6 +222,37 @@ def acceptance(path):
     return summary
 
 
+def release(directory):
+    current = identity()
+    launch = f"commit={current['sha']} ref={current['ref']} run={current['run_id']} attempt={current['run_attempt']}"
+    baseline = os.environ['BASELINE_SHA']
+    require(object_id(baseline) and baseline != current['sha'], "invalid previous revision")
+    required = ('version-manifest.txt', 'rollback-images.txt', 'container-health.txt', 'recovery-drill.log',
+                'rollback-drill.log', 'release-drill-console.log', 'metadata-check.log', 'schema.diff', 'data.diff')
+    files = {name: directory / name for name in required}
+    require(all(path.is_file() and not path.is_symlink() for path in files.values()), "release evidence missing or invalid")
+    contents = {name: path.read_text(encoding='utf-8') for name, path in files.items()}
+    require(all(contents[name] for name in required[:-2]) and all(not contents[name] for name in required[-2:]),
+            "required release record is empty or restore diff is nonempty")
+    ids = dict(line.split('=', 1) for line in contents['rollback-images.txt'].splitlines())
+    require(ids['baseline_sha'] == ids['previous_image_revision'] == baseline
+            and ids['current_sha'] == ids['new_image_revision'] == current['sha']
+            and ids['previous_image_id'] == ids['previous_image_digest']
+            and ids['new_image_id'] == ids['new_image_digest']
+            and ids['previous_image_id'] != ids['new_image_id']
+            and all(re.fullmatch(r'sha256:[0-9a-f]{64}', ids[k]) for k in ('previous_image_id', 'new_image_id')),
+            "release image/revision evidence mismatch")
+    manifest = contents['version-manifest.txt'].splitlines()
+    require(manifest[0] == launch and f'baseline_sha={baseline} previous_image={ids["previous_image_id"]}' in manifest[1],
+            "release manifest belongs to another attempt or previous image")
+    require(all('DRILL_OK：' in contents[name].splitlines()[-1] for name in ('recovery-drill.log', 'release-drill-console.log'))
+            and all(token in contents['recovery-drill.log'] for token in ('恢复核对通过', '迁移往返通过', '失败注入命中', '最终恢复通过'))
+            and '回滚演练完成' in contents['rollback-drill.log']
+            and len(re.findall(r' status=running health=healthy image=', contents['container-health.txt'])) == 4,
+            "release evidence missing final successful drill/rollback/healthy stack")
+    return {"identity": current, "files": {name: digest(path) for name, path in files.items()}}
+
+
 def main():
     parser = argparse.ArgumentParser()
     cmd = parser.add_subparsers(dest="command", required=True)
@@ -234,6 +265,7 @@ def main():
     tap.add_argument("--source", type=Path, default=Path("foray-ui/tests/interaction.test.mjs"))
     index = cmd.add_parser("acceptance")
     index.add_argument("path", type=Path)
+    cmd.add_parser("release").add_argument("directory", type=Path)
     for verb in ("seal", "check"):
         sub = cmd.add_parser(verb)
         sub.add_argument("kind", choices=BUILD_PARAMS)
@@ -247,6 +279,8 @@ def main():
         result = node_tap(a.path, a.source)
     elif a.command == "acceptance":
         result = acceptance(a.path)
+    elif a.command == "release":
+        result = release(a.directory)
     else:
         result = artifact(a.command, a.kind, a.directory, getattr(a, "toolchain", None))
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))

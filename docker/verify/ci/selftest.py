@@ -232,6 +232,37 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence.acceptance(p)
 
+    def test_release_records_missing_tampered_stale_or_unhealthy(self):
+        prev, curr = ("sha256:" + digit * 64 for digit in ("3", "4"))
+        ref = "refs/heads/verify/fixture"
+        record = {
+            "version-manifest.txt": f"commit={SHA} ref={ref} run=11 attempt=1\ntimestamp=example baseline_sha={BASE} previous_image={prev}\n",
+            "rollback-images.txt": f"baseline_sha={BASE}\nprevious_image_revision={BASE}\ncurrent_sha={SHA}\nnew_image_revision={SHA}\nprevious_image_id={prev}\nprevious_image_digest={prev}\nnew_image_id={curr}\nnew_image_digest={curr}\n",
+            "container-health.txt": ''.join(f"/{name} status=running health=healthy image={name}\n" for name in ("mysql", "redis", "server", "ui")),
+            "recovery-drill.log": "恢复核对通过\n迁移往返通过\n失败注入命中\n最终恢复通过\nDRILL_OK：pass\n",
+            "rollback-drill.log": "回滚演练完成\n", "release-drill-console.log": "DRILL_OK：pass\n",
+            "metadata-check.log": "fixture metadata\n", "schema.diff": "", "data.diff": "",
+        }
+        for file, content in record.items():
+            (self.root / file).write_text(content, encoding="utf-8")
+        with patch.object(evidence, "identity", return_value=dict(sha=SHA, run_id="11", run_attempt="1", ref=ref)), patch.dict(os.environ, BASELINE_SHA=BASE):
+            self.assertEqual(set(evidence.release(self.root)["files"]), set(record))
+            for file, original in record.items():
+                path = self.root / file
+                path.unlink()
+                with self.subTest(missing=file), self.assertRaises(ValueError):
+                    evidence.release(self.root)
+                path.write_text(original, encoding="utf-8")
+            for file, data in (("data.diff", "not identical"), ("version-manifest.txt", record["version-manifest.txt"].replace("attempt=1", "attempt=2")),
+                               ("container-health.txt", record["container-health.txt"].replace("health=healthy", "health=unhealthy", 1)),
+                               ("recovery-drill.log", "DRILL_OK：pass\n"), ("rollback-drill.log", "missing status"),
+                               ("rollback-images.txt", record["rollback-images.txt"].replace(curr, prev)), ("metadata-check.log", "")):
+                path = self.root / file
+                path.write_text(data, encoding="utf-8")
+                with self.subTest(tampered=file), self.assertRaises(ValueError):
+                    evidence.release(self.root)
+                path.write_text(record[file], encoding="utf-8")
+
     def test_stack_initialization_health_and_bad_environment(self):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
