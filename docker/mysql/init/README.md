@@ -18,11 +18,11 @@
 
 ### 容器内执行已审核的 UP
 
-在**独立本地或已授权隔离的 Compose 项目**中，从仓库根执行。先确认项目、容器、数据库、`approved_up_file`（设为已审核的 UP 文件）及无意外 `USE`。已有库需先停写、验证备份。
+在仓库根、同一 Bash 会话，先按[锁定隔离 Compose 目标](../../../docs/release-verification.md#锁定隔离-compose-目标)核对项目、环境文件、基础/NAS 文件、镜像、容器及存储。将 `target_compose` 设为经核对的目标数组（新库可用 `target_compose=("${source_compose[@]}")`；升级预演用独立恢复数组 `target_compose=("${restore_compose[@]}")`，不误用备份源）。再确认目标库和 `approved_up_file`（设为已审核的 UP 文件）及无意外 `USE`。已有库需先停写、验证备份。
 
 ```bash
 test -n "${approved_up_file:-}" && test -s "$approved_up_file" &&
-  docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot foray_oa' < "$approved_up_file"
+  "${target_compose[@]}" exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot foray_oa' < "$approved_up_file"
 ```
 
-这是基础 Compose 的示例；NAS 部署须使用同一组 `--env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml` 参数及经核对的项目名。上例读取 MySQL 容器内部已有的初始化环境变量，不从宿主展开或打印口令；变量不等于数据库已完成轮换后的实际口令，不能用改 env 文件来替代轮换。应用运行账号不使用 root；不回显环境、不开 shell 跟踪。迁移后核对权限、表结构和数据，再启动应用并验证健康与业务。
+上例读取 MySQL 容器内部已有的初始化环境变量，不从宿主展开或打印口令；变量不等于数据库已完成轮换后的实际口令，不能用改 env 文件来替代轮换。应用运行账号不使用 root；不回显环境、不开 shell 跟踪。迁移后核对权限、表结构和数据，再启动应用并验证健康与业务。

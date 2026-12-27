@@ -129,17 +129,61 @@ docker compose --env-file .env.nas.example -f docker-compose.yml -f docker-compo
 
 隔离入口：[发布演练脚本](../docker/verify/release-drill.sh)、[合成夹具](../docker/verify/sql/drill-data.sql)。现行脚本按显式迁移清单拆出合并的 UP/DOWN 或使用分离文件，连到指定的隔离库并剥离硬编码 `USE`。要求 previous/new 两个**不同镜像**，revision 分别匹配 `BASELINE_SHA` 与 `CURRENT_SHA`；上一版本由基线提交构建，不能拿本次镜像另打标签。第 0 节是旧时点运行记录，其中的同一镜像重新打标不证明当前真实跨版本回退通过。
 
+### 锁定隔离 Compose 目标
+
+只在自有或获授权的本地隔离环境或专属 runner 运行，不套用到真实 NAS、生产或未知目标。以下从仓库根、在同一个 Bash 中设置；先在受控环境准备两份独立的权限 600 环境文件（仅合成值）。基础模板用 `.env.example` 作参考；NAS 预演用 `.env.nas.example`，`FORAY_DEPLOY_ROOT` 指向独立的可丢弃目录。勿覆盖任何既有环境文件。以下项目名是示例，必须换成未被其它栈使用的独立名称；同机区分容器名前缀和宿主端口，基础 Compose 日志 `./logs` 也不能被误认作各项目独占。
+
+```bash
+# 把示例绝对路径和项目名换成已登记且相互独立的值。
+source_project=foray-verify-source-example
+restore_project=foray-verify-restore-example
+source_env=/path/to/synthetic-source.env
+restore_env=/path/to/synthetic-restore.env
+source_compose=(docker compose -p "$source_project" --env-file "$source_env" -f docker-compose.yml)
+restore_compose=(docker compose -p "$restore_project" --env-file "$restore_env" -f docker-compose.yml)
+# 如预演 NAS，在需要该覆盖层的对应数组末尾加入 -f docker-compose.nas.yml：
+# source_compose+=(-f docker-compose.nas.yml)
+# restore_compose+=(-f docker-compose.nas.yml)
+# 如采用独立镜像/挂载覆盖文件，将对应的 -f <已核对的文件路径> 放到该数组最后。
+
+test "$source_project" != "$restore_project" &&
+  test -r "$source_env" && test -r "$restore_env" &&
+  ! test "$source_env" -ef "$restore_env" &&
+  "${source_compose[@]}" config -q && "${restore_compose[@]}" config -q
+```
+
+新库独立试跑只需设置并核对源数组；涉及备份恢复必须核对两组且上例检查通过，不然停止。不要在已经用来运行命令的会话里改数组、环境文件或 Docker context 后继续。`config -q` 只校验语法；在私有终端对**合成值**进行只读预检，比较以下白名单字段，不显示展开的环境变量：
+
+```bash
+compose_identity() {
+  "$@" config --format json | python3 -c '
+import json, sys
+m = json.load(sys.stdin)
+print("project:", m.get("name"))
+for name, s in sorted(m["services"].items()):
+    print(name, s.get("container_name"), s.get("image"), s.get("ports", []), s.get("volumes", []))
+print("volumes:", {k: v.get("name") for k, v in m.get("volumes", {}).items()})
+'
+}
+compose_identity "${source_compose[@]}"
+compose_identity "${restore_compose[@]}"
+```
+
+只有在各自的项目、容器名、宿主地址/端口、解析后卷名、MySQL/Redis/日志等绑定源目录、镜像以及连接的本地 Docker context/daemon **都核对无误且与其它栈不冲突**时，才可继续。区分新库空目录与已有卷，确认绑定路径实际不指向同一目录（含软链接）。静态预演不能发现宿主端口、资源已占用等运行时冲突；若 Docker 可用，继续前在同一已核对的 daemon 检查实际容器、卷与端口归属；未知即停。清除会盖过专用 env 的冲突 shell 变量；不打印 env、完整 Compose 模型或存有密钥的配置。
+
+**镜像标签不是项目隔离的一部分。** 基础及 NAS 模板使用固定 `foray-oa-server:local`、`foray-oa-ui:local`，`-p` 不会改变标签；只能在不与其它栈或工作共享的专属 daemon/runner 上沿用原标签。若 daemon 共享，另行准备给 `server`、`ui` 指定不同且专用镜像标签的 Compose 覆盖文件，并用同一个数组的最终 `config` 核对；同一 daemon 上两个需要不同镜像版本的演练目标也必须用不同标签，不用重打原标签来切换。若基础模板的 `./logs` 源目录会共享，同样需另行覆盖/换独立工作树；NAS 的 `FORAY_DEPLOY_ROOT` 必须独立。不能确认者仅做静态预检，不执行 `up`、构建、写库或其它运行态操作。
+
 ### 已有库升级前置
 
 1. 停相关写入和消费者，确认目标项目、库名、源/目标提交与镜像、已应用迁移、BPM 在途任务、密文键兼容、表结构和关键授权；不得在已有卷重放整个 initdb。保留旧镜像 ID/digest、发布所用配置、引入/删除的角色与权限快照；配置和密钥保管在独立受控位置。
-2. 用批准的备份方式保存库与旧版本恢复材料。以下示例使用已确认的**隔离**基础 Compose 项目，先停写；已有卷/目标环境必须按另行批准的方案和已核对的身份操作。不要把备份写进仓库、镜像或 CI artifacts。
+2. 用批准的备份方式保存库与旧版本恢复材料。以下示例沿用已核对的 `source_compose`（备份源）；先停写，在同一 Bash 中运行。已有卷/目标环境必须按另行批准的方案和已核对的身份操作。不要把备份写进仓库、镜像或 CI artifacts。
 
 ```bash
 (
   set -euo pipefail
   umask 077
   backup_dir=$(mktemp -d)
-  docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --default-character-set=utf8mb4 -uroot --single-transaction --routines --triggers --set-gtid-purged=OFF foray_oa' \
+  "${source_compose[@]}" exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --default-character-set=utf8mb4 -uroot --single-transaction --routines --triggers --set-gtid-purged=OFF foray_oa' \
     | gzip > "$backup_dir/foray_oa.sql.gz"
   gzip -t "$backup_dir/foray_oa.sql.gz"
   sha256sum "$backup_dir/foray_oa.sql.gz"
@@ -147,23 +191,25 @@ docker compose --env-file .env.nas.example -f docker-compose.yml -f docker-compo
 )
 ```
 
-3. 将备份还原到与原实例隔离的 MySQL 8.0 实例：另用独立项目与卷，其中准备不含业务表的库 `foray_oa`，先核对 dump 无意外 `USE`，核对 `restore_project` 与 `restore_env` 明确指向恢复实例（不是原项目，即使库名相同）。下例只读备份、写入该隔离恢复库，不能指向已有数据的库。恢复后比较表/列/索引、关键行数和指纹/校验和、中文与金额、权限及 BPM 历史/待办。备份可读或 SHA 一致不能单独证明恢复成功。
+3. 将备份还原到与原实例隔离的 MySQL 8.0 实例：另用独立项目与卷，其中准备不含业务表的库 `foray_oa`，先核对 dump 无意外 `USE`，再次核对 `restore_compose` 是上述恢复实例（不是备份源，即使库名相同）。下例只读备份、写入该隔离恢复库，不能指向已有数据的库。恢复后比较表/列/索引、关键行数和指纹/校验和、中文与金额、权限及 BPM 历史/待办。备份可读或 SHA 一致不能单独证明恢复成功。
 
 ```bash
 (
   set -euo pipefail
-  : "${restore_project:?先核对并设置隔离恢复项目}"
-  : "${restore_env:?先核对并设置隔离恢复项目的环境文件}"
+  test "$source_project" != "$restore_project"
+  test -r "$source_env" && test -r "$restore_env" || exit 1
+  if test "$source_env" -ef "$restore_env"; then exit 1; fi
+  "${restore_compose[@]}" config -q
   : "${approved_backup:?先核对并指定备份文件}"
   gzip -t "$approved_backup"
   gzip -dc "$approved_backup" |
-    docker compose -p "$restore_project" --env-file "$restore_env" exec -T mysql \
+    "${restore_compose[@]}" exec -T mysql \
       sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot foray_oa'
 )
 ```
 
 业务库 dump 不包含 MySQL 系统库中的账号及权限；在恢复实例按单独保管的授权快照核验应用账号，并用受控的原密钥验证密文兼容。
-4. 按[迁移清单与切分步骤](../sql/mysql/README.md#6-增量迁移)在恢复副本核验已审批的 UP、权限正反例与业务。考勤 3043 仅定义权限、不授权；遇到占用/已删/异处同码立即停。采购 25710 不向角色授权，收口维护员写权限；采购资金种子会改变授权且无 DOWN。生产变更需另行授权；通过隔离演练不等于可以直接套用命令。
+4. 按[迁移清单与切分步骤](../sql/mysql/README.md#6-增量迁移)在恢复副本核验已审批的 UP、权限正反例与业务。容器内导入时选核对过的 `restore_compose`（参见[容器内执行 UP](../docker/mysql/init/README.md#容器内执行已审核的-up)）；不要把备份源用作预演目标。考勤 3043 仅定义权限、不授权；遇到占用/已删/异处同码立即停。采购 25710 不向角色授权，收口维护员写权限；采购资金种子会改变授权且无 DOWN。生产变更需另行授权；通过隔离演练不等于可以直接套用命令。
 5. 升级健康以容器健康/API/UI 之外的业务数据为准：记录迁移版本和退出码、保留日志、复查权限没有扩大，核对 BPM 旧任务和新申请能否按预期处理。若失败先停写/停服务、保全已变数据和日志、区分镜像失败与 DDL/DML 部分成功；MySQL DDL 可能隐式提交，不能用事务或 `DOWN` 的存在假定一键回滚。
 
 ### 回退判据

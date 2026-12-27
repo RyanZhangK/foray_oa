@@ -136,14 +136,13 @@ FORAY_ENCRYPTOR_PASSWORD="$(openssl rand -hex 16)" \
 (cd foray-ui && npm run build)
 ```
 
-开发期代理目标默认 `http://localhost:48080`。要连其它环境，在 `foray-ui/` 下建
-`.env.development.local`（已忽略，不会入库）：
+开发期 `/admin-api` 默认代理到 `http://localhost:48080`。当前 Vite 配置在求值时直接读取进程的 `process.env.VITE_PROXY_TARGET`，**不会从 `.env.development.local` 读取代理目标**。如需切换，从仓库根显式给启动进程传值：
 
-```dotenv
-VITE_PROXY_TARGET=http://127.0.0.1:48080
+```bash
+VITE_PROXY_TARGET=http://127.0.0.1:49081 npm --prefix foray-ui run dev
 ```
 
-上例是本机地址；仅改为已授权测试后端的地址，不连接生产。
+`49081` 只是非默认回环示例；先换成已确认的、获授权隔离后端实际端口，不连接生产。
 
 > 在 inotify 数用满的 Linux 机器上，`npm run dev` 可能报 `EMFILE`，
 > 用 `CHOKIDAR_USEPOLLING=1 npm run dev` 绕开。
@@ -200,15 +199,15 @@ foray_oa/
 
 ### Docker 方式
 
-以下仅用于自有本地或获授权的隔离项目，命令从仓库根执行。先依据 [`.env.example`](.env.example) 创建**不入库、权限 600** 的 `.env`，不要覆盖既有部署 env；更换占位值并设置合法的 `FORAY_ENCRYPTOR_PASSWORD`。同机多套时使用独立 project、容器名前缀、端口、卷和日志目录。
+以下只适用于自有、获授权的隔离栈，从仓库根运行。在同一 Bash 中，先按[锁定隔离 Compose 目标](docs/release-verification.md#锁定隔离-compose-目标)准备并核验 `source_compose` 数组：明确项目名、专用环境文件、基础/覆盖文件；逐项确认容器名、宿主端口、卷、绑定目录、Docker context 与镜像标签（项目名不隔离固定镜像标签）。以下步骤沿用该目标，不用隐式 `.env` 或默认项目。只用权限 600 的未跟踪合成环境文件，不覆盖已有部署文件。
 
 ```bash
-bash docker/fetch-platform-schema.sh && docker compose up -d --wait mysql redis
+bash docker/fetch-platform-schema.sh && "${source_compose[@]}" up -d --wait mysql redis
 ```
 
 - **仅新数据目录**会自动执行 `00-yudao-schema.sql`（固定上游平台表，脚本校验 SHA256）→ `01-yudao-bpm-schema.sql`（最小 BPM 表）→ 七份 Foray 初始 SQL（含采购资金）。核对 MySQL 日志，并按[初始化说明](docker/mysql/init/README.md)及[增量清单](sql/mysql/README.md#首次启动前的增量清单)在启动应用前补所需 UP。卷已初始化或仅部分导入时不得假定重新 `up` 会重新导入。
-- 确认迁移完成后执行 `docker compose up -d --build --wait`。UI 默认 [8080](http://localhost:8080/)，后端直连默认仅本机 48080；`docker compose ps` 应显示四个服务 `healthy`，`curl -fsS http://127.0.0.1:48080/actuator/health` 应返回 `"status":"UP"`，并验证 BPM 和关键业务，不以健康探针替代。
-- 后端默认 `nas` profile，Compose 固定关闭 mock 登录。nginx 托管前端，`/admin-api/` 代理到容器，`index.html` 不缓存、带 hash 的静态资源长缓存。只在授权目标初始化管理员并更换初始口令；真实 `.env`、主机地址和口令不进仓库、日志或工单。
+- 确认迁移完成后执行 `"${source_compose[@]}" up -d --build --wait`。用 `"${source_compose[@]}" port ui 80` 核对 UI 的隔离宿主地址和端口后再访问；后端直连默认仅本机；`"${source_compose[@]}" ps` 应显示四个服务 `healthy`，`"${source_compose[@]}" exec -T server curl -fsS http://127.0.0.1:48080/actuator/health` 应返回 `"status":"UP"`，并验证 BPM 和关键业务，不以健康探针替代。
+- 使用 `nas` profile，且无更高优先级的 Spring 配置覆盖时，Compose 设置的 `FORAY_SECURITY_MOCK_ENABLE=false` 会关闭 mock 登录；核验实际 profile、有效属性及[授权负例](docs/security-baseline-checklist.md#1-账号初始化)，未确认则停止。禁止将 `local` 用作部署或对其它机器可达的 profile。nginx 托管前端，`/admin-api/` 代理到容器，`index.html` 不缓存、带 hash 的静态资源长缓存。只在授权目标初始化管理员并更换初始口令；真实 `.env`、主机地址和口令不进仓库、日志或工单。
 - 已有库按[备份与恢复](docs/release-verification.md#已有库升级前置)，不是新建库流程；禁止把带 DOWN 的整份 SQL 导入。
 
 ### 传统 jar 方式
@@ -241,10 +240,12 @@ java -jar foray-server/target/foray-server.jar --spring.profiles.active=nas
 | `FORAY_DEPLOY_ROOT` | 仅 NAS | NAS 覆盖层的数据卷/日志宿主根目录；基础 compose 不读取 |
 | `FORAY_DB_HOST` / `FORAY_DB_PORT` | `mysql` / `3306` | 后端连接地址（compose 服务名，非宿主变量） |
 | `FORAY_REDIS_HOST` / `FORAY_REDIS_PORT` / `FORAY_REDIS_DATABASE` | `redis` / `6379` / `0` | 后端 Redis 连接（compose 服务名） |
-| `FORAY_SECURITY_MOCK_ENABLE` | `false` | mock 登录开关；**compose 中固定为 false**，仅传统 jar 运行时可配，生产必须关 |
+| `FORAY_SECURITY_MOCK_ENABLE` | `false` | Compose 向容器设置为 `false`；正常 `nas` 且无更高优先级覆盖才据此判定，部署必须关 |
 
-> **安全边界与已知限制**：`docker-compose.yml` 将 `FORAY_SECURITY_MOCK_ENABLE` 硬编码为 `false`，
-> 避免通过 `.env` 误开。`foray-server` 已不内置加密密钥/XXL 令牌：`FORAY_ENCRYPTOR_PASSWORD` 为启动必填
+> **安全边界与已知限制**：Compose 模板固定注入 `FORAY_SECURITY_MOCK_ENABLE=false`，
+> 但实际 Spring 属性受 profile 和覆盖配置影响。`nas` 映射该变量；`local` 文件直接设置 `mock-enable: true`，
+> 不得用于部署或任何外部可达实例。放行前核对生效值，并在授权隔离实例验证伪造身份请求被拒绝；检查方式见[安全基线](docs/security-baseline-checklist.md#1-账号初始化)。
+> `foray-server` 已不内置加密密钥/XXL 令牌：`FORAY_ENCRYPTOR_PASSWORD` 为启动必填
 > （非空、非占位，UTF-8 字节长度 16/24/32）；`FORAY_XXL_JOB_ACCESS_TOKEN` 仅在启用 XXL-Job 时必填
 > （拒绝空值、示例占位与上游历史公开默认值）。校验失败只报告属性名/长度，不回显值。
 > 上游基座模块（`yudao-module-system`/`infra`/`bpm`）的模板 `application.yaml` 仍保留上游模板默认值；
@@ -327,11 +328,11 @@ Compose 文件及构建上下文保留在仓库根；`FORAY_DEPLOY_ROOT` 指向�
 
 ### 2. 起库、初始化
 
-在授权的**全新隔离** NAS 栈从仓库根执行，先核对 env、项目名、容器名前缀、端口和数据目录不会撞已有栈：
+以下在获授权的**独立本地或专属 runner** 用 NAS 覆盖层预演，不执行真实 NAS 操作。用[锁定隔离 Compose 目标](docs/release-verification.md#锁定隔离-compose-目标)的 NAS 组合设置 `source_compose`；确认 `FORAY_DEPLOY_ROOT` 是隔离目录，且所有卷、绑定目录、容器名、端口和镜像标签均不与其它栈共用：
 
 ```bash
 bash docker/fetch-platform-schema.sh &&
-  docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml up -d --wait mysql redis
+  "${source_compose[@]}" up -d --wait mysql redis
 ```
 
 首次起库按[初始化顺序](docker/mysql/init/README.md#执行顺序)执行至采购资金和各基础表。应用启动前按[增量清单](sql/mysql/README.md#首次启动前的增量清单)执行审核后的缺失 UP，使用同一组 NAS Compose 参数。已有卷不要重放基础种子或删卷重来。
@@ -341,20 +342,19 @@ bash docker/fetch-platform-schema.sh &&
 NAS 覆盖层为四个服务加日志轮转（`50m` / `3`），前端镜像以仓库根为构建上下文。仅在新隔离栈初始化完毕后执行下例。接管既有部署须先标记旧镜像/卷、隔离恢复演练并获授权；端口冲突时确认所属项目并协调窗口，不自动停止或移除现有容器。
 
 ```bash
-docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml up -d --build --wait
+"${source_compose[@]}" up -d --build --wait
 ```
 
 ### 4. 验证
 
 ```bash
-# NAS 不映射 48080，从容器内核对后端健康；外部入口为 UI 18080（模板默认）。
-docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml \
-  exec -T server curl -fsS http://127.0.0.1:48080/actuator/health
-curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18080/
-docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml ps
+# 用已核对的同一目标。ui 绑定的宿主端口从该项目的实际映射读取。
+"${source_compose[@]}" exec -T server curl -fsS http://127.0.0.1:48080/actuator/health
+"${source_compose[@]}" port ui 80
+"${source_compose[@]}" ps
 ```
 
-后端应为 `UP`、UI 为 200、四个服务均 `healthy`；再用受控测试账号验证登录、权限和 BPM，日志和截图不含口令。访问 `http://<NAS_HOST>:18080/`（以实际映射为准），外部反向代理负责 HTTPS；容器本身不提供 TLS。UI nginx 代理 `/admin-api/`，不通过它公开后端 `/doc.html`；不要为调试开放后端、数据库或 Redis 到公网。
+后端应为 `UP`；用上一步核对的隔离宿主地址和端口访问 UI 并确认 HTTP 200、四个服务均 `healthy`；再用受控测试账号验证登录、权限和 BPM，日志和截图不含口令。访问 `http://<NAS_HOST>:18080/`（以实际映射为准），外部反向代理负责 HTTPS；容器本身不提供 TLS。UI nginx 代理 `/admin-api/`，不通过它公开后端 `/doc.html`；不要为调试开放后端、数据库或 Redis 到公网。
 
 #### 排障：构建阶段的已知坑
 
@@ -362,7 +362,7 @@ docker compose --env-file .env.nas -f docker-compose.yml -f docker-compose.nas.y
 | --- | --- | --- |
 | `load metadata ... docker.fnnas.com ... 401 Unauthorized`（基础镜像探测） | fnOS 给 dockerd 配的 `registry-mirrors` 来自面板内核模块，不在 `daemon.json` 里；对 BuildKit 的 HEAD 探测返回 401 | ① 本仓库 Dockerfile 不写 `# syntax=` 指令；② 先手动 `docker pull` 全部基础镜像（`maven:3.9-eclipse-temurin-17`、`eclipse-temurin:17-jre`、`node:20-alpine`、`nginx:1.27-alpine`、`mysql:8.0`、`redis:7-alpine`），本地有镜像后 build 不再探测 |
 | `void cannot be dereferenced`（`ApiAccessLogFilter`） | 根 `lombok.config` 的 `config.stopBubbling = true` 与 `lombok.accessors.chain = true` 依赖构建目录层级 | 用源码根目录构建（compose 会把 `.` COPY 进去）；手工编译必须 `-w` 到源码根 |
-| 源码编译太慢/太占内存 | 4 核 7 GB 机器 maven 编译约 4 分钟 | 用预构建 jar 镜像：`docker build -f docker/foray-server/Dockerfile.prebuilt -t foray-oa-server:local <临时目录>` |
+| 源码编译太慢/太占内存 | 4 核 7 GB 机器 maven 编译约 4 分钟 | 可用预构建 jar 的 `docker/foray-server/Dockerfile.prebuilt`；仍须在专属 daemon/runner 或使用已核验的独立标签，不能覆盖共享标签 |
 | MySQL 日志报 `Table 'system_menu' doesn't exist` | 没有先执行 `docker/fetch-platform-schema.sh`，`docker/mysql/init/` 缺少 `00-yudao-schema.sql` | 保留日志并确认卷归属、是否有数据；补验平台 SQL。只对明确可丢弃的隔离环境换空卷重试；已有库走恢复或专项修复，不删卷、不盲目重放 |
 
 > 管理员账号密码只从部署方保密渠道获取；**不要把真实口令写进 README、工单或提交记录**。
