@@ -3,6 +3,42 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]] || { echo "requires a GitHub-hosted ephemeral runner" >&2; exit 1; }
 
+# Only typed, allowlisted metadata: never dump inspect, health output or logs.
+mysql_diagnostic() {
+  python3 - <<'DIAG'
+import json, os, re, subprocess
+project = os.environ.get("PROJECT", "")
+if not re.fullmatch(r"foray-(qa|verify)-[0-9]+-[0-9]+", project):
+    raise SystemExit("mysql diagnostic: invalid isolated project")
+def query(args):
+    p = subprocess.run(["docker", *args], capture_output=True, text=True)
+    if p.returncode:
+        raise ValueError("unavailable")
+    return p.stdout
+try:
+    cid = query(["compose", "-p", project, "--env-file", os.environ["ENV_FILE"], "ps", "-a", "--no-trunc", "-q", "mysql"]).strip()
+    if not re.fullmatch(r"[a-f0-9]{64}", cid):
+        raise ValueError("identity")
+    fmt = '{{json .Id}} {{json (index .Config.Labels "com.docker.compose.project")}} {{json (index .Config.Labels "com.docker.compose.service")}} {{json .State.Status}} {{json .State.ExitCode}} {{if .State.Health}}{{json .State.Health.Status}}{{else}}"none"{{end}}'
+    decoder = json.JSONDecoder()
+    rest = query(["inspect", "--format", fmt, cid]).strip()
+    values = []
+    while rest:
+        value, end = decoder.raw_decode(rest)
+        values.append(value)
+        rest = rest[end:].lstrip()
+    ident, owner, service, state, code, health = values
+    if (ident != cid or owner != project or service != "mysql"
+        or state not in {"created", "running", "paused", "restarting", "removing", "exited", "dead"}
+        or type(code) is not int or not 0 <= code <= 255
+        or health not in {"none", "starting", "healthy", "unhealthy"}):
+        raise ValueError("metadata")
+    print(f"mysql diagnostic: state={state} exit={code} health={health}")
+except (ValueError, KeyError, OSError):
+    print("mysql diagnostic: metadata unavailable or invalid")
+DIAG
+}
+
 case "${1:-}" in
   database)
     NAME="foray-it-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -45,7 +81,14 @@ case "${1:-}" in
     [[ ${ENV_FILE:-} == "$PWD/.env.qa" || ${ENV_FILE:-} == "$PWD/.env.verify" ]]
     [[ ! -e "$ENV_FILE" && ! -L "$ENV_FILE" ]]
     umask 077
-    python3 docker/verify/qa/api/oa_migrations.py stage
+    # Match mainline's public stage outputs even under a private credential umask.
+    # Restrict the public mode to the four UP-only, generated init files.
+    ( umask 022; python3 -B docker/verify/qa/api/oa_migrations.py stage )
+    for unit in 10 11a 15 18; do
+      staged="docker/mysql/init/zz-qa-${unit}.sql"
+      [[ -f "$staged" && ! -L "$staged" ]]
+      chmod 644 -- "$staged"
+    done
     bash docker/fetch-platform-schema.sh
     {
       echo "FORAY_CONTAINER_PREFIX=${PROJECT}-"
@@ -78,7 +121,24 @@ case "${1:-}" in
       exit 1
     fi
     docker compose -p "$PROJECT" --env-file "$ENV_FILE" config -q
-    docker compose -p "$PROJECT" --env-file "$ENV_FILE" up -d --no-build --wait --wait-timeout 600
+    if docker compose -p "$PROJECT" --env-file "$ENV_FILE" up -d --no-build --wait --wait-timeout 600; then
+      # Fail before QA/release if init scripts were skipped or partially applied.
+      # No DDL or re-import here: stage owns UP, QA owns later migration order.
+      initialized=$(docker compose -p "$PROJECT" --env-file "$ENV_FILE" exec -T mysql sh -c \
+        'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --no-defaults --protocol=socket --default-character-set=utf8mb4 -uroot -NB foray_oa -e "$1"' sh \
+        "SELECT CONCAT_WS(':',
+          (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('oa_notice_policy','oa_notice_receipt','oa_notice_file','foray_member_audit','foray_notify_event')),
+          (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='system_notify_message' AND COLUMN_NAME IN ('category','business_type','business_id','event_key')),
+          (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='system_notify_message' AND INDEX_NAME IN ('uk_notify_msg_event','idx_notify_msg_category')));" 2>/dev/null) || {
+          mysql_diagnostic
+          echo 'isolated initialization query failed' >&2; exit 1;
+        }
+      [[ "$initialized" == 5:4:2 ]] || { mysql_diagnostic; echo 'isolated notification schema incomplete' >&2; exit 1; }
+    else
+      mysql_diagnostic
+      echo 'isolated Compose health failed' >&2
+      exit 1
+    fi
     ;;
   admin)
     DRILL_PASSWORD="$(sed -n 's/^DRILL_ADMIN_PASSWORD=//p' "$ENV_FILE" | head -1)"
@@ -132,6 +192,36 @@ JAVA
     else CHROME_BIN="$(command -v chromium-browser)"; fi
     "$CHROME_BIN" --version
     echo "BROWSER_CHROME_BIN=$CHROME_BIN" >> "$GITHUB_ENV"
+    ;;
+  source-images)
+    # Optional image Cmd may be omitted by Docker; required runtime entrypoints
+    # and the UI command still have to match the source Dockerfiles exactly.
+    python3 - <<'IMAGES'
+import json, re, subprocess
+refs = ["foray-oa:verify", "foray-oa-ui:verify"]
+fmt = '{{json .Id}} {{json .Config.Entrypoint}} {{json (index .Config "Cmd")}}'
+expected = [
+    ["sh", "-c", "exec java $JAVA_OPTS -jar /app/foray-server.jar --spring.profiles.active=${SPRING_PROFILES_ACTIVE:-nas}"],
+    ["/docker-entrypoint.sh"],
+]
+for ref, entrypoint in zip(refs, expected, strict=True):
+    p = subprocess.run(["docker", "image", "inspect", "--format", fmt, ref], capture_output=True, text=True)
+    if p.returncode:
+        raise SystemExit("source image inspection failed")
+    try:
+        rest, values, decoder = p.stdout.strip(), [], json.JSONDecoder()
+        while rest:
+            value, end = decoder.raw_decode(rest)
+            values.append(value)
+            rest = rest[end:].lstrip()
+        ident, actual, cmd = values
+        assert re.fullmatch(r"sha256:[a-f0-9]{64}", ident)
+        assert actual == entrypoint
+        assert cmd in (None, []) if ref == refs[0] else cmd == ["nginx", "-g", "daemon off;"]
+    except (ValueError, TypeError, AssertionError):
+        raise SystemExit("source image runtime contract mismatch")
+    print(f"source image verified: {ref} {ident}")
+IMAGES
     ;;
   image-ids)
     python3 - <<'PY'
@@ -187,8 +277,12 @@ PY
       git worktree remove "$previous"
     fi
     ;;
+  mysql-diagnostic)
+    mysql_diagnostic
+    ;;
   stack-status)
     if [[ -f $ENV_FILE ]]; then
+      mysql_diagnostic
       docker compose -p "$PROJECT" --env-file "$ENV_FILE" ps -a
       for svc in mysql redis server ui; do
         cid="$(docker compose -p "$PROJECT" --env-file "$ENV_FILE" ps -q "$svc")"

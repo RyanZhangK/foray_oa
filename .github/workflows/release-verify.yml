@@ -176,7 +176,7 @@ jobs:
           docker build --no-cache -t foray-oa-ui:verify ./foray-ui
           docker compose --env-file .env.example config -q
           docker compose --env-file .env.nas.example -f docker-compose.yml -f docker-compose.nas.yml config -q
-          docker image inspect --format '{{.Id}} {{json .Config.Entrypoint}} {{json .Config.Cmd}}' foray-oa:verify foray-oa-ui:verify | tee -a "$GITHUB_STEP_SUMMARY"
+          bash docker/verify/ci/stack.sh source-images | tee -a "$GITHUB_STEP_SUMMARY"
 
   images:
     name: 校验 JAR/dist 并仅封装一次当前版本镜像

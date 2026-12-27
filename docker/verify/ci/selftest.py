@@ -7,6 +7,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import shutil
+import sys
+import stat
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
@@ -343,13 +346,13 @@ case "$MODE" in
   init) [[ "$*" != *'CREATE DATABASE'* ]];;
   health) [[ "$*" != *'SELECT 1'* ]];;
   compose_health) [[ "$*" != *'up -d'* ]];;
-  success) exit 0;;
+  success) [[ "$*" != *CONCAT_WS* ]] || echo 5:4:2; exit 0;;
 esac
 ''')
         fake.chmod(0o700)
         for name in ("sleep", "python3"):
             path = bin_dir / name
-            path.write_text("#!/bin/sh\nexit 0\n")
+            path.write_text("#!/bin/sh\nexit 0\n" if name == "sleep" else "#!/bin/sh\nmkdir -p docker/mysql/init\nfor unit in 10 11a 15 18; do printf 'UP ONLY\\n' > docker/mysql/init/zz-qa-$unit.sql; done\n")
             path.chmod(0o700)
         p = self.root / "docker" / "fetch-platform-schema.sh"
         p.parent.mkdir()
@@ -372,6 +375,138 @@ esac
         self.assertEqual(run("start").returncode, 0)
         self.assertIn("FORAY_FUND_IT_DB=f6_it_88_1", (self.root / "github-env").read_text())
         self.assertIn("compose -p", calls.read_text())
+
+
+class StackContracts(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.calls = self.root / "calls.jsonl"
+        self.env = os.environ | dict(PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+            GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", GITHUB_RUN_ID="88", GITHUB_RUN_ATTEMPT="1",
+            RUNNER_TEMP=str(self.root), GITHUB_ENV=str(self.root / "github-env"), PROJECT="foray-qa-88-1",
+            ENV_FILE=str(self.root / ".env.qa"), FIXTURE_CALLS=str(self.calls))
+        docker = self.bin / "docker"
+        docker.write_text("#!" + sys.executable + "\n" + r'''import json, os, sys
+from pathlib import Path
+a=sys.argv[1:]; mode=os.environ.get('MODE','ok')
+with Path(os.environ['FIXTURE_CALLS']).open('a') as f: f.write(json.dumps(a)+'\n')
+if a[:2]==['image','inspect']:
+    fmt=a[a.index('--format')+1]
+    assert '(index .Config "Cmd")' in fmt and '.Config.Cmd' not in fmt
+    server=a[-1]=='foray-oa:verify'
+    entry=['sh','-c','exec java $JAVA_OPTS -jar /app/foray-server.jar --spring.profiles.active=${SPRING_PROFILES_ACTIVE:-nas}'] if server else ['/docker-entrypoint.sh']
+    cmd=None if server else ['nginx','-g','daemon off;']
+    if mode=='empty_cmd': cmd=[] if server else cmd
+    if mode=='bad_entry': entry=['unexpected']
+    if mode=='bad_cmd': cmd=['unexpected']
+    if mode=='bad_id': ident='invalid'
+    else: ident='sha256:'+'a'*64
+    if mode=='inspect_failure': print('SYNTHETIC_SECRET',file=sys.stderr); sys.exit(8)
+    if mode=='malformed': print('SYNTHETIC_SECRET'); sys.exit()
+    print(' '.join(map(json.dumps,[ident,entry,cmd])))
+elif a[0]=='inspect':
+    fmt=a[a.index('--format')+1]
+    assert '.Config.Env' not in fmt and '.Log' not in fmt and '.Output' not in fmt
+    if mode=='diagnostic_invalid': print('"SYNTHETIC_SECRET"'); sys.exit()
+    print(' '.join(map(json.dumps,['a'*64,os.environ['PROJECT'],'mysql','exited',1,'unhealthy'])))
+elif a[0]=='compose':
+    if 'up' in a:
+        if mode=='health_failure': sys.exit(9)
+        for unit in ('10','11a','15','18'):
+            p=Path('docker/mysql/init/zz-qa-'+unit+'.sql')
+            assert p.stat().st_mode & 0o777 == 0o644
+        assert Path(os.environ['ENV_FILE']).stat().st_mode & 0o777 == 0o600
+    if 'exec' in a:
+        assert 'CONCAT_WS' in a[-1] and 'foray_notify_event' in a[-1] and 'system_notify_message' in a[-1]
+        assert 'DROP ' not in a[-1] and 'ALTER ' not in a[-1]
+        if mode=='query_failure': print('SYNTHETIC_SECRET',file=sys.stderr); sys.exit(7)
+        print({'missing_tables':'4:4:2','missing_columns':'5:3:2','missing_index':'5:4:1','malformed_result':'SYNTHETIC_SECRET'}.get(mode,'5:4:2'))
+    if 'ps' in a: print('a'*64)
+else: raise AssertionError(a)
+''')
+        docker.chmod(0o700)
+        # Run the unchanged mainline staging implementation and actual UP sources.
+        for relative in ['docker/verify/qa/api/oa_migrations.py', 'sql/mysql/oa-10-up.sql',
+                         'sql/mysql/oa-15-up.sql', 'sql/mysql/oa-18-up.sql',
+                         'yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql/oa11a-up.sql']:
+            out=self.root/relative
+            out.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(ROOT/relative,out)
+        (self.root/'docker/mysql/init').mkdir(parents=True)
+        fetch=self.root/'docker/fetch-platform-schema.sh'
+        fetch.write_text('exit 0\n')
+
+    def run_stack(self, command, mode='ok', project='qa'):
+        project=f'foray-{project}-88-1'
+        env=self.env | dict(MODE=mode, PROJECT=project, ENV_FILE=str(self.root/('.env.qa' if '-qa-' in project else '.env.verify')))
+        return subprocess.run(['bash','-c','umask 077; exec bash "$1" "$2"','fixture',str(HERE/'stack.sh'),command],
+                              cwd=self.root, env=env, capture_output=True, text=True)
+
+    def test_mainline_stage_umask_difference_and_existing_file_rejected(self):
+        command = [sys.executable, '-B', 'docker/verify/qa/api/oa_migrations.py', 'stage']
+        # The mainline stage inherits its caller umask: 077 yields unreadable
+        # SQL for the image's non-root mysql user, unlike the old 022 step.
+        for mask, expected in [('077', 0o600), ('022', 0o644)]:
+            result = subprocess.run(['bash', '-c', 'umask "$1"; shift; exec "$@"', 'fixture', mask, *command],
+                                    cwd=self.root, env=self.env, capture_output=True)
+            self.assertEqual(result.returncode, 0)
+            for unit in ('10', '11a', '15', '18'):
+                staged=self.root/f'docker/mysql/init/zz-qa-{unit}.sql'
+                self.assertEqual(stat.S_IMODE(staged.stat().st_mode), expected)
+                staged.unlink()
+        # Existing stage material must fail, not overwrite or start a stack.
+        staged=self.root/'docker/mysql/init/zz-qa-10.sql'
+        staged.write_text('protected fixture')
+        result=self.run_stack('start')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(staged.read_text(), 'protected fixture')
+        self.assertFalse(self.calls.exists())
+        self.assertFalse((self.root/'.env.qa').exists())
+
+    def test_optional_image_cmd_and_required_runtime(self):
+        workflow=(ROOT/'.github/workflows/release-verify.yml').read_text()
+        self.assertIn('stack.sh source-images',workflow)
+        self.assertNotIn('{{json .Config.Cmd}}',workflow)
+        for mode in ('ok','empty_cmd','bad_entry','bad_cmd','bad_id','inspect_failure','malformed'):
+            result=self.run_stack('source-images',mode)
+            self.assertEqual(result.returncode==0,mode in ('ok','empty_cmd'),mode)
+            self.assertNotIn('SYNTHETIC_SECRET',result.stdout+result.stderr)
+
+    def test_private_umask_public_up_and_fail_closed_schema(self):
+        for project in ('qa','verify'):
+            for mode in ('ok','health_failure','query_failure','missing_tables','missing_columns','missing_index','malformed_result'):
+                with self.subTest(project=project,mode=mode):
+                    result=self.run_stack('start',mode,project)
+                    self.assertEqual(result.returncode==0,mode=='ok',result.stderr)
+                    self.assertNotIn('SYNTHETIC_SECRET',result.stdout+result.stderr)
+                    for unit in ('10','11a','15','18'):
+                        staged=self.root/f'docker/mysql/init/zz-qa-{unit}.sql'
+                        self.assertEqual(stat.S_IMODE(staged.stat().st_mode),0o644)
+                        # Exactly the same UP-only stage body; no DOWN source is copied.
+                        import importlib.util
+                        spec=importlib.util.spec_from_file_location('fixture_migrations',self.root/'docker/verify/qa/api/oa_migrations.py')
+                        module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+                        self.assertEqual(staged.read_text(),'USE foray_oa;\n'+module.migration(unit,'up'))
+                        staged.unlink()  # only this test's TemporaryDirectory fixture
+                    env_file=self.root/('.env.qa' if project=='qa' else '.env.verify')
+                    self.assertEqual(stat.S_IMODE(env_file.stat().st_mode),0o600)
+                    env_file.unlink()
+        calls=[json.loads(x) for x in self.calls.read_text().splitlines()]
+        self.assertTrue(any('up' in x for x in calls))
+        self.assertFalse(any('logs' in x for x in calls))
+
+    def test_diagnostic_allowlist_does_not_leak_unknown_values(self):
+        for mode in ('ok','diagnostic_invalid'):
+            result=self.run_stack('mysql-diagnostic',mode)
+            self.assertEqual(result.returncode,0)
+            self.assertNotIn('SYNTHETIC_SECRET',result.stdout+result.stderr)
+            self.assertIn('mysql diagnostic:',result.stdout)
+        script=(HERE/'stack.sh').read_text()
+        self.assertNotIn('docker logs',script)
 
 
 if __name__ == "__main__":
