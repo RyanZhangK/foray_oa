@@ -232,20 +232,79 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence.acceptance(p)
 
+    @staticmethod
+    def health_fixture():
+        current = dict(sha=SHA, run_id="11", run_attempt="1", ref="refs/heads/verify/fixture")
+        project = "foray-verify-11-1"
+        rows = [dict(service=service, project=project, id=f"{i:x}" * 64, status="running", running=True, health="healthy")
+                for i, service in enumerate(("mysql", "redis", "server", "ui"), 1)]
+        return dict(schema="foray-compose-health/1", identity=current, project=project, containers=rows)
+
+    @staticmethod
+    def bad_health(rows):
+        mysql, redis, server, ui = rows
+        other_ui = ui | {"id": "e" * 64}
+        return {
+            "duplicate UI missing server": [mysql, redis, ui, other_ui],
+            "unknown instead of server": [mysql, redis, server | {"service": "unknown"}, ui],
+            "duplicate UI plus unhealthy server": [mysql, redis, ui, other_ui, server | {"health": "unhealthy"}],
+            "actual unhealthy server": [mysql, redis, server | {"health": "unhealthy"}, ui],
+            "stopped server": [mysql, redis, server | {"status": "exited", "running": False}, ui],
+            "different project": [mysql, redis, server | {"project": "foray-verify-33-1"}, ui],
+            "same ID different service": [mysql, redis, server | {"id": ui["id"]}, ui],
+            "missing health": [mysql, redis, {k: v for k, v in server.items() if k != "health"}, ui],
+            "extra fields": [mysql, redis, server | {"env": "must not be disclosed"}, ui],
+            "invalid ID": [mysql, redis, server | {"id": "0"}, ui],
+            "absent record": [mysql, redis, ui],
+        }
+
+    def test_stack_capture_rejects_bad_inventory_and_only_requests_safe_fields(self):
+        report = self.health_fixture()
+        current, project, rows = (report[k] for k in ("identity", "project", "containers"))
+        ids = "\n".join(row["id"] for row in rows) + "\n"
+
+        def capture(inspected, listing=ids):
+            with patch.object(evidence, "docker_query", side_effect=[listing, inspected]) as docker:
+                result = evidence.capture_stack(current, "verify")
+                self.assertEqual(docker.call_args_list[0].args,
+                                 ("container", "ls", "--all", "--quiet", "--no-trunc", "--filter", f"label=com.docker.compose.project={project}"))
+                self.assertEqual(docker.call_args_list[1].args, ("container", "inspect", "--format", evidence.HEALTH_FORMAT, *ids.splitlines()))
+                self.assertNotIn(".Config.Env", evidence.HEALTH_FORMAT)
+                return result
+
+        def encode(records):
+            return "\n".join(map(json.dumps, records)) + "\n"
+
+        with patch.dict(os.environ, PROJECT=project, COMPOSE_PROJECT_NAME=project):
+            self.assertEqual(capture(encode(rows)), report)
+            for case, records in self.bad_health(rows).items():
+                with self.subTest(case=case), self.assertRaises(ValueError):
+                    capture(encode(records))
+            for inspected, listing in ((encode(rows), ids + "e" * 64 + "\n"), (encode(rows), ids + ids.splitlines()[0] + "\n"),
+                                       (encode(rows), ids.replace(rows[0]["id"], "f" * 64)), ("not JSON", ids),
+                                       (encode(rows) + "\n", ids), (encode(rows).replace('"status":', '"status":"exited","status":', 1), ids)):
+                with self.assertRaises(ValueError):
+                    capture(inspected, listing)
+        with patch.dict(os.environ, PROJECT="foray-verify-12-1", COMPOSE_PROJECT_NAME=project), patch.object(evidence, "docker_query") as docker:
+            with self.assertRaises(ValueError):
+                evidence.capture_stack(current, "verify")
+            docker.assert_not_called()
+
     def test_release_records_missing_tampered_stale_or_unhealthy(self):
         prev, curr = ("sha256:" + digit * 64 for digit in ("3", "4"))
-        ref = "refs/heads/verify/fixture"
+        health = self.health_fixture()
+        ref = health["identity"]["ref"]
         record = {
             "version-manifest.txt": f"commit={SHA} ref={ref} run=11 attempt=1\ntimestamp=example baseline_sha={BASE} previous_image={prev}\n",
             "rollback-images.txt": f"baseline_sha={BASE}\nprevious_image_revision={BASE}\ncurrent_sha={SHA}\nnew_image_revision={SHA}\nprevious_image_id={prev}\nprevious_image_digest={prev}\nnew_image_id={curr}\nnew_image_digest={curr}\n",
-            "container-health.txt": ''.join(f"/{name} status=running health=healthy image={name}\n" for name in ("mysql", "redis", "server", "ui")),
+            "container-health.json": json.dumps(health),
             "recovery-drill.log": "恢复核对通过\n迁移往返通过\n失败注入命中\n最终恢复通过\nDRILL_OK：pass\n",
             "rollback-drill.log": "回滚演练完成\n", "release-drill-console.log": "DRILL_OK：pass\n",
             "metadata-check.log": "fixture metadata\n", "schema.diff": "", "data.diff": "",
         }
         for file, content in record.items():
             (self.root / file).write_text(content, encoding="utf-8")
-        with patch.object(evidence, "identity", return_value=dict(sha=SHA, run_id="11", run_attempt="1", ref=ref)), patch.dict(os.environ, BASELINE_SHA=BASE):
+        with patch.object(evidence, "identity", return_value=health["identity"]), patch.dict(os.environ, BASELINE_SHA=BASE):
             self.assertEqual(set(evidence.release(self.root)["files"]), set(record))
             for file, original in record.items():
                 path = self.root / file
@@ -254,7 +313,6 @@ class Evidence(unittest.TestCase):
                     evidence.release(self.root)
                 path.write_text(original, encoding="utf-8")
             for file, data in (("data.diff", "not identical"), ("version-manifest.txt", record["version-manifest.txt"].replace("attempt=1", "attempt=2")),
-                               ("container-health.txt", record["container-health.txt"].replace("health=healthy", "health=unhealthy", 1)),
                                ("recovery-drill.log", "DRILL_OK：pass\n"), ("rollback-drill.log", "missing status"),
                                ("rollback-images.txt", record["rollback-images.txt"].replace(curr, prev)), ("metadata-check.log", "")):
                 path = self.root / file
@@ -262,6 +320,17 @@ class Evidence(unittest.TestCase):
                 with self.subTest(tampered=file), self.assertRaises(ValueError):
                     evidence.release(self.root)
                 path.write_text(record[file], encoding="utf-8")
+            path = self.root / "container-health.json"
+            for case, rows in self.bad_health(health["containers"]).items():
+                path.write_text(json.dumps(health | {"containers": rows}), encoding="utf-8")
+                with self.subTest(case=case), self.assertRaises(ValueError):
+                    evidence.release(self.root)
+            for invalid in ("malformed", json.dumps(health | {"identity": health["identity"] | {"run_attempt": "2"}}),
+                            json.dumps(health | {"project": "foray-qa-11-1"}),
+                            record["container-health.json"].replace('"health":', '"health":"unhealthy","health":', 1)):
+                path.write_text(invalid, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    evidence.release(self.root)
 
     def test_stack_initialization_health_and_bad_environment(self):
         bin_dir = self.root / "bin"

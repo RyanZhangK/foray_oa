@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -222,12 +223,79 @@ def acceptance(path):
     return summary
 
 
+SERVICES = {"mysql", "redis", "server", "ui"}
+CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
+HEALTH_FORMAT = ('{"id":{{json .Id}},"project":{{json (index .Config.Labels "com.docker.compose.project")}},'
+                 '"service":{{json (index .Config.Labels "com.docker.compose.service")}},'
+                 '"status":{{json .State.Status}},"running":{{json .State.Running}},'
+                 '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}}')
+
+
+def stack_project(current, role):
+    run, attempt = current["run_id"], current["run_attempt"]
+    require(all(re.fullmatch(r"[1-9][0-9]*", value) for value in (run, attempt)), "invalid stack run/attempt")
+    return f"foray-{role}-{run}-{attempt}"
+
+
+def reject_duplicate_keys(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate stack evidence key")
+    return result
+
+
+def validate_stack(report, current, role):
+    project = stack_project(current, role)
+    require(isinstance(report, dict) and set(report) == {"schema", "identity", "project", "containers"}
+            and report["schema"] == "foray-compose-health/1" and report["identity"] == current
+            and report["project"] == project, "stack evidence does not match the current project and run")
+    records = report["containers"]
+    require(isinstance(records, list) and len(records) == len(SERVICES), "expected exactly four project containers")
+    seen_ids, seen_services = set(), set()
+    for row in records:
+        require(isinstance(row, dict) and set(row) == {"id", "project", "service", "status", "running", "health"},
+                "malformed stack container record")
+        identifier, service = row["id"], row["service"]
+        require(isinstance(identifier, str) and CONTAINER_ID.fullmatch(identifier) and identifier not in seen_ids,
+                "invalid or duplicate stack container ID")
+        require(isinstance(service, str) and service in SERVICES and service not in seen_services,
+                "unknown or duplicate stack service")
+        require(row["project"] == project and row["status"] == "running" and row["running"] is True
+                and row["health"] == "healthy", "stack container is foreign, stopped or unhealthy")
+        seen_ids.add(identifier)
+        seen_services.add(service)
+    require(seen_services == SERVICES, "incomplete stack service set")
+
+
+def docker_query(*args):
+    try:
+        return subprocess.check_output(["docker", *args], text=True, stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        raise ValueError("unable to query isolated Docker project") from None
+
+
+def capture_stack(current, role):
+    project = stack_project(current, role)
+    require(os.environ.get("PROJECT") == os.environ.get("COMPOSE_PROJECT_NAME") == project,
+            "stack capture requested for a different project")
+    # Enumerate all project members, including stopped and unexpected containers.
+    ids = docker_query("container", "ls", "--all", "--quiet", "--no-trunc",
+                       "--filter", f"label=com.docker.compose.project={project}").splitlines()
+    require(len(ids) == len(SERVICES) and len(set(ids)) == len(ids) and all(CONTAINER_ID.fullmatch(x) for x in ids),
+            "expected exactly four unique project container IDs")
+    output = docker_query("container", "inspect", "--format", HEALTH_FORMAT, *ids)
+    records = [json.loads(line, object_pairs_hook=reject_duplicate_keys) for line in output.splitlines()]
+    report = {"schema": "foray-compose-health/1", "identity": current, "project": project, "containers": records}
+    validate_stack(report, current, role)
+    require({row["id"] for row in records} == set(ids), "stack inventory changed during inspection")
+    return report
+
+
 def release(directory):
     current = identity()
     launch = f"commit={current['sha']} ref={current['ref']} run={current['run_id']} attempt={current['run_attempt']}"
     baseline = os.environ['BASELINE_SHA']
     require(object_id(baseline) and baseline != current['sha'], "invalid previous revision")
-    required = ('version-manifest.txt', 'rollback-images.txt', 'container-health.txt', 'recovery-drill.log',
+    required = ('version-manifest.txt', 'rollback-images.txt', 'container-health.json', 'recovery-drill.log',
                 'rollback-drill.log', 'release-drill-console.log', 'metadata-check.log', 'schema.diff', 'data.diff')
     files = {name: directory / name for name in required}
     require(all(path.is_file() and not path.is_symlink() for path in files.values()), "release evidence missing or invalid")
@@ -245,11 +313,10 @@ def release(directory):
     manifest = contents['version-manifest.txt'].splitlines()
     require(manifest[0] == launch and f'baseline_sha={baseline} previous_image={ids["previous_image_id"]}' in manifest[1],
             "release manifest belongs to another attempt or previous image")
+    validate_stack(json.loads(contents['container-health.json'], object_pairs_hook=reject_duplicate_keys), current, 'verify')
     require(all('DRILL_OK：' in contents[name].splitlines()[-1] for name in ('recovery-drill.log', 'release-drill-console.log'))
             and all(token in contents['recovery-drill.log'] for token in ('恢复核对通过', '迁移往返通过', '失败注入命中', '最终恢复通过'))
-            and '回滚演练完成' in contents['rollback-drill.log']
-            and len(re.findall(r' status=running health=healthy image=', contents['container-health.txt'])) == 4,
-            "release evidence missing final successful drill/rollback/healthy stack")
+            and '回滚演练完成' in contents['rollback-drill.log'], "release evidence missing final successful drill/rollback")
     return {"identity": current, "files": {name: digest(path) for name, path in files.items()}}
 
 
@@ -266,6 +333,7 @@ def main():
     index = cmd.add_parser("acceptance")
     index.add_argument("path", type=Path)
     cmd.add_parser("release").add_argument("directory", type=Path)
+    cmd.add_parser("capture-stack").add_argument("role", choices=("qa", "verify"))
     for verb in ("seal", "check"):
         sub = cmd.add_parser(verb)
         sub.add_argument("kind", choices=BUILD_PARAMS)
@@ -281,6 +349,10 @@ def main():
         result = acceptance(a.path)
     elif a.command == "release":
         result = release(a.directory)
+    elif a.command == "capture-stack":
+        require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+                "stack capture requires a GitHub-hosted ephemeral runner")
+        result = capture_stack(identity(), a.role)
     else:
         result = artifact(a.command, a.kind, a.directory, getattr(a, "toolchain", None))
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))

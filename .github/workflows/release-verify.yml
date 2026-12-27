@@ -337,14 +337,17 @@ jobs:
           bash docker/verify/release-drill.sh | tee "$EVIDENCE_DIR/release-drill-console.log"
       - name: 验证真实回滚、最终健康及完整同轮 release 证据
         run: |
-          bash docker/verify/ci/stack.sh stack-status > "$EVIDENCE_DIR/container-health.txt"
-          python3 docker/verify/ci/evidence.py release "$EVIDENCE_DIR" | tee "$EVIDENCE_DIR/release-index.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 docker/verify/ci/evidence.py capture-stack verify > "$EVIDENCE_DIR/container-health.pending"
+          mv -- "$EVIDENCE_DIR/container-health.pending" "$EVIDENCE_DIR/container-health.json"
+          python3 docker/verify/ci/evidence.py release "$EVIDENCE_DIR" > "$EVIDENCE_DIR/release-index.pending"
+          mv -- "$EVIDENCE_DIR/release-index.pending" "$EVIDENCE_DIR/release-index.json"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$EVIDENCE_DIR/release-index.json"
       - if: ${{ always() }}
         name: 保存脱敏失败诊断并清理本轮栈与单独的旧版临时树
         run: |
           mkdir -p "$EVIDENCE_DIR"
-          if [[ ! -s "$EVIDENCE_DIR/container-health.txt" ]]; then
-            bash docker/verify/ci/stack.sh stack-status > "$EVIDENCE_DIR/container-health.txt" 2>&1 || true
+          if [[ ! -s "$EVIDENCE_DIR/release-index.json" ]]; then
+            bash docker/verify/ci/stack.sh stack-status > "$EVIDENCE_DIR/container-status-diagnostic.txt" 2>&1 || true
           fi
           bash docker/verify/ci/stack.sh stop
           bash docker/verify/ci/stack.sh previous-cleanup
@@ -355,7 +358,8 @@ jobs:
           path: |
             artifacts/version-manifest.txt
             artifacts/rollback-images.txt
-            artifacts/container-health.txt
+            artifacts/container-health.json
+            artifacts/container-status-diagnostic.txt
             artifacts/recovery-drill.log
             artifacts/rollback-drill.log
             artifacts/release-drill-console.log
