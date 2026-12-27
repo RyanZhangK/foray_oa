@@ -471,10 +471,13 @@ else: raise AssertionError(a)
         workflow=(ROOT/'.github/workflows/release-verify.yml').read_text()
         self.assertIn('stack.sh source-images',workflow)
         self.assertNotIn('{{json .Config.Cmd}}',workflow)
-        for mode in ('ok','empty_cmd','bad_entry','bad_cmd','bad_id','inspect_failure','malformed'):
-            result=self.run_stack('source-images',mode)
-            self.assertEqual(result.returncode==0,mode in ('ok','empty_cmd'),mode)
-            self.assertNotIn('SYNTHETIC_SECRET',result.stdout+result.stderr)
+        for optimized in ('', '1'):
+            with patch.dict(self.env, PYTHONOPTIMIZE=optimized):
+                for mode in ('ok','empty_cmd','bad_entry','bad_cmd','bad_id','inspect_failure','malformed'):
+                    with self.subTest(optimized=optimized, mode=mode):
+                        result=self.run_stack('source-images',mode)
+                        self.assertEqual(result.returncode==0,mode in ('ok','empty_cmd'),mode)
+                        self.assertNotIn('SYNTHETIC_SECRET',result.stdout+result.stderr)
 
     def test_private_umask_public_up_and_fail_closed_schema(self):
         for project in ('qa','verify'):

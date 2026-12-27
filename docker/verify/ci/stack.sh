@@ -215,10 +215,11 @@ for ref, entrypoint in zip(refs, expected, strict=True):
             values.append(value)
             rest = rest[end:].lstrip()
         ident, actual, cmd = values
-        assert re.fullmatch(r"sha256:[a-f0-9]{64}", ident)
-        assert actual == entrypoint
-        assert cmd in (None, []) if ref == refs[0] else cmd == ["nginx", "-g", "daemon off;"]
-    except (ValueError, TypeError, AssertionError):
+        if (not isinstance(ident, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", ident)
+            or actual != entrypoint
+            or (cmd not in (None, []) if ref == refs[0] else cmd != ["nginx", "-g", "daemon off;"])):
+            raise ValueError("invalid source runtime")
+    except (ValueError, TypeError):
         raise SystemExit("source image runtime contract mismatch")
     print(f"source image verified: {ref} {ident}")
 IMAGES
