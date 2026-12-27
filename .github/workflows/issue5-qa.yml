@@ -1,11 +1,9 @@
 name: Issue 5 QA 隔离验证
 
-# verify/issue-5、verify/issue-6-*、verify/issue-7-* push 或手动触发；复用 release-verify 的临时 Compose 约定：
+# 旧手动 QA 入口。verify/* 自动执行已移至 release-verify.yml 的 Foray CI，不在这里重复。
 # ubuntu runner、独立 project/卷/容器名前缀、仅合成随机口令、无 secrets、不部署、不接触生产。
 # 只读权限；证据只上传白名单脱敏文件；job 结束清理容器/卷/网络/镜像/临时 env。
 on:
-  push:
-    branches: ["verify/issue-5", "verify/issue-6-*", "verify/issue-7-*"]
   workflow_dispatch:
 
 permissions:

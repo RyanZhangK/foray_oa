@@ -38,7 +38,7 @@ COPY foray-server/ foray-server/
 RUN mvn -B -pl foray-server -am -DskipTests package
 
 # ---------- 运行阶段 ----------
-FROM eclipse-temurin:17-jre
+FROM eclipse-temurin:17-jre AS runtime
 WORKDIR /app
 
 # 构建版本信息：不带参数时也有明确占位；CI 构建时传入 commit SHA 与构建时间
@@ -58,8 +58,6 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends tzdata curl \
  && rm -rf /var/lib/apt/lists/*
 
-COPY --from=build /build/foray-server/target/foray-server.jar /app/foray-server.jar
-
 # 挂载点：日志目录（application-nas.yaml 的 logging.file.name 指向 /logs/）
 RUN mkdir -p /logs
 VOLUME ["/logs"]
@@ -68,3 +66,11 @@ EXPOSE 48080
 
 # 用 exec 形态，保证 JVM 直接收到 SIGTERM（优雅停机）
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/foray-server.jar --spring.profiles.active=${SPRING_PROFILES_ACTIVE:-nas}"]
+
+# 仅 CI 指定 --target ci-artifact 与名为 ci_payload 的独立已校验上下文。
+FROM runtime AS ci-artifact
+COPY --from=ci_payload /foray-server.jar /app/foray-server.jar
+
+# 默认目标必须保持最后：生产仍由源码 Maven 构建，不需要 CI 制品或命名上下文。
+FROM runtime AS source-runtime
+COPY --from=build /build/foray-server/target/foray-server.jar /app/foray-server.jar

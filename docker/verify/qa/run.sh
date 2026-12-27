@@ -226,7 +226,7 @@ fi
 oa_api() {
   TZ=Asia/Shanghai QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" python3 "$ROOT_DIR/docker/verify/qa/api/$1.py" "${@:2}"
 }
-if [[ ${GITHUB_REF_NAME:-} == verify/issue-6-* || ${GITHUB_REF_NAME:-} == verify/issue-7-* ]]; then
+if [[ ${OA_QA:-false} == true || ${GITHUB_REF_NAME:-} == verify/issue-6-* || ${GITHUB_REF_NAME:-} == verify/issue-7-* ]]; then
   export OA_QA=true
   oa_api oa_migrations
   oa_api oa08 before
@@ -252,7 +252,7 @@ set -e
 if [ "$BROWSER_RC" -ne 0 ]; then
   log "FAIL: 浏览器阶段失败（exit=$BROWSER_RC）"
 fi
-# 第三阶段（Issue 7）：仅 verify/issue-7-* 显式启用；失败必须传播到最终判定，
+# 第三阶段（Issue 7）：由调用者显式启用；失败必须传播到最终判定，
 # 且不得进入仅在全成功后运行的 OA_QA after 钩子。QA 证据落 EVIDENCE_DIR/phase3。
 PHASE3_RC=0
 if [[ ${QA_PHASE3:-false} == true ]]; then

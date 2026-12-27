@@ -14,7 +14,13 @@ COPY . .
 RUN npm run build
 
 # ---------- 运行阶段 ----------
-FROM nginx:1.27-alpine
-COPY --from=build /ui/dist /usr/share/nginx/html
+FROM nginx:1.27-alpine AS runtime
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
+
+# 仅 CI 使用同轮校验过的 dist；默认生产目标仍从源码编译。
+FROM runtime AS ci-artifact
+COPY --from=ci_payload /dist /usr/share/nginx/html
+
+FROM runtime AS source-runtime
+COPY --from=build /ui/dist /usr/share/nginx/html

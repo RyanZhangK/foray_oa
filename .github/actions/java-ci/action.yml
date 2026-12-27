@@ -1,0 +1,27 @@
+name: Foray Java 构建工具链
+description: Temurin 17、校验过的 Maven 3.9.11、仅依赖缓存
+inputs:
+  cache:
+    description: 是否启用 Actions 原生 Maven 依赖缓存
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+        cache: ${{ inputs.cache == 'true' && 'maven' || '' }}
+        # 根和子 POM 共同定义 reactor 依赖；不缓存任何 target 或 install 输出。
+        cache-dependency-path: '**/pom.xml'
+    - shell: bash
+      run: |
+        set -euo pipefail
+        dir="$(mktemp -d "$RUNNER_TEMP/foray-maven.XXXXXX")"
+        curl -fsSL --retry 3 --max-time 120 \
+          https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.tar.gz \
+          -o "$dir/maven.tar.gz"
+        printf '%s  %s\n' bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978 "$dir/maven.tar.gz" | sha512sum --check --status
+        tar -xzf "$dir/maven.tar.gz" -C "$dir"
+        echo "$dir/apache-maven-3.9.11/bin" >> "$GITHUB_PATH"
+        "$dir/apache-maven-3.9.11/bin/mvn" -v
