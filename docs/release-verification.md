@@ -1,16 +1,14 @@
 # 发布验证与恢复演练（OA-19）
 
 - 适用：Issue #5 发布门禁；契约见 [`issue-5-reliability-contract.md`](issue-5-reliability-contract.md) §6.8。
-- 环境：**GitHub Actions ubuntu runner + 临时 Docker Compose 项目**（独立 project name / 卷 / 端口，合成数据，
-  只读权限，无生产配置/secrets，不部署）。本地只做静态校验与工具链验证；本机没有 Docker daemon 权限时，
-  不得用本地结果替代容器实测。
-- 最终验证（2026-12-20，SHA `acb62893f4a92456b907a318df93c33d758d0958`）：**同版隔离验收已证（限已授权范围），
-  整体 #5 发布门禁未通过**；最终证据、指标与限制见 §0。OA-01/02 的轮换/HTTPS 实际核验仍待证；Captain 已裁决其为
+- 发布实跑在**另行授权的隔离环境**进行（独立 Compose project、容器名前缀、镜像、卷和端口，仅合成数据，不取生产 secrets、不部署）。`compose config -q`、脚本语法和本地单测不替代真实容器、旧版本迁移或业务证据。
+- Issue #5 历史最终验证（2026-12-20，SHA `acb62893f4a92456b907a318df93c33d758d0958`）：**同版隔离验收已证（限已授权范围），
+  整体 #5 发布门禁未通过**；最终证据、指标与限制见 §0；不是其他提交的结果。OA-01/02 的轮换/HTTPS 实际核验仍待证；Captain 已裁决其为
   本次代码交付的已知未完成项，仅准 PR 评审和后续开发，不合并不部署（见 §0.4）。
 - 历史记录（2026-12-19，run `50482521112`，head `3e6fc32`）：OA-19 隔离验证通过（详见 §4.2）。workflow 的
   `BUILD_TIME` 原使用不存在的 `github.run_started_at` 上下文导致清单 `build_time` 为空、镜像 `created` 标签为空，
   已改为运行期 UTC 时间；该历史 run 不作为最终同版证据。OA-01/02 的轮换/HTTPS 实际核验仍需另行授权，见
-  `security-baseline-checklist.md`。
+  [安全基线检查表](security-baseline-checklist.md)。
 
 ## 0. 最终同版验证记录（2026-12-20，SHA `acb62893`）
 
@@ -108,115 +106,71 @@ t30 独立重新下载两个 artifact，与 t24 留存副本做 `diff -rq` 为�
 
 ## 1. 自动验证入口
 
-文件：[`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml)
-
-- 触发：`push` 到 `verify/**` 或 `verify-*` 分支，或 `workflow_dispatch`；不跑 master/PR 常规 CI，不部署。
-- 权限：`contents: read`；不引用 secrets、不连接生产、不使用生产环境变量。
-- 并发：全局 `release-verify` 组串行；`cancel-in-progress: false`（固定隔离端口与镜像 tag，避免并发 run 抢端口/互相覆盖镜像）。
-- 隔离：临时 Compose project `foray-verify-<run_id>-<attempt>`、容器前缀 `foray-verify-<run_id>-<attempt>-`、
-  独立端口 `18080/48080/3307`、随机生成的合成口令，`.env.verify` 权限 600 且不上传。
-- 步骤顺序：
-  1. `git clean -ffdx` 干净工作区；记录工具链（JDK 17、Maven 3.9.11、Node 20、Docker 版本与 commit）；
-  2. 后端 Foray 自有域测试（`cn.iocoder.yudao.module.foray.**.*Test`）→ `package`；
-  3. 前端 `npm ci` → `typecheck` → `lint` → `build`；
-  4. 后端镜像：先执行验收命令 `docker build -t foray-oa:verify .`，再带 `BUILD_REVISION/BUILD_TIME`
-     构建 `foray-oa-server:local`（复用缓存）；前端镜像 `docker build -t foray-oa-ui:verify ./foray-ui`；
-  5. 生成版本清单 `artifacts/version-manifest.txt`（见 §2）；
-  6. `docker compose config -q` 校验基础模板与 NAS 覆盖层；
-  7. `docker/fetch-platform-schema.sh` 下载并校验平台表 SQL；
-  8. 生成 `.env.verify` 并校验隔离 compose 配置；`docker compose -p ... up -d --no-build --wait --wait-timeout 600`；
-  9. 运行 `docker/verify/release-drill.sh`（备份恢复/迁移/失败回滚，见 §3）；
-  10. 无论成功失败：采集 `docker compose ps`、容器 `health`、最近日志，上传 `artifacts/`，
-      清理临时 Compose 项目（`down -v --remove-orphans`）并删除 `.env.verify`。
-
-### 1.1 证据（每次 run 的 artifact）
-
-- `artifact`：`release-verify-<run_id>-<attempt>`，保留 30 天；包含下列文件（都在 `artifacts/`）：
-  - `toolchain.txt`、`backend-test.log`、`backend-package.log`、`frontend-*.log`；
-  - `docker-build-server.log`、`docker-build-server-versioned.log`、`docker-build-ui.log`；
-  - `version-manifest.txt`；
-  - `compose-config.log`、`fetch-platform-schema.log`、`isolated-compose-config.log`；
-  - `compose-up.log`、`compose-ps.txt`、`container-health.txt`、`compose-logs.txt`；
-  - `recovery-drill.log`、`release-drill-console.log`（脚本输出）。
-- **不包含** `.env.verify` 或任何口令；全库备份仅存于演练运行期的临时目录（`mktemp -d`，退出即清理），
-  不上传 artifacts，日志只记录备份大小与 SHA256 以及恢复库结构/数据比对结果。
-- 镜像/构建日志如出现口令则视为泄露，需立即报告 Captain 重新生成。
-
-### 1.2 版本清单内容
-
-`version-manifest.txt` 生成于构建完成、Compose 启动之前，包含：
-
-- commit SHA、`GITHUB_REF`、分支、构建时间（UTC）；
-- JDK/Maven/Node 版本（`toolchain.txt` 同步记录）；
-- 后端 jar 名称、大小、SHA256；前端 dist 打包 `foray-ui-dist.tgz` 的 SHA256 与文件数；
-- 后端/前端镜像 ID、OCI labels（`revision`/`created`）与 `docker images --digests` 输出
-  （本地构建无 registry digest 时该列为空；有 registry digest 时按实际记录）；
-- 环境模板与 compose 文件的 SHA256（`.env.example`、`.env.nas.example`、`docker-compose.yml`、`docker-compose.nas.yml`）；
-- 已应用/待应用迁移文件清单：`sql/mysql/*.sql` 中含 `-- DOWN` 段的文件（当前为
-  `foray_attendance_rule_grades.sql`）及各自 SHA256。
-
-隔离 run 的清单是**发布时随发布记录/PR 保存的证据**，不提交密钥；本地静态清单不替代。
+- 从[仓库 Actions 总览](https://github.com/RyanZhangK/foray_oa/actions)或目标 PR 的 **Checks** 查目标 SHA 的结果。常规必需检查按上下文认领：**Maven 构建 + 单元测试（Java 17）**、**类型检查 + Lint + 构建（Node 20）**；不要用旧工作流徽章、已跳过的任务或其它 SHA 的绿灯作证。
+- [发布验证工作流](../.github/workflows/release-verify.yml) 是发布演练定义；[业务 QA 入口](../docker/verify/qa/run.sh)组织隔离 API/DB 与真实浏览器，阶段配置、触发条件、必跑矩阵、产物名和保留期以目标提交的实际 workflow 为准。无授权不触发远端，也不把工作流存在视为实跑通过。
+- 证据按**同一 SHA 与运行尝试**对账：记录 run/attempt、各阶段结论、测试数和 skip、工具链与产物校验值、旧/新镜像 ID 与 OCI revision、容器健康、迁移及恢复结果。镜像只带测试/发布身份，不带运行期 secrets；备份、真实数据、`.env*`、口令不进 artifacts，日志与截图须脱敏。
 
 ## 2. 干净构建验证
 
-- 后端（工作流内）：
-  ```bash
-  mvn -B -ntp -pl foray-server -am \
-    -Dtest="cn.iocoder.yudao.module.foray.**.*Test" \
-    -Dsurefire.failIfNoSpecifiedTests=false clean test
-  mvn -B -ntp -pl foray-server -am -DskipTests package
-  ```
-  只跑 Foray 自有域测试，不跑全量 `mvn test`：上游 `yudao-codegen` 的 3 个红用例是既有基线，不能掩盖。
-- 前端（工作流内）：
-  ```bash
-  cd foray-ui
-  npm ci
-  npm run typecheck
-  npm run lint
-  npm run build
-  ```
-- 镜像验收命令：`docker build -t foray-oa:verify .`；Compose 栈使用独立 project、卷、端口与临时口令，
-  见 §1。`docker compose config -q` 在本地与工作流均执行（基础模板 + NAS 覆盖层）。
-- 通过判据：上述步骤 exit 0；两个镜像构建成功；`docker compose up --wait` 返回 0 且
-  `docker inspect` 中 mysql/redis/server/ui 的 `Health.Status=healthy`；artifact 中留有当次日志。
-- 本地当前仅能证明：`docker compose --env-file .env.example config -q` exit 0；
-  `docker compose --env-file .env.nas.example -f docker-compose.yml -f docker-compose.nas.yml config -q` exit 0；
-  workflow YAML 语法解析通过；脚本 `bash -n` 通过；六个 `docker/mysql/init/foray_*.sql` 与 `sql/mysql/` 副本 `cmp` 一致。
-  本机 Docker daemon 访问被拒（当前用户不在 `docker` 组），因此**构建/启动/健康检查仍为待证**。
+在仓库根、独立工作树用 JDK 17、Maven 3.9.11、Node 20，记录 `java -version`、`mvn -v`、`node -v` 和 `git rev-parse HEAD`。本地基础检查见[快速开始的质量门](../README.md#4-质量门)；后端自有域 Maven 通过不等于全量上游或真实 MySQL 分支通过，浏览器 mock 不代替隔离业务 QA。涉及 DB 时单独核对真实 MySQL 并发用例实际执行数与结果，不能把零执行当通过。
+
+```bash
+bash -n docker/fetch-platform-schema.sh
+for f in docker/mysql/init/foray_*.sql; do
+  cmp "sql/mysql/${f##*/}" "$f" || exit 1
+done
+docker compose --env-file .env.example config -q
+docker compose --env-file .env.nas.example -f docker-compose.yml -f docker-compose.nas.yml config -q
+```
+
+上述两种 Compose 配置通过仅校验模板。实跑需确认基础/NAS 的正确组合及实例身份、构建镜像并记录源码 SHA/产物摘要、等待 mysql/redis/server/ui 都 healthy，并从合成身份执行 API/DB、BPM 与真实浏览器验证。没有 Docker daemon 权限时记录待证，不提权、不对现有栈执行测试。
 
 ## 3. 备份恢复、迁移与失败回滚演练
 
-脚本：[`docker/verify/release-drill.sh`](../docker/verify/release-drill.sh)；夹具：
-[`docker/verify/sql/drill-data.sql`](../docker/verify/sql/drill-data.sql)（仅合成数据）。
+隔离入口：[发布演练脚本](../docker/verify/release-drill.sh)、[合成夹具](../docker/verify/sql/drill-data.sql)。现行脚本按显式迁移清单拆出合并的 UP/DOWN 或使用分离文件，连到指定的隔离库并剥离硬编码 `USE`。要求 previous/new 两个**不同镜像**，revision 分别匹配 `BASELINE_SHA` 与 `CURRENT_SHA`；上一版本由基线提交构建，不能拿本次镜像另打标签。第 0 节是旧时点运行记录，其中的同一镜像重新打标不证明当前真实跨版本回退通过。
 
-1. **准备**：隔离 Compose 项目启动；确认 server `/actuator/health` 为 `UP`；等待 mysql/redis/server/ui healthy；
-   记录容器与 project 标识；用只读 SQL 核对平台表/种子账号存在以及 BPM 自动部署记录
-   （`bpm_process_definition_info`，不登录、不使用任何账号口令）；停止 server 以便直接操作数据库（脚本内）。
-2. **合成数据**：写入日程（id 900001，中文）、采购申请（id 900001，金额 12345.67，三条明细合计一致）、
-   考勤周版本（同一用户/周 v1 与 v2，不同指纹）——不读取真实业务数据。
-3. **备份**：`mysqldump --routines --triggers --single-transaction` 全库备份到运行期临时目录；
-   日志记录备份大小/SHA256；恢复后比对表/列/索引/外键与全表行数、`CHECKSUM TABLE`（备份文件不上传）。
-4. **迁移 UP → DOWN → UP**：
-   - 动态发现 `sql/mysql/*.sql` 中含 `-- DOWN` 的迁移（当前 `foray_attendance_rule_grades.sql`）；
-   - 连续执行 UP 两次，验证幂等（结构/版本数据不变）；
-   - 执行 DOWN，验证列/表回退且旧数据行数、金额、中文、周版本指纹不变、旧版本行未被 UPDATE/DELETE；
-   - 再执行 UP，验证恢复且 v1 行数不变；
-   - 每步输出写入 `artifacts/recovery-drill.log`。
-5. **恢复校验**：把全库备份恢复到全新隔离库 `foray_oa_restore`，比对表/列/索引/外键与全表行数、
-   `CHECKSUM TABLE`，核对关键金额合计与中文数据、业务指纹列（排除 volatile 列）与备份前一致。
-6. **失败回滚**：
-   - 向临时库 `foray_oa_fail` 执行「全部迁移 UP + 注入不存在的表查询」的失败脚本，确认迁移失败并被捕获；
-   - 对 `foray_oa_fail` 执行 DOWN 回滚，确认回到失败前结构；
-   - 保留旧镜像 tag `foray-oa-server:verify-baseline`（与本次验证镜像同构建的符号回退），对主库 DOWN 后以
-     旧镜像启动 server，确认健康检查 `UP` 且原有合成数据仍可读；
-   - 再 UP 并恢复原镜像，确认再次健康。
-   - 该回滚演练只验证「同构建镜像的符号回退 + DOWN 数据回滚」；真实生产旧镜像必须以实际发布的旧 tag 为准，
-     且升级前必须先备份。
-7. **清理**：脚本删除临时校验库；工作流 finally 执行 `down -v --remove-orphans` 并删除 `.env.verify`。
-8. **结果记录**：脚本退出码、每步输出、失败注入的预期错误、恢复校验结果；任何一步不可执行必须写明原因与补做条件。
+### 已有库升级前置
 
-> 重要：`foray_attendance_rule_grades.sql` 的 DOWN 段会删除/恢复表结构，只能用于隔离演练或经批准的发布变更；
-> 不得直接对 NAS/生产库执行。真实环境操作另行授权。
+1. 停相关写入和消费者，确认目标项目、库名、源/目标提交与镜像、已应用迁移、BPM 在途任务、密文键兼容、表结构和关键授权；不得在已有卷重放整个 initdb。保留旧镜像 ID/digest、发布所用配置、引入/删除的角色与权限快照；配置和密钥保管在独立受控位置。
+2. 用批准的备份方式保存库与旧版本恢复材料。以下示例使用已确认的**隔离**基础 Compose 项目，先停写；已有卷/目标环境必须按另行批准的方案和已核对的身份操作。不要把备份写进仓库、镜像或 CI artifacts。
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  backup_dir=$(mktemp -d)
+  docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --default-character-set=utf8mb4 -uroot --single-transaction --routines --triggers --set-gtid-purged=OFF foray_oa' \
+    | gzip > "$backup_dir/foray_oa.sql.gz"
+  gzip -t "$backup_dir/foray_oa.sql.gz"
+  sha256sum "$backup_dir/foray_oa.sql.gz"
+  printf '隔离备份：%s/foray_oa.sql.gz\n' "$backup_dir"
+)
+```
+
+3. 将备份还原到与原实例隔离的 MySQL 8.0 实例：另用独立项目与卷，其中准备不含业务表的库 `foray_oa`，先核对 dump 无意外 `USE`，核对 `restore_project` 与 `restore_env` 明确指向恢复实例（不是原项目，即使库名相同）。下例只读备份、写入该隔离恢复库，不能指向已有数据的库。恢复后比较表/列/索引、关键行数和指纹/校验和、中文与金额、权限及 BPM 历史/待办。备份可读或 SHA 一致不能单独证明恢复成功。
+
+```bash
+(
+  set -euo pipefail
+  : "${restore_project:?先核对并设置隔离恢复项目}"
+  : "${restore_env:?先核对并设置隔离恢复项目的环境文件}"
+  : "${approved_backup:?先核对并指定备份文件}"
+  gzip -t "$approved_backup"
+  gzip -dc "$approved_backup" |
+    docker compose -p "$restore_project" --env-file "$restore_env" exec -T mysql \
+      sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot foray_oa'
+)
+```
+
+业务库 dump 不包含 MySQL 系统库中的账号及权限；在恢复实例按单独保管的授权快照核验应用账号，并用受控的原密钥验证密文兼容。
+4. 按[迁移清单与切分步骤](../sql/mysql/README.md#6-增量迁移)在恢复副本核验已审批的 UP、权限正反例与业务。考勤 3043 仅定义权限、不授权；遇到占用/已删/异处同码立即停。采购 25710 不向角色授权，收口维护员写权限；采购资金种子会改变授权且无 DOWN。生产变更需另行授权；通过隔离演练不等于可以直接套用命令。
+5. 升级健康以容器健康/API/UI 之外的业务数据为准：记录迁移版本和退出码、保留日志、复查权限没有扩大，核对 BPM 旧任务和新申请能否按预期处理。若失败先停写/停服务、保全已变数据和日志、区分镜像失败与 DDL/DML 部分成功；MySQL DDL 可能隐式提交，不能用事务或 `DOWN` 的存在假定一键回滚。
+
+### 回退判据
+
+- 只在确认迁移已应用的范围、DOWN 的副作用与反向依赖顺序后，执行预演通过的 DOWN；否则先在独立实例恢复已验证的备份。阈值 DOWN 会删除结构和种子；采购对账 DOWN 会删审计表且只重建旧种子授权；资金没有配套 DOWN。保全升级窗口内新写入的数据与流程历史，不直接覆盖原卷。
+- 恢复兼容的数据库与配置后，再启动已核对 revision/digest 的真实旧镜像；验证健康、合成登录/只读业务、流程历史及演练的新写数据，再回到新版本并复核。现行演练须检查 UP 幂等、逆序 DOWN、再 UP、预期失败注入和恢复、旧/新镜像身份与业务可用性。`DRILL_OK` 和同次产物是实跑证据，不能由本地静态检查推定。
+- 最后只清理明确属于本次且可丢弃的临时项目、容器及卷。禁止对旧库或无法确认归属的卷做清理；真实轮换、目标环境 HTTPS 和生产发布另按[检查表](security-baseline-checklist.md)核验。
 
 ## 4. 本地证据与限制（2026-12-19）
 

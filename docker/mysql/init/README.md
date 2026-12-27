@@ -1,59 +1,28 @@
 # Foray OA 数据库初始化（docker/mysql/init）
 
-本目录的脚本会被 MySQL 镜像的 `/docker-entrypoint-initdb.d` 钩子执行，**仅在数据卷为空（首次启动）时执行一次**。
-数据卷非空时不会重新执行；需要重建时先确认已备份，再 `docker compose down -v`（会删除数据卷）。
+此目录由 MySQL 镜像挂到 `/docker-entrypoint-initdb.d`，**只在数据目录尚未初始化时执行**。数据库服务已经启动且有旧卷时，重新 `up` 不是迁移；即使首次导入中途失败，也可能留下已初始化但不完整的卷。不要为修复导入错误而删已有数据卷。保留日志、辨认数据来源；只有明确可丢弃的隔离卷才换新的卷重试。已有数据走[升级与恢复演练](../../../docs/release-verification.md#3-备份恢复迁移与失败回滚演练)。
 
 ## 执行顺序
 
-镜像按**文件名字母序**执行：
+在仓库根执行 `bash docker/fetch-platform-schema.sh`，返回 0 后才能首次起库。MySQL 按文件名顺序执行：
 
-1. `00-yudao-schema.sql`（**本地生成，不入库**）—— 上游 yudao 平台表（`system_*` / `infra_*` 等）。
-   由 `bash docker/fetch-platform-schema.sh` 下载固定 commit 的 `ruoyi-vue-pro.sql` 并校验 SHA256；
-   缺失时 `foray_*` 的菜单/模板种子会因找不到 `system_menu` 等表而失败。
-2. `01-yudao-bpm-schema.sql` —— Foray 采购审批所需的最小 BPM 兼容表（流程定义/实例、任务、表单、
-   监听器、用户组、分类、OA 请假）。**不是完整 BPM 模块**；需要完整 BPM 能力时改用上游官方建表脚本。
-   `bpm_process_definition_info.form_fields` / `simple_model` 使用 `text` 而非 `varchar(5000/10000)`：utf8mb4 下整行字节超过 MySQL 65535 限制会导致初始化在 `ERROR 1118` 中止，后续 `foray_*.sql` 不会执行。
-3. `foray_attendance.sql` → `foray_procurement.sql` → `foray_procurement_finance.sql` → `foray_schedule.sql`
-   → `foray_schedule_menu.sql` → `foray_schedule_notify.sql` → `foray_single_tenant_cleanup.sql`
-   —— 本仓库三个业务域的建表与种子（`foray_procurement_finance.sql` 必须在 `foray_procurement.sql` 之后，后者会清理并重建 25700–25799 菜单）。
+1. `00-yudao-schema.sql`（**本地生成，不入库**）：来自 `yudao-cloud` 固定 commit 的 `sql/mysql/ruoyi-vue-pro.sql`，提供 `system_*` / `infra_*`，不含 `bpm_*`。脚本按固定 SHA256 校验已有或下载文件，拒绝发现 `USE` / `CREATE DATABASE` 的输入。不绕过失败；如需受信离线镜像源，见[下载脚本](../../fetch-platform-schema.sh)中的 URL 与 SHA256 覆盖约定，独立核对内容和摘要。
+2. [`01-yudao-bpm-schema.sql`](01-yudao-bpm-schema.sql)：本仓库隔离验证使用的 **8 张最小兼容表**（用户组、分类、表单、流程表达式、流程监听器、OA 请假、流程定义信息、流程抄送记录），不是上游正式 BPM 迁移或 Flowable 全量 schema。`form_fields` / `simple_model` 用 `text`，避免 utf8mb4 下行过大导致 `ERROR 1118` 以及后续初始化被跳过。若已有正式 BPM schema，不能用这份兼容表覆盖；部署前应验证实际版本兼容性。
+3. Foray 基础表和种子：`foray_attendance.sql` → `foray_procurement.sql` → `foray_procurement_finance.sql` → `foray_schedule.sql` → `foray_schedule_menu.sql` → `foray_schedule_notify.sql` → `foray_single_tenant_cleanup.sql`。**采购资金必须在采购基础之后**：后者会清理并重建菜单 25700–25799；资金脚本也会重建指定菜单、授权种子。七份文件均与 [`sql/mysql/`](../../../sql/mysql/README.md) 的同名文件逐字对应。
 
-顺序是安全的：BPM 与菜单/角色种子引用的平台表由第 1 步先建好；`foray_*` 基础建表脚本
-`CREATE TABLE IF NOT EXISTS` / `INSERT IGNORE`，可重复执行，不会覆盖已有业务数据。
+保持默认库名 `foray_oa`：部分基础 SQL 含 `USE foray_oa;`，改 `FORAY_DB_NAME` 不会改 SQL 的实际写入目标。首次起 MySQL/Redis 后，核对 MySQL 初始化日志和平台、BPM、业务表及种子；**容器 healthy 不证明所有脚本或业务已就绪**。
 
-## 平台表为什么不在仓库里
+## 初始化结束后再应用增量
 
-上游 yudao 的平台表体量很大且由上游维护。上游 `ruoyi-vue-pro.sql` 只含 `system_*` / `infra_*`，
-**不含 `bpm_*`**，因此本仓库补了 `01-yudao-bpm-schema.sql`。平台 SQL 是构建/部署时下载的产物，
-不提交到版本库；固定 commit 与校验值写在 `docker/fetch-platform-schema.sh` 里，替换上游版本时
-必须同步更新校验值并在 PR 中说明。
+合并的 `-- DOWN` 迁移和分离的 `*-down.sql` **都不放进 initdb**。新库基础建表含考勤阈值结构与 3043，并未包含采购对账与公告、假勤申请、组织、消息增量的完整最终态。启动后端前，按[增量清单](../../../sql/mysql/README.md#首次启动前的增量清单)选缺失的 UP；确立生产/既有库的目标、权限变化及回退方案前，不执行任何变更。不要将含 DOWN 的整份 SQL 传给 MySQL。
 
-## 增量迁移不在这里
+### 容器内执行已审核的 UP
 
-`sql/mysql/foray_attendance_rule_grades.sql`、`sql/mysql/foray_attendance_week_team_menu.sql` 是**增量迁移**，文件末尾带 `-- DOWN` 回滚段。
-若把整个文件直接丢进初始化目录，DOWN 段会把 UP 段刚加的结构/菜单又撤掉。**不要**把它们复制进本目录。
-新库的基础建表 `foray_attendance.sql` 已包含对应的三列、新表与 3043 菜单（最终态）；旧库只需执行各迁移的 UP 段：
+在**独立本地或已授权隔离的 Compose 项目**中，从仓库根执行。先确认项目、容器、数据库、`approved_up_file`（设为已审核的 UP 文件）及无意外 `USE`。已有库需先停写、验证备份。
 
 ```bash
-# 旧库补 3043（foray:attendance:week:team:query），不授予任何角色
-sed '/^-- DOWN/,$d' sql/mysql/foray_attendance_week_team_menu.sql | \
-  docker compose exec -T mysql mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" foray_oa
-# 旧库补考勤阈值分级结构与示例档位
-sed '/^-- DOWN/,$d' sql/mysql/foray_attendance_rule_grades.sql | \
-  docker compose exec -T mysql mysql --default-character-set=utf8mb4 -uroot -p"$MYSQL_ROOT_PASSWORD" foray_oa
+test -n "${approved_up_file:-}" && test -s "$approved_up_file" &&
+  docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot foray_oa' < "$approved_up_file"
 ```
 
-`--default-character-set=utf8mb4` 不能省，否则中文注释会被写成乱码。完整 UP → DOWN → 再 UP 与失败回滚流程
-见 [`docs/release-verification.md`](../../../docs/release-verification.md)。
-
-`foray_attendance_week_team_menu.sql` 的边界：已存在同权限有效 3043 时跳过并保留原行与授权；3043 被其它权限/已删除
-占用、或同权限码已挂在其它有效菜单下时，UP 会 `SIGNAL 45000` 显式中止（不覆盖、不重复插入）。DOWN 只删除带归属标记
-`creator='foray_attendance_week_team_menu_migration'` 的 3043 及其角色关联，init 预存的 `creator='system'` 菜单
-与全部授权无损；重复 UP/DOWN 都是幂等的。本迁移只定义权限，不向任何角色授权。
-
-## 与 sql/mysql/ 的关系
-
-本目录中的 7 个 `foray_*.sql` 是 `sql/mysql/` 同名脚本的**逐字副本**，供 `docker compose` 一键起库使用；
-交付前用 `cmp` 比对一致。`01-yudao-bpm-schema.sql` 与 `00-yudao-schema.sql` 是 Docker 初始化的补充，
-不放 `sql/mysql/`。脚本的约定（必备字段、索引命名、可重复执行、增量迁移写法）见
-[`sql/mysql/README.md`](../../../sql/mysql/README.md)；修改表结构时两个目录要同步，避免
-「本地手工导入」和「compose 首次启动」得到不同的库。
+这是基础 Compose 的示例；NAS 部署须使用同一组 `--env-file .env.nas -f docker-compose.yml -f docker-compose.nas.yml` 参数及经核对的项目名。上例读取 MySQL 容器内部已有的初始化环境变量，不从宿主展开或打印口令；变量不等于数据库已完成轮换后的实际口令，不能用改 env 文件来替代轮换。应用运行账号不使用 root；不回显环境、不开 shell 跟踪。迁移后核对权限、表结构和数据，再启动应用并验证健康与业务。
