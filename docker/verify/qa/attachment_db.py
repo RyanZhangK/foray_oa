@@ -314,6 +314,38 @@ def verified_targets(stack):
     return targets, cid
 
 
+class QARedirectRejected(ValueError):
+    pass
+
+
+def qa_urlopen(request, *, timeout):
+    """Open only the attested admin API origin, without proxy or redirects."""
+    from urllib.parse import urlsplit
+    from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+    from urllib.error import HTTPError
+
+    class RejectRedirect(HTTPRedirectHandler):
+        def http_error_302(self, req, fp, code, msg, headers):
+            fp.close()
+            raise QARedirectRejected('QA HTTP redirect rejected')
+
+        http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+    require_qa_targets()
+    parts = urlsplit(request.full_url)
+    if f'{parts.scheme}://{parts.netloc}' != ORIGIN or request.has_header('Host'):
+        raise QARedirectRejected('QA HTTP target rejected')
+    try:
+        return build_opener(ProxyHandler({}), RejectRedirect()).open(request, timeout=timeout)
+    except HTTPError as exc:
+        # Includes redirects without Location and malformed Location values that
+        # urllib rejects before it calls redirect_request.
+        if 300 <= exc.code < 400:
+            exc.close()
+            raise QARedirectRejected('QA HTTP redirect rejected') from None
+        raise
+
+
 @lru_cache(maxsize=1)
 def require_qa_targets():
     """Lazy guard for direct QA Python callers; imports and offline checks stay pure."""

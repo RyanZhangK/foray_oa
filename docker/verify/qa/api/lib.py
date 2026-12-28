@@ -46,7 +46,7 @@ def _api_base():
 BASE = _api_base()
 # Import is safe for synthetic tests; only real I/O requires the hosted proof.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from attachment_db import require_qa_targets
+from attachment_db import QARedirectRejected, qa_urlopen, require_qa_targets
 
 DB_HOST = os.environ.get("QA_DB_HOST", "127.0.0.1")
 DB_PORT = os.environ.get("QA_DB_PORT") or os.environ.get("FORAY_MYSQL_PORT", "3307")
@@ -181,9 +181,11 @@ def call(method, path, token=None, params=None, body=None, raw=False, files=None
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with qa_urlopen(req, timeout=timeout) as r:
             content = r.read()
             status = r.status
+    except QARedirectRejected:
+        return {"http": 0, "code": -1, "msg": "QA HTTP target/redirect rejected", "data": None, "raw": b"", "json": None}
     except urllib.error.HTTPError as e:
         content = e.read()
         status = e.code

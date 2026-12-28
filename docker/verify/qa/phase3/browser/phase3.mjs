@@ -100,10 +100,24 @@ async function apiCall(method, path, token, { params, body, idem } = {}) {
   const headers = { 'tenant-id': '1', 'Content-Type': 'application/json' }
   if (token) headers.Authorization = `Bearer ${token}`
   if (idem) headers['Idempotency-Key'] = idem
-  const res = await fetch(`${API_URL}${path}${qs}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  const res = await phase3Fetch(`${API_URL}${path}${qs}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
   let data = null
   try { data = await res.json() } catch { /* non-json */ }
   return { http: res.status, code: data?.code, msg: data?.msg, data: data?.data }
+}
+// Do not expose an untrusted redirect Location or response body in evidence.
+export async function fetchWithoutRedirect(fetcher, url, options) {
+  try {
+    const response = await fetcher(url, { ...options, redirect: 'error' })
+    if (response.status >= 300 && response.status < 400) throw new Error('redirect')
+    return response
+  } catch {
+    throw new Error('Phase3 QA HTTP request failed or redirected')
+  }
+}
+const phase3Fetch = (url, options) => fetchWithoutRedirect(fetch, url, options)
+function probeUi() {
+  return phase3Fetch(`${UI_URL}/`, { signal: AbortSignal.timeout(5000) })
 }
 async function apiWait(fn, pred, timeout = 10000) {
   let last
@@ -774,9 +788,9 @@ async function runFinanceActions() {
     if (downloadId !== null) {
       followup.downloadRan = true
       try {
-        const dl = await fetch(`${API_URL}/admin-api/foray/procurement/attachment/download?id=${downloadId}`, {
+        const dl = await phase3Fetch(`${API_URL}/admin-api/foray/procurement/attachment/download?id=${downloadId}`, {
           headers: { 'tenant-id': '1', Authorization: `Bearer ${tokenApp}` },
-          redirect: 'error', signal: AbortSignal.timeout(20000),
+          signal: AbortSignal.timeout(20000),
         })
         followup.downloadHttp200 = dl.status === 200
         Object.assign(followup, await checkPurchaseVoucherDownload(dl))
@@ -1816,7 +1830,7 @@ async function main() {
   writeFileSync(join(EVIDENCE_DIR, 'console.log'), '')
   log(`[phase3-browser] UI=${UI_URL} 证据=${EVIDENCE_DIR} Node=${process.version} 场景=${[...ONLY].join(',') || 'full'}`)
   try {
-    const res = await fetch(`${UI_URL}/`, { signal: AbortSignal.timeout(5000) })
+    const res = await probeUi()
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
   } catch (e) { log(`环境未就绪：${e.message}`); writeReports(2); process.exit(2) }
   try {

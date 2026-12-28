@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fetchWithoutRedirect } from './phase3.mjs'
+import { createApiClient } from '../../browser/lib/api.mjs'
 import { observeUploadRequest, sanitizeUploadDiagnostic } from './upload-diagnostic.mjs'
 
 class FakeConnection {
@@ -331,4 +333,25 @@ test('actual console and reports retain only whitelisted finance failure detail'
   assert.deepEqual(details('场景 finance-actions 执行'), [{ actionFailed: true }])
   assert.match(log, /"http":200,"code":1701/)
   assert.match(log, /"parseFailed":true/)
+})
+
+
+test('QA fetch requests refuse redirects without forwarding or exposing response metadata', async (t) => {
+  const marker = 'SYNTHETIC_SECRET'
+  const calls = []
+  const redirects = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(String(url))
+    redirects.push(options.redirect)
+    // Model a mixed set of fetch results: rejected redirect or bare 3xx.
+    if (calls.length === 2) return { status: 304 }
+    throw new Error(marker)
+  })
+  for (const fn of [() => fetchWithoutRedirect(fetch, 'http://127.0.0.1:48080/admin-api/test', { headers: { Authorization: `Bearer ${marker}` } }),
+    () => fetchWithoutRedirect(fetch, 'http://127.0.0.1:18080/', {}),
+    () => createApiClient({ baseUrl: 'http://127.0.0.1:48080/admin-api' }).get('/test', marker)]) {
+    await assert.rejects(fn, (err) => /failed or redirected|禁止的重定向/.test(err.message) && !String(err).includes(marker))
+  }
+  assert.deepEqual(redirects, ['error', 'error', 'error'])
+  assert.deepEqual(calls, ['http://127.0.0.1:48080/admin-api/test', 'http://127.0.0.1:18080/', 'http://127.0.0.1:48080/admin-api/test'])
 })

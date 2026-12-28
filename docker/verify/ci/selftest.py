@@ -930,7 +930,8 @@ else: raise AssertionError(a)
 from unittest.mock import patch
 # Load the candidate Python client and a synthetic proof. No daemon/socket available.
 from types import SimpleNamespace
-sys.modules['attachment_db'] = SimpleNamespace(require_qa_targets=lambda: None)
+sys.modules['attachment_db'] = SimpleNamespace(require_qa_targets=lambda: None,
+                                             QARedirectRejected=ValueError, qa_urlopen=None)
 spec = importlib.util.spec_from_file_location('client', sys.argv[1]); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 for direct in (True, False):
     mod._MYSQL = None
@@ -950,6 +951,70 @@ for direct in (True, False):
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.run_stack('stop').returncode, 0)
+
+    def test_http_clients_refuse_redirect_and_discard_sensitive_metadata(self):
+        source = ROOT / 'docker/verify/qa'
+        result = subprocess.run([sys.executable, '-B', '-c', r'''import io, os, sys, urllib.request
+from email.message import Message
+from urllib.response import addinfourl
+from unittest.mock import patch
+qa = sys.argv[1]
+sys.path[:0] = [qa, qa + '/api', qa + '/phase3']
+import attachment_db, lib, multipart_qa, qa_api
+marker = 'SYNTHETIC_SECRET'
+for status in (301, 302, 303, 304, 307, 308):
+    for call in (lambda: lib.call('GET', '/test', token=marker),
+                 lambda: lib.call('GET', '/test', token=marker, raw=True),
+                 lambda: qa_api.call('GET', '/test', token=marker, raw=True),
+                 lambda: qa_api.call('POST', '/test', token=marker, files={'file': ('a.pdf', b'x', 'application/pdf')}),
+                 lambda: multipart_qa.mp('/test', marker, {}, 'a.pdf', b'x', 'application/pdf')):
+        def reply(req):
+            assert req.full_url == 'http://127.0.0.1:48080/admin-api/test'
+            assert req.get_header('Authorization') == 'Bearer ' + marker
+            headers = Message(); headers['Location'] = 'http://127.0.0.1:48081/' + marker
+            response = addinfourl(io.BytesIO(marker.encode()), headers, req.full_url, status)
+            response.msg = marker
+            return response
+        with patch.object(attachment_db, 'require_qa_targets'), patch.object(lib, 'require_qa_targets'), \
+             patch.object(qa_api, 'require_qa_targets'), patch.object(urllib.request.HTTPHandler, 'http_open', side_effect=reply) as send:
+            out = call()
+            assert out['http'] == 0 and out['code'] == -1 and marker not in str(out), out
+            send.assert_called_once()
+''', str(source)], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_redis_direct_call_denied_before_business_subprocess(self):
+        source = ROOT / 'docker/verify/qa/phase3'
+        for override in ({'GITHUB_ACTIONS': 'false'}, {'QA_REDIS_HOST': '127.0.0.1', 'QA_REDIS_PORT': '6380'}):
+            result = subprocess.run([sys.executable, '-B', '-c',
+                                     'import sys; sys.path.insert(0, sys.argv[1]); import qa_api; qa_api.redis_run("PING")',
+                                     str(source)], cwd=self.root, env=self.env | override, capture_output=True,
+                                    text=True, timeout=10)
+            self.assertIn('client targets unavailable', result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(self.calls.exists())
+
+    def test_scheduler_reuses_validated_context_for_sql_while_java_is_paused(self):
+        source = ROOT / 'docker/verify/qa'
+        result = subprocess.run([sys.executable, '-B', '-c', r'''import os, subprocess, sys
+from unittest.mock import patch
+qa = sys.argv[1]
+sys.path[:0] = [qa, qa + '/api']
+import attachment_db, lib, test_scheduler
+keys = ('MYSQL_ROOT_PASSWORD', 'FORAY_REDIS_PASSWORD', 'DOCKER_HOST', 'DOCKER_CONFIG',
+        'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE', 'MYSQL_TEST_LOGIN_FILE')
+targets = {key: 'synthetic' for key in keys}
+with patch.dict(os.environ, targets), patch.object(attachment_db, 'verified_targets', return_value=(targets, None)) as verify, \
+     patch.object(attachment_db, 'Stack'), patch.object(lib, '_mysql', return_value=['mysql']), \
+     patch.object(lib.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '1\n', '')) as sql:
+    test_scheduler.require_qa_targets()
+    # Java is now paused: a fresh health/ownership check would refuse it.
+    verify.side_effect = AssertionError('unexpected second attestation')
+    assert lib.sql('SELECT 1') == '1'
+    verify.assert_called_once()
+    sql.assert_called_once()
+''', str(source)], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_qa_requires_same_owned_stack_and_strict_read_only_proof(self):
         self.assertEqual(self.run_stack('start').returncode,0)

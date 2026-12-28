@@ -193,11 +193,11 @@ async function waitReady() {
     let last = ''
     for (;;) {
       try {
-        const res = await fetch(url, { ...init, signal: AbortSignal.timeout(4000) })
-        if (label === 'UI' ? res.ok : true) return
+        const res = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(4000) })
+        if (label === 'UI' ? res.ok : res.status < 300 || res.status >= 400) return
         last = `HTTP ${res.status}`
-      } catch (error) {
-        last = error instanceof Error ? error.message : String(error)
+      } catch {
+        last = 'HTTP 请求失败或被重定向'
       }
       if (Date.now() > deadline) {
         throw new Error(`等待 ${label} 就绪超时（${READY_TIMEOUT_MS / 1000}s）：${url}（${last}）`)

@@ -406,7 +406,10 @@ def redis_compose_cases():
         os.environ["QA_REDIS_DB"] = "2"
         os.environ["FORAY_REDIS_PASSWORD"] = "compose-secret"
         import qa_api
-        out = qa_api.redis_run("--scan", "--pattern", "*menu_role_ids*")
+        from unittest.mock import patch
+        with patch.object(qa_api, 'require_qa_targets') as attested:
+            out = qa_api.redis_run("--scan", "--pattern", "*menu_role_ids*")
+            attested.assert_called_once_with()
         lines = out.splitlines()
         expect("redis compose passes client argv unchanged through POSIX sh",
                len(lines) == 2 and lines[0] == "ARGV|--no-auth-warning|--raw|-n|2|--scan|--pattern|*menu_role_ids*", out)
