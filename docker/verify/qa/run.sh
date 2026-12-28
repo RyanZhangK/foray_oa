@@ -41,6 +41,24 @@ case "$PROJECT" in
     exit 1
     ;;
 esac
+# 新入口以显式 true 启用 OA；旧入口在 issue-6 传 false，仍依赖历史分支兼容。
+# 在加载栈配置前锁定 workflow 入口，不能由 env 文件启用 QA 或伪造 hosted 身份。
+case "${OA_QA-false}" in true|false) ;; *) echo 'FATAL: OA_QA 必须为 true 或 false' >&2; exit 1 ;; esac
+case "${QA_PHASE3-false}" in true|false) ;; *) echo 'FATAL: QA_PHASE3 必须为 true 或 false' >&2; exit 1 ;; esac
+OA_ENABLED=false
+if [[ ${OA_QA:-false} == true || ${GITHUB_REF_NAME:-} == verify/issue-6-* || ${GITHUB_REF_NAME:-} == verify/issue-7-* ]]; then
+  OA_ENABLED=true
+  if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted \
+      || ! ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ || ! ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ \
+      || ( $PROJECT != "foray-qa-${GITHUB_RUN_ID:-}-${GITHUB_RUN_ATTEMPT:-}" \
+           && $PROJECT != "foray-verify-${GITHUB_RUN_ID:-}-${GITHUB_RUN_ATTEMPT:-}" ) ]]; then
+    echo 'FATAL: OA QA 仅允许 GitHub-hosted runner 本次 run/attempt 的隔离栈' >&2
+    exit 1
+  fi
+fi
+export OA_QA="$OA_ENABLED"
+readonly OA_ENABLED OA_QA QA_PHASE3 GITHUB_REF_NAME GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_RUN_ID GITHUB_RUN_ATTEMPT
+
 EVIDENCE_DIR="${EVIDENCE_DIR:-$ROOT_DIR/artifacts/qa}"
 mkdir -p "$EVIDENCE_DIR"
 EVIDENCE_DIR="$(cd "$EVIDENCE_DIR" && pwd)"
@@ -49,10 +67,9 @@ QA_READY_FLAG="${QA_READY_FLAG:-$EVIDENCE_DIR/.qa-ready-${QA_RUN_ID}}"
 export ENV_FILE PROJECT
 export COMPOSE_PROJECT_NAME="$PROJECT"
 export EVIDENCE_DIR QA_RUN_ID QA_READY_FLAG
+readonly EVIDENCE_DIR QA_RUN_ID QA_READY_FLAG
 
 mkdir -p "$EVIDENCE_DIR/api" "$EVIDENCE_DIR/browser"
-# 本次专属标志必须由 API 入口新建；清除外部传入的同名残留，避免旧文件放行浏览器。
-rm -f "$QA_READY_FLAG"
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 fail() { log "FAIL: $*"; exit 1; }
@@ -62,10 +79,10 @@ fail() { log "FAIL: $*"; exit 1; }
 cd "$ROOT_DIR"
 
 # 只加载隔离 env 文件；不 echo、不 set -x，避免口令进入日志。
-ENV_FILE_BEFORE="$ENV_FILE"
-ENV_REAL_BEFORE="$(readlink -f "$ENV_FILE")"
-PROJECT_BEFORE="$PROJECT"
-COMPOSE_PROJECT_BEFORE="${COMPOSE_PROJECT_NAME:-}"
+readonly ENV_FILE_BEFORE="$ENV_FILE"
+readonly ENV_REAL_BEFORE="$(readlink -f "$ENV_FILE")"
+readonly PROJECT_BEFORE="$PROJECT"
+readonly COMPOSE_PROJECT_BEFORE="${COMPOSE_PROJECT_NAME:-}"
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
@@ -201,6 +218,8 @@ log "第一阶段：QA API/DB 业务验证（$API_RUNNER）"
 # 不用 `if ! ...` 包裹，避免丢失真实退出码；API 普通业务断言失败由 ready 标志区分：
 # 标志存在表示夹具与浏览器前置数据已就绪，即使 API 失败也继续收集浏览器诊断；
 # 标志不存在则按基础设施/准备失败处理，立即失败且不启动浏览器。
+# 加载配置与健康检查之后清除旧标志，只认可 API 入口本次创建的普通文件。
+rm -f -- "$QA_READY_FLAG"
 set +e
 QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" \
   EVIDENCE_DIR="$EVIDENCE_DIR" \
@@ -213,7 +232,7 @@ QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" \
 API_RC=$?
 set -e
 
-if [ ! -f "$QA_READY_FLAG" ]; then
+if [[ ! -f $QA_READY_FLAG || -L $QA_READY_FLAG ]]; then
   fail "API 阶段未创建本次 ready 标志（api exit=$API_RC, flag=$QA_READY_FLAG）；按基础设施/准备失败处理，不启动浏览器诊断"
 fi
 
@@ -226,15 +245,11 @@ fi
 oa_api() {
   TZ=Asia/Shanghai QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" python3 "$ROOT_DIR/docker/verify/qa/api/$1.py" "${@:2}"
 }
-if [[ ${GITHUB_REF_NAME:-} == verify/issue-6-* || ${GITHUB_REF_NAME:-} == verify/issue-7-* ]]; then
-  export OA_QA=true
-  oa_api oa_migrations
-  oa_api oa08 before
-  oa_api oa10 before || API_RC=1
-  oa_api oa11a before || API_RC=1
-  oa_api oa11b before || API_RC=1
-  oa_api oa15 before || API_RC=1
-  oa_api oa18 before || API_RC=1
+if [[ $OA_ENABLED == true ]]; then
+  oa_api oa_migrations || fail 'OA migrations 失败，不启动浏览器验收'
+  for scenario in oa08 oa10 oa11a oa11b oa15 oa18; do
+    oa_api "$scenario" before || fail "OA $scenario before 失败，不启动浏览器验收"
+  done
 fi
 log "第二阶段：浏览器页面验收（$BROWSER_RUNNER）"
 set +e
@@ -252,7 +267,7 @@ set -e
 if [ "$BROWSER_RC" -ne 0 ]; then
   log "FAIL: 浏览器阶段失败（exit=$BROWSER_RC）"
 fi
-# 第三阶段（Issue 7）：仅 verify/issue-7-* 显式启用；失败必须传播到最终判定，
+# 第三阶段（Issue 7）：由 workflow 显式启用；失败必须传播到最终判定，
 # 且不得进入仅在全成功后运行的 OA_QA after 钩子。QA 证据落 EVIDENCE_DIR/phase3。
 PHASE3_RC=0
 if [[ ${QA_PHASE3:-false} == true ]]; then
@@ -271,7 +286,7 @@ if [ "$API_RC" -ne 0 ] || [ "$BROWSER_RC" -ne 0 ] || [ "$PHASE3_RC" -ne 0 ]; the
   fail "QA 未全部通过（api exit=$API_RC, browser exit=$BROWSER_RC, phase3 exit=$PHASE3_RC）；证据已保留"
 fi
 
-if [[ ${OA_QA:-} == true ]]; then
+if [[ $OA_ENABLED == true ]]; then
   oa_api oa08 after
   oa_api oa09
   oa_api oa10 after

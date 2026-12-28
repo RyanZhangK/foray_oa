@@ -112,6 +112,154 @@ class Routing(unittest.TestCase):
                         plan.gate(report | {"event": event, "ref": ref}, actual, SHA, event, ref)
 
 
+class QALifecycle(unittest.TestCase):
+    # Run the real parent entrypoint in a synthetic filesystem. Neither Docker,
+    # HTTP, nor any real migration/fixture/browser command is reachable here.
+    before = ['oa_migrations'] + [f'{oa}:before' for oa in ('oa08', 'oa10', 'oa11a', 'oa11b', 'oa15', 'oa18')]
+    after = ['oa08:after', 'oa09', 'oa10:after', 'oa11b:after', 'oa15:after', 'oa18:after', 'oa11a:after']
+    healthy = ['health:mysql', 'health:redis', 'health:server', 'health:ui', 'health:http-api', 'health:http-ui', 'health:bpm']
+
+    def run_qa(self, *, ref='main', oa=None, phase3=None, fail_at='', ready='fresh', stale=False,
+               env_name='.env.qa', symlink=None, config='', **overrides):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            qa = root / 'docker/verify/qa'
+            qa.mkdir(parents=True)
+            shutil.copyfile(ROOT / 'docker/verify/qa/run.sh', qa / 'run.sh')
+            shutil.copyfile(ROOT / 'docker/verify/guard.sh', qa.parent / 'guard.sh')
+            (root / 'docker-compose.yml').touch()
+            bindir = root / 'bin'
+            bindir.mkdir()
+            calls = root / 'calls'
+            calls.touch()
+            flag = root / 'ready'
+            old_flag = root / 'old-ready'
+            old_flag.touch()
+            if stale:
+                flag.touch()
+            env_file = root / env_name
+            if symlink:
+                env_file.symlink_to(root / symlink)
+            env_file.write_text('MYSQL_ROOT_PASSWORD=synthetic\n' + config)
+            env = dict(PATH=f'{bindir}:{os.defpath}', HOME=td, CALLS=str(calls), FAIL_AT=fail_at,
+                       READY=ready, OLD_FLAG=str(old_flag), QA_READY_FLAG=str(flag),
+                       ENV_FILE=str(env_file), GITHUB_REF_NAME=ref, GITHUB_ACTIONS='true',
+                       RUNNER_ENVIRONMENT='github-hosted', GITHUB_RUN_ID='88', GITHUB_RUN_ATTEMPT='2',
+                       PROJECT='foray-qa-88-2') | overrides
+            if oa is not None:
+                env['OA_QA'] = oa
+            if phase3 is not None:
+                env['QA_PHASE3'] = phase3
+
+            def fixture(p, body):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('#!/bin/bash\nset -eu\n' + body)
+                p.chmod(0o700)
+
+            fixture(bindir / 'docker', r'''
+case "$1" in
+  compose)
+    for arg in "$@"; do
+      case "$arg" in
+        ps) svc=${!#}; echo "health:$svc" >> "$CALLS"; echo "$svc"; exit ;;
+        exec) echo health:bpm >> "$CALLS"; echo 1; exit ;;
+        logs) exit ;;
+      esac
+    done ;;
+  inspect) echo healthy; exit ;;
+esac
+exit 31
+''')
+            fixture(bindir / 'curl', r'''
+case "${!#}" in
+  */actuator/health) echo health:http-api >> "$CALLS"; echo '"status":"UP"' > "$3" ;;
+  */) echo health:http-ui >> "$CALLS"; echo 'Foray OA' > "$3" ;;
+  *) exit 32 ;;
+esac
+printf 200
+''')
+            # Only the loopback parser may use real Python; all OA commands are replaced.
+            fixture(bindir / 'python3', r'''
+if [[ "$1" == - ]]; then exec "$REAL_PYTHON" "$@"; fi
+name=${1##*/}; name=${name%.py}; name=${name}${2:+:$2}
+printf '%s\n' "$name" >> "$CALLS"
+[[ $name != "$FAIL_AT" ]]
+''')
+            env['REAL_PYTHON'] = sys.executable
+            fixture(qa / 'api/run.sh', r'''
+echo api >> "$CALLS"
+case "$READY" in
+  fresh) touch "$QA_READY_FLAG" ;;
+  symlink) ln -s "$OLD_FLAG" "$QA_READY_FLAG" ;;
+esac
+[[ api != "$FAIL_AT" ]]
+''')
+            fixture(qa / 'browser/run.sh', 'echo "browser:$OA_QA" >> "$CALLS"\n[[ browser != "$FAIL_AT" ]]\n')
+            fixture(qa / 'phase3/run.sh', 'echo "phase3:$QA_PHASE3" >> "$CALLS"\n[[ phase3 != "$FAIL_AT" ]]\n')
+            result = subprocess.run(['/bin/bash', str(qa / 'run.sh')], cwd=root, env=env, text=True,
+                                    capture_output=True, timeout=10)
+            return result, calls.read_text().splitlines()
+
+    def test_qa_routes(self):
+        for ref, oa, phase3, expected_oa, expected_phase3 in (
+            ('verify/issue-5-fixture', 'false', 'false', False, False),
+            ('main', 'false', 'false', False, False),
+            ('main', None, None, False, False),
+            ('verify/issue-6-fixture', 'false', 'false', True, False),
+            ('verify/issue-7-fixture', 'true', 'true', True, True),
+            ('verify/issue-7-fixture', None, None, True, False),
+            ('verify/phase35-fixture', 'true', 'true', True, True),
+            ('dispatch-branch', 'true', 'true', True, True),
+            ('5/merge', 'true', 'true', True, True),
+        ):
+            with self.subTest(ref=ref, oa=oa, phase3=phase3):
+                result, actual = self.run_qa(ref=ref, oa=oa, phase3=phase3)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(actual, self.healthy + ['api'] + (self.before if expected_oa else [])
+                                 + [f'browser:{str(expected_oa).lower()}'] + (['phase3:true'] if expected_phase3 else [])
+                                 + (self.after if expected_oa else []))
+        self.assertNotIn('qa', plan.REQUIRE['docs'])
+        for mode in ('frontend', 'backend', 'both'):
+            self.assertNotIn('qa', plan.REQUIRE[mode])
+
+    def test_qa_rejects_unsafe_or_overridden_controls_before_stack_access(self):
+        for kwargs in (
+            {'oa': 'TRUE'}, {'oa': ''}, {'phase3': '1'},
+            {'oa': 'true', 'PROJECT': 'foray-qa-88-1'}, {'oa': 'true', 'PROJECT': 'foray-verify-other'},
+            {'oa': 'true', 'GITHUB_RUN_ID': ''}, {'oa': 'true', 'GITHUB_ACTIONS': 'false'},
+            {'oa': 'true', 'RUNNER_ENVIRONMENT': 'self-hosted'},
+            {'FORAY_API_URL': 'https://example.invalid'}, {'FORAY_UI_URL': 'https://example.invalid'},
+            {'env_name': '.env'}, {'env_name': '.env.nas'}, {'symlink': '.env'}, {'symlink': '.env.nas'},
+            {'config': 'OA_QA=true\n'}, {'config': 'QA_PHASE3=true\n'},
+            {'config': 'GITHUB_REF_NAME=verify/issue-7-injected\n'},
+            {'config': 'GITHUB_RUN_ATTEMPT=1\n'}, {'config': 'RUNNER_ENVIRONMENT=self-hosted\n'},
+            {'config': 'COMPOSE_PROJECT_NAME=foray-qa-other\n'}, {'config': 'PROJECT=foray-qa-other\n'},
+            {'config': 'QA_READY_FLAG=$OLD_FLAG\n'},
+        ):
+            with self.subTest(kwargs=kwargs):
+                result, actual = self.run_qa(**kwargs)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(actual, [])
+
+    def test_qa_preparation_and_stage_failures_do_not_go_green(self):
+        for ready, stale in (('missing', False), ('missing', True), ('symlink', False)):
+            with self.subTest(ready=ready, stale=stale):
+                result, actual = self.run_qa(oa='true', phase3='true', ready=ready, stale=stale)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(actual, self.healthy + ['api'])
+        for i, name in enumerate(self.before):
+            with self.subTest(fail_at=name):
+                result, actual = self.run_qa(oa='true', phase3='true', fail_at=name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(actual, self.healthy + ['api'] + self.before[:i+1])
+        stages = self.healthy + ['api'] + self.before + ['browser:true', 'phase3:true']
+        for i, name in enumerate(['api', 'browser', 'phase3'] + self.after):
+            with self.subTest(fail_at=name):
+                result, actual = self.run_qa(oa='true', phase3='true', fail_at=name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(actual, stages + self.after[:max(0, i-2)])
+
+
 class Evidence(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
