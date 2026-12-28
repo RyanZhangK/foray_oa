@@ -1,0 +1,13 @@
+name: Java 17 / Maven setup
+
+description: Install Temurin Java 17 and configure the isolated Maven dependency cache.
+
+runs:
+  using: composite
+  steps:
+    - name: 安装 JDK 17
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+        cache: maven
