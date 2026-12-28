@@ -173,7 +173,7 @@ test('typed allowlist strips content, secrets and nonconforming values', () => {
   assert.doesNotMatch(JSON.stringify(safe), /secret|private|123/)
 })
 
-const privateFixture = /PRIVATE-(?:TOKEN|IDEM|MESSAGE|FILE|REQUEST|MALFORMED)|987654321201|987654321202/
+const privateFixture = /PRIVATE-(?:TOKEN|IDEM|MESSAGE|FILE|REQUEST|MALFORMED|LEDGER|AMOUNT)|987654321201|987654321202/
 const voucherCheck = '首次登记请求体携带实际上传凭证 voucherFileIds'
 const downloadCheck = '已登记凭证可按 fileId 下载合成 PDF'
 const replayCheck = '首次请求同 Idempotency-Key 重放幂等'
@@ -185,7 +185,8 @@ function fixtureReport(t, mode) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const program = `
     import { checkFirstPurchaseVoucher, checkPurchaseVoucherDownload, checkPurchaseReplay,
-      checkSecondPurchaseBody, runBrowserScenarios, selectedBrowserScenarios, finishBrowserRun }
+      checkSecondPurchaseBody, checkFirstPurchaseLedger, checkSecondPurchaseLedger, checkAdvanceAfterRepayment,
+      checkAdvanceAfterConfirmation, checkAdvanceSummaryAfterConfirmation, runBrowserScenarios, selectedBrowserScenarios, finishBrowserRun }
       from ${JSON.stringify(new URL('./phase3.mjs', import.meta.url).href)}
     import { observeUploadRequest } from ${JSON.stringify(new URL('./upload-diagnostic.mjs', import.meta.url).href)}
     ${FakeConnection.toString()}
@@ -218,7 +219,21 @@ function fixtureReport(t, mode) {
       observation.dispose()
       const replay = { http: 200, code: 0, msg: 'PRIVATE-MESSAGE', data: { fileId: uploadedId, token: 'PRIVATE-TOKEN' } }
       const body = { actualAmount: 1380, applicationId: registeredId, voucherFileIds: [uploadedId], payments: [{}, {}, {}], remark: 'PRIVATE-IDEM' }
+      const goodPayments = { payments: [{}, {}, {}] }
       if (mode === 'privacy') {
+        checkFirstPurchaseLedger({ total: { detail: 'PRIVATE-LEDGER-TOTAL' }, list: [goodPayments] })
+        checkFirstPurchaseLedger({ total: 1, list: [{ payments: { length: 'PRIVATE-LEDGER-LENGTH' } }] })
+        checkFirstPurchaseLedger({ total: '1', list: 'PRIVATE-LEDGER-LIST' })
+        checkSecondPurchaseLedger({ total: 'PRIVATE-LEDGER-TOTAL', list: [goodPayments, goodPayments] })
+        checkSecondPurchaseLedger({ total: 2, list: [goodPayments, { payments: { length: 'PRIVATE-LEDGER-LENGTH' } }] })
+        const malformedAdvance = { http: 200, code: 0, data: {
+          pendingConfirmAmount: { amount: 'PRIVATE-AMOUNT-PENDING' },
+          confirmedReturnedAmount: ['PRIVATE-AMOUNT-CONFIRMED'],
+          outstandingAmount: 'PRIVATE-AMOUNT-OUTSTANDING', paymentId: registeredId,
+        } }
+        checkAdvanceAfterRepayment(malformedAdvance)
+        checkAdvanceAfterConfirmation(malformedAdvance)
+        checkAdvanceSummaryAfterConfirmation(malformedAdvance, { http: 200, code: 0, data: { pendingConfirmAmount: '17.50' } }, NaN)
         await checkPurchaseReplay({ ...replay, code: 1701 }, 1, async () => 2)
         await checkPurchaseReplay({ ...replay, code: 'PRIVATE-MESSAGE' }, 1, async () => 1)
         await checkPurchaseReplay({ ...replay, code: '0' }, 1, async () => 1)
@@ -229,6 +244,11 @@ function fixtureReport(t, mode) {
       }
       await checkPurchaseReplay(replay, 1, async () => 1)
       checkSecondPurchaseBody(true, JSON.stringify(body))
+      checkFirstPurchaseLedger({ total: '1', list: [goodPayments] })
+      checkSecondPurchaseLedger({ total: 2, list: [goodPayments, goodPayments] })
+      checkAdvanceAfterRepayment({ http: 200, code: 0, data: { pendingConfirmAmount: '100.00', outstandingAmount: 800 } })
+      checkAdvanceAfterConfirmation({ http: 200, code: 0, data: { pendingConfirmAmount: 0, confirmedReturnedAmount: 100, outstandingAmount: 700 } })
+      checkAdvanceSummaryAfterConfirmation({ code: 0, data: { pendingConfirmAmount: '117.50' } }, { code: 0, data: { pendingConfirmAmount: '17.50' } }, 17.5)
     }
     await runBrowserScenarios(full, fixtures)
     process.exit(finishBrowserRun(full, manifest))
@@ -275,6 +295,22 @@ test('actual console and reports retain only whitelisted finance failure detail'
     { captured: true, parseFailed: false, amount: null, payments: 1 },
     { captured: true, parseFailed: true, amount: null, payments: null },
   ])
+  assert.deepEqual(details('首次登记后 API 落账 1 条购买/3 条支付'), [
+    { total: null, totalKind: 'object', listKind: 'array', payments: 3 },
+    { total: 1, totalKind: 'number', listKind: 'array', payments: null },
+    { total: 1, totalKind: 'string', listKind: 'string', payments: null },
+  ])
+  assert.deepEqual(details('同单第二次登记 1380 落账（API 共 2 条/6 条支付）'), [
+    { total: null, totalKind: 'string', listKind: 'array', payments: 6 },
+    { total: 2, totalKind: 'number', listKind: 'array', payments: null },
+  ])
+  assert.deepEqual(details('归还 100 后 API 待确认=100/待归还=800'), [
+    { http: 200, code: 0, pending: null, confirmed: null, outstanding: null },
+  ])
+  assert.deepEqual(details('确认到账后 API 待确认=0/已确认=100/待归还=700'), [
+    { http: 200, code: 0, pending: null, confirmed: null, outstanding: null },
+  ])
+  assert.deepEqual(details('确认后我的垫付汇总待确认金额减少 100'), [{ before: null, after: 17.5, expectedSummary: null }])
   assert.deepEqual(details('场景 finance-actions 执行'), [{ actionFailed: true }])
   assert.match(log, /"http":200,"code":1701/)
   assert.match(log, /"parseFailed":true/)

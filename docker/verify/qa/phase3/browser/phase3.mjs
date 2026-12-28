@@ -451,7 +451,7 @@ async function openProcurementDetail(appNo, role = 'qa9102') {
     row.click();
     return 'clicked';
   })()`)
-  check(`采购列表含合成单 ${appNo} 并打开详情`, opened === 'clicked', opened)
+  check('采购列表含合成单并打开详情', opened === 'clicked', { rowMissing: opened === 'row-missing' })
   if (opened !== 'clicked') return false
   await page.waitFor(`!!document.querySelector('.pdetail__body')`, { timeout: PRINT_DETAIL_WAIT_MS, label: '采购详情抽屉打开' })
   await sleep(500)
@@ -527,10 +527,59 @@ const safeAmount = (value) => {
   const number = Number(value)
   return Number.isFinite(number) && Math.abs(number) <= 1e12 ? number : null
 }
-const safeCount = (value) => Number.isSafeInteger(value) ? value : null
+const safeCount = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000 ? value : null
+const ledgerTotal = (value) => safeCount(typeof value === 'string' && /^\d{1,7}$/.test(value) ? Number(value) : value)
+const dataKind = (value) => value === undefined ? 'missing' : value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
+
+function purchaseLedgerDetail(data, payments) {
+  return {
+    total: ledgerTotal(data?.total),
+    totalKind: dataKind(data?.total),
+    listKind: dataKind(data?.list),
+    payments: safeCount(payments),
+  }
+}
+
+export function checkFirstPurchaseLedger(data) {
+  check('首次登记后 API 落账 1 条购买/3 条支付', Number(data?.total) === 1 && (data?.list?.[0]?.payments || []).length === 3,
+    purchaseLedgerDetail(data, Array.isArray(data?.list) && Array.isArray(data.list[0]?.payments) ? data.list[0].payments.length : null))
+}
+
+export function checkSecondPurchaseLedger(data) {
+  const list = data?.list || []
+  check('同单第二次登记 1380 落账（API 共 2 条/6 条支付）', Number(data?.total) === 2 && list.reduce((s, p) => s + ((p.payments || []).length), 0) === 6,
+    purchaseLedgerDetail(data, Array.isArray(data?.list) && data.list.every(p => Array.isArray(p?.payments))
+      ? data.list.reduce((s, p) => s + p.payments.length, 0) : null))
+}
 const financeResponseDetail = (result) => {
   const safe = sanitizeUploadDiagnostic({ httpStatus: result?.http, businessCode: result?.code })
   return { http: safe.httpStatus, code: safe.businessCode }
+}
+
+function advanceAmounts(result) {
+  return {
+    pending: safeAmount(result?.data?.pendingConfirmAmount),
+    confirmed: safeAmount(result?.data?.confirmedReturnedAmount),
+    outstanding: safeAmount(result?.data?.outstandingAmount),
+  }
+}
+
+export function checkAdvanceAfterRepayment(adv) {
+  check('归还 100 后 API 待确认=100/待归还=800', adv?.code === 0 && Math.abs(Number(adv.data?.pendingConfirmAmount) - 100) < 0.001 && Math.abs(Number(adv.data?.outstandingAmount) - 800) < 0.001,
+    { ...financeResponseDetail(adv), ...advanceAmounts(adv) })
+}
+
+export function checkAdvanceAfterConfirmation(adv) {
+  check('确认到账后 API 待确认=0/已确认=100/待归还=700',
+    adv?.code === 0 && Math.abs(Number(adv.data?.pendingConfirmAmount)) < 0.001 && Math.abs(Number(adv.data?.confirmedReturnedAmount) - 100) < 0.001 && Math.abs(Number(adv.data?.outstandingAmount) - 700) < 0.001,
+    { ...financeResponseDetail(adv), ...advanceAmounts(adv) })
+}
+
+export function checkAdvanceSummaryAfterConfirmation(before, after, expectedSummary) {
+  const beforeAmount = safeAmount(before?.data?.pendingConfirmAmount)
+  check('确认后我的垫付汇总待确认金额减少 100',
+    before?.code === 0 && after?.code === 0 && Math.abs(Number(after.data?.pendingConfirmAmount) - expectedSummary) < 0.001,
+    { before: beforeAmount, after: safeAmount(after?.data?.pendingConfirmAmount), expectedSummary: beforeAmount === null ? null : safeAmount(expectedSummary) })
 }
 
 export function checkFirstPurchaseVoucher(voucherIds, registrationHasSameFileId) {
@@ -595,7 +644,8 @@ async function runFinanceActions() {
   const detailOpened = await openProcurementDetail(approvedNo, 'qa9101')
   if (!detailOpened) return
   const beforeText = await page.eval(`document.querySelector('.pdetail__body')?.innerText || ''`)
-  check('详情展示已审批合成单', /已审批|待采购|登记采购/.test(beforeText) && beforeText.includes(approvedNo), beforeText.slice(0, 200))
+  const approvedStatusPresent = /已审批|待采购|登记采购/.test(beforeText)
+  check('详情展示已审批合成单', approvedStatusPresent && beforeText.includes(approvedNo), { approvedStatusPresent })
   const action = await page.eval(`(() => {
     const btns = Array.from(document.querySelectorAll('.pdetail__body button, .pdetail__actions button, [data-testid="purchase-register-action"]'));
     const el = btns.find((b) => b.getAttribute('data-testid') === 'purchase-register-action' || (b.innerText || '').trim() === '登记采购');
@@ -612,9 +662,9 @@ async function runFinanceActions() {
     const val = (id) => { const r = document.querySelector('[data-testid="' + id + '"]'); if (!r) return null; const el = r.matches('input,textarea,select') ? r : r.querySelector('input,textarea,select'); return el ? el.value : null; };
     return { actual: val('purchase-actual-amount'), date: val('purchase-date'), rows: document.querySelectorAll('[data-testid^="purchase-payment-amount-"]').length };
   })()`)
-  check('详情表单默认实际金额=3000.00', Math.abs(Number(defaults.actual) - 3000) < 0.001, defaults.actual)
-  check('详情表单默认采购日期=上海今天', defaults.date === today, { date: defaults.date, today })
-  check('详情表单默认至少 1 条支付行', defaults.rows >= 1, defaults.rows)
+  check('详情表单默认实际金额=3000.00', Math.abs(Number(defaults.actual) - 3000) < 0.001, { amount: safeAmount(defaults.actual) })
+  check('详情表单默认采购日期=上海今天', defaults.date === today, { datePresent: Boolean(defaults.date), today })
+  check('详情表单默认至少 1 条支付行', defaults.rows >= 1, { rows: safeCount(defaults.rows) })
 
   const rows = [
     { source: 'PERSONAL', payer: 9101, payerLabel: fin.payerNames?.['9101'] || 'QA7申请人', amount: '800.00' },
@@ -713,7 +763,7 @@ async function runFinanceActions() {
     log(`  凭证上传诊断 ${JSON.stringify(uploadDiag)}`)
   }
   const firstData = await apiWait(() => purchaseList(tokenApp, approvedId), (d) => d && Number(d.total) >= 1)
-  check('首次登记后 API 落账 1 条购买/3 条支付', Number(firstData?.total) === 1 && (firstData?.list?.[0]?.payments || []).length === 3, firstData && { total: firstData.total, payments: firstData.list?.[0]?.payments?.length })
+  checkFirstPurchaseLedger(firstData)
   const after1 = await purchaseTotal(tokenApp, approvedId)
   // 同 key 重放：第一次请求已消费 UI 生成的 key，用同一 key 重放必须幂等（成功且不新增）。
   let replaySameKey = null
@@ -773,8 +823,7 @@ async function runFinanceActions() {
     const idem2 = cap2.value ? idemHeader(cap2.value.headers) : null
     check('第二次登记生成新 Idempotency-Key', Boolean(idem2 && idem2 !== idem1), { idem1: Boolean(idem1), idem2: Boolean(idem2) })
     const secondData = await apiWait(() => purchaseList(tokenFin, approvedId), (d) => d && Number(d.total) >= 2)
-    check('同单第二次登记 1380 落账（API 共 2 条/6 条支付）', Number(secondData?.total) === 2 && (secondData?.list || []).reduce((s, p) => s + ((p.payments || []).length), 0) === 6,
-      secondData && { total: secondData.total, payments: (secondData.list || []).reduce((s, p) => s + ((p.payments || []).length), 0) })
+    checkSecondPurchaseLedger(secondData)
     checkSecondPurchaseBody(Boolean(cap2.value), cap2.value?.postData)
     await closePurchaseDialog()
   }
@@ -792,11 +841,11 @@ async function runFinanceActions() {
   await sleep(900)
   try { await page.waitSettled({ quietMs: 450, timeout: 12000 }) } catch { await sleep(600) }
   const repayClick = await clickRowAction(fin.purchaseNo, '登记归还')
-  check(`资金台账含待归还行 ${fin.purchaseNo} 且“登记归还”可点`, repayClick === 'clicked', repayClick)
+  check('资金台账含待归还行且“登记归还”可点', repayClick === 'clicked', { rowMissing: repayClick === 'row-missing', buttonMissing: repayClick === 'button-missing' })
   if (repayClick === 'clicked') {
     await page.waitFor(`!!document.querySelector('.el-message-box')`, { timeout: 8000, label: '登记归还弹窗' })
     const title = await page.eval(`document.querySelector('.el-message-box__title')?.innerText || ''`)
-    check('归还弹窗 title 为「登记归还」', title.includes('登记归还'), title)
+    check('归还弹窗 title 为「登记归还」', title.includes('登记归还'), { titlePresent: Boolean(title) })
     await page.fill('.el-message-box__input input', '100')
     await page.eval(`(() => { const b = document.querySelector('.el-message-box__btns .el-button--primary'); if (b) b.click() })()`)
     try {
@@ -807,11 +856,10 @@ async function runFinanceActions() {
     const adv = await apiWait(() => apiCall('GET', '/admin-api/foray/procurement/advance/get', tokenFin, { params: { paymentId: String(paymentId) } }),
       (r) => r?.code === 0 && Math.abs(Number(r.data?.pendingConfirmAmount) - 100) < 0.001)
     // 登记归还后资金进入待确认；确认前 outstanding（净待归还）仍为原净额 800。
-    check('归还 100 后 API 待确认=100/待归还=800', adv?.code === 0 && Math.abs(Number(adv.data?.pendingConfirmAmount) - 100) < 0.001 && Math.abs(Number(adv.data?.outstandingAmount) - 800) < 0.001,
-      adv && { code: adv.code, pending: adv.data?.pendingConfirmAmount, outstanding: adv.data?.outstandingAmount, paymentId })
+    checkAdvanceAfterRepayment(adv)
     const created = await apiWait(repaymentPending, (list) => list.some((x) => !beforeRepayIds.has(x.id)), 10000)
     newRepayment = created.find((x) => !beforeRepayIds.has(x.id)) || null
-    check('登记归还生成新的待确认归还单', !!newRepayment, created.map((x) => ({ id: x.id, no: x.repaymentNo, amount: x.totalAmount, status: x.status })))
+    check('登记归还生成新的待确认归还单', !!newRepayment, { pendingCount: safeCount(created.length) })
   }
 
   // 4) 拒绝反例：非申请人/非财务角色 qa9113 调用登记接口被拒，不产生新购买。
@@ -823,7 +871,7 @@ async function runFinanceActions() {
   })
   const afterDeny = await purchaseTotal(tokenFin, approvedId)
   check('无权角色登记被拒（非 0 业务码/非 2xx 且不落账）', deny.http >= 400 || deny.code !== 0, financeResponseDetail(deny))
-  check('无权登记不改变购买数', afterDeny === beforeDeny, { beforeDeny, afterDeny })
+  check('无权登记不改变购买数', afterDeny === beforeDeny, { beforeDeny: safeCount(beforeDeny), afterDeny: safeCount(afterDeny) })
 
   // 5) 付款人真实点击确认到账：qa9101 在“我的垫付 → 待确认”点击新归还单的「确认到账」。
   //    确认动作只走真实 UI 点击（不走 API 代点）；随后用新幂等键重放确认，验证重复拒绝且金额不重复变化。
@@ -844,7 +892,7 @@ async function runFinanceActions() {
       rowReady = true
     } catch { /* 下方 check 给出失败证据 */ }
   }
-  check('付款人待确认列表含新归还单', !!newRepayment && rowReady, { no: newRepayment?.repaymentNo || null, rowReady })
+  check('付款人待确认列表含新归还单', !!newRepayment && rowReady, { repaymentPresent: !!newRepayment, rowReady })
   if (newRepayment && rowReady) {
     const tokenPayer = await apiLogin('qa9101')
     const summaryReq = () => apiCall('GET', '/admin-api/foray/procurement/advance/my-summary', tokenPayer)
@@ -885,27 +933,23 @@ async function runFinanceActions() {
     check('确认到账 UI 请求带 Idempotency-Key', Boolean(confirmCap.value?.idem), confirmCap.value && { hasIdem: Boolean(confirmCap.value.idem) })
     const afterAdv = await apiWait(() => apiCall('GET', '/admin-api/foray/procurement/advance/get', tokenPayer, { params: { paymentId: String(paymentId) } }),
       (r) => r?.code === 0 && Math.abs(Number(r.data?.pendingConfirmAmount ?? -1)) < 0.001, 6000)
-    check('确认到账后 API 待确认=0/已确认=100/待归还=700',
-      afterAdv?.code === 0 && Math.abs(Number(afterAdv.data?.pendingConfirmAmount)) < 0.001 && Math.abs(Number(afterAdv.data?.confirmedReturnedAmount) - 100) < 0.001 && Math.abs(Number(afterAdv.data?.outstandingAmount) - 700) < 0.001,
-      afterAdv && { code: afterAdv.code, pending: afterAdv.data?.pendingConfirmAmount, confirmed: afterAdv.data?.confirmedReturnedAmount, outstanding: afterAdv.data?.outstandingAmount })
+    checkAdvanceAfterConfirmation(afterAdv)
     const expectedSummary = Number(beforeSummary?.data?.pendingConfirmAmount) - 100
     const afterSummary = await apiWait(summaryReq, (r) => r?.code === 0 && Math.abs(Number(r.data?.pendingConfirmAmount) - expectedSummary) < 0.001, 6000)
-    check('确认后我的垫付汇总待确认金额减少 100',
-      beforeSummary?.code === 0 && afterSummary?.code === 0 && Math.abs(Number(afterSummary.data?.pendingConfirmAmount) - expectedSummary) < 0.001,
-      { before: beforeSummary?.data?.pendingConfirmAmount, after: afterSummary?.data?.pendingConfirmAmount, expectedSummary })
+    checkAdvanceSummaryAfterConfirmation(beforeSummary, afterSummary, expectedSummary)
     let rowGone = false
     try {
       await page.waitFor(`!Array.from(document.querySelectorAll('.el-table__row')).some((r) => (r.innerText || '').includes(${JSON.stringify(newRepayment.repaymentNo)}))`, { timeout: 10000, label: '确认后待确认行移除' })
       rowGone = true
     } catch { /* 下方 check 给出失败证据 */ }
-    check('确认到账后 UI 待确认行移除', rowGone, newRepayment.repaymentNo)
+    check('确认到账后 UI 待确认行移除', rowGone, { rowGone })
     const afterCard = await cardValue()
     const parseAmount = (text) => { if (!text) return null; const v = Number(String(text).replace(/[^\d.-]/g, '')); return Number.isFinite(v) ? v : null }
     const afterCardNum = parseAmount(afterCard)
     const expectedPending = afterSummary?.code === 0 ? Number(afterSummary.data?.pendingConfirmAmount) : null
     check('确认到账后 UI「待确认到账」卡片金额随刷新',
       afterCardNum !== null && expectedPending !== null && Math.abs(afterCardNum - expectedPending) < 0.001,
-      { beforeCard, afterCard, expectedPending })
+      { beforeCardPresent: Boolean(beforeCard), afterCardPresent: Boolean(afterCard), expectedPending: afterSummary?.code === 0 ? safeAmount(afterSummary.data?.pendingConfirmAmount) : null })
     const dup = await apiCall('POST', '/admin-api/foray/procurement/repayment/confirm', tokenPayer, {
       idem: `qa7-dup-confirm-${Date.now()}`,
       body: { repaymentId: newRepayment.id },
@@ -914,7 +958,7 @@ async function runFinanceActions() {
     check('重复确认到账被拒（新幂等键）且金额不重复变化',
       (dup.http >= 400 || dup.code !== 0)
       && dupAdv?.code === 0 && Math.abs(Number(dupAdv.data?.pendingConfirmAmount)) < 0.001 && Math.abs(Number(dupAdv.data?.confirmedReturnedAmount) - 100) < 0.001 && Math.abs(Number(dupAdv.data?.outstandingAmount) - 700) < 0.001,
-      { dup: financeResponseDetail(dup), pending: safeAmount(dupAdv?.data?.pendingConfirmAmount), confirmed: safeAmount(dupAdv?.data?.confirmedReturnedAmount), outstanding: safeAmount(dupAdv?.data?.outstandingAmount) })
+      { dup: financeResponseDetail(dup), ...advanceAmounts(dupAdv) })
   }
 }
 
