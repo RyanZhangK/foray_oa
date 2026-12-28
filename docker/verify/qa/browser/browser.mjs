@@ -15,7 +15,9 @@
  * 退出码：0 通过；1 断言失败（仍写报告与已采集截图）；2 环境未就绪（Node/Chrome/UI/API）。
  * 证据只写 QA_EVIDENCE_DIR：report.md、report.json、console.log、shots/*.png。
  */
+import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { attachPage, findChrome, launchChrome } from './lib/cdp.mjs'
@@ -1602,6 +1604,15 @@ async function scenarioMessages() {
 }
 
 async function main() {
+  // The CLI can be called without run.sh; attest before fetch, Chrome or evidence writes.
+  try {
+    execFileSync('python3', ['-B', fileURLToPath(new URL('../attachment_db.py', import.meta.url)), 'entry-check'], {
+      timeout: 90000, stdio: 'ignore',
+    })
+  } catch {
+    console.error('[browser] owned hosted QA stack required')
+    process.exit(2)
+  }
   mkdirSync(SHOTS_DIR, { recursive: true })
   log(`[browser] 开始：UI=${UI_URL} API=${API_URL} 证据目录=${EVIDENCE_DIR} Node=${process.version}`)
   try {

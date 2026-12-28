@@ -843,7 +843,7 @@ else: raise AssertionError(a)
                     staged.unlink()
 
     def run_qa_entry(self, rel, **overrides):
-        for source in ('run.sh', 'api/run.sh', 'phase3/run.sh', 'phase3/browser/run.sh', 'attachment_env.sh'):
+        for source in ('run.sh', 'api/run.sh', 'browser/run.sh', 'phase3/run.sh', 'phase3/browser/run.sh', 'attachment_env.sh'):
             path = self.root / 'docker/verify/qa' / source
             path.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(ROOT / 'docker/verify/qa' / source, path)
@@ -857,7 +857,7 @@ else: raise AssertionError(a)
                               capture_output=True, text=True, timeout=20)
 
     def test_qa_entrypoints_block_unsafe_targets_without_any_io(self):
-        for rel in ('run.sh', 'api/run.sh', 'phase3/run.sh', 'phase3/browser/run.sh'):
+        for rel in ('run.sh', 'api/run.sh', 'browser/run.sh', 'phase3/run.sh', 'phase3/browser/run.sh'):
             for overrides in ({'GITHUB_ACTIONS': 'false'}, {'QA_DB_PORT': '3308'},
                               {'QA_API_BASE': 'http://127.0.0.1:48081/admin-api'},
                               {'FORAY_UI_URL': 'http://127.0.0.1:18081'},
@@ -870,6 +870,29 @@ else: raise AssertionError(a)
                     self.assertIn('identity=failed', result.stderr)
                     self.assertFalse(self.calls.exists())
                     self.assertFalse((self.root/'downstream').exists())
+
+    def test_ordinary_browser_and_scheduler_direct_calls_are_closed(self):
+        cases = [
+            ([sys.executable, '-B', str(ROOT/'docker/verify/qa/api/test_scheduler.py')],
+             'client targets unavailable'),
+        ]
+        node = shutil.which('node')
+        if node:
+            probe = self.root/'no-fetch.cjs'
+            probe.write_text("globalThis.fetch = () => { require('node:fs').writeFileSync('downstream', 'fetch'); throw Error('unexpected fetch') };\n")
+            cases.append(([node, '--require', str(probe), str(ROOT/'docker/verify/qa/browser/browser.mjs')],
+                          'owned hosted QA stack required'))
+        for argv, error in cases:
+            with self.subTest(entry=argv[-1]):
+                result = subprocess.run(argv, cwd=self.root, capture_output=True, text=True, timeout=10,
+                                        env=self.env | {'GITHUB_ACTIONS': 'false',
+                                                        'FORAY_API_URL': 'http://127.0.0.1:48081',
+                                                        'QA_EVIDENCE_DIR': str(self.root/'evidence')})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertFalse(self.calls.exists())
+                self.assertFalse((self.root/'downstream').exists())
+                self.assertFalse((self.root/'evidence'/'shots').exists())
 
     def test_qa_entry_reads_owned_actual_publications_and_only_db_client(self):
         self.assertEqual(self.run_stack('start').returncode, 0)
