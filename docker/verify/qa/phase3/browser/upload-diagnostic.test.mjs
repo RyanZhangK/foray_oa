@@ -184,7 +184,7 @@ function fixtureReport(t, mode) {
   const dir = mkdtempSync(join(tmpdir(), 'foray-phase3-finance-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const program = `
-    import { checkFirstPurchaseVoucher, checkPurchaseVoucherDownload, checkPurchaseReplay,
+    import { attachmentDbVerified, checkFirstPurchaseVoucher, checkPurchaseVoucherDownload, checkPurchaseReplay,
       checkSecondPurchaseBody, checkFirstPurchaseLedger, checkSecondPurchaseLedger, checkAdvanceAfterRepayment,
       checkAdvanceAfterConfirmation, checkAdvanceSummaryAfterConfirmation, runBrowserScenarios, selectedBrowserScenarios, finishBrowserRun }
       from ${JSON.stringify(new URL('./phase3.mjs', import.meta.url).href)}
@@ -214,8 +214,20 @@ function fixtureReport(t, mode) {
         conn.emit('Network.loadingFinished', { requestId: 'PRIVATE-REQUEST' })
         await observation.finished
       }
-      await checkPurchaseVoucherDownload(new Response('%PDF-PRIVATE-FILE', { status: 200 }))
-      checkFirstPurchaseVoucher([registeredId], observation.matchesRegistration([registeredId]))
+      const download = await checkPurchaseVoucherDownload(new Response(
+        mode === 'wrong-pdf' ? 'PRIVATE-FILE' : '%PDF-PRIVATE-FILE', { status: 200 }))
+      if (mode !== 'missing-proof') checkFirstPurchaseVoucher([registeredId], {
+        ...observation.snapshot(), registrationHasSameFileId: observation.matchesRegistration([registeredId]),
+        downloadRan: mode !== 'missing-download', ...download,
+      }, mode === 'unsafe-id' ? 'PRIVATE-MESSAGE' : '987654321203', '987654321204', (stage, ids) =>
+        attachmentDbVerified(stage, ids, (file, args, options) => {
+          if (file !== 'python3' || args.at(-1) !== 'proof' || args.some(arg => arg.includes('987654321')) ||
+              options.input !== [uploadedId, '987654321203', '987654321204'].join(' ') ||
+              Object.keys(options.env).some(name => /PASSWORD|TOKEN/.test(name))) throw new Error('PRIVATE-HELPER-ARGUMENTS')
+          if (mode === 'proof-error') throw new Error('PRIVATE-HELPER-ERROR')
+          if (mode === 'proof-noisy') return 'qa attachment db: proof=ok\\nPRIVATE-HELPER-OUTPUT'
+          return 'qa attachment db: proof=ok\\n'
+        }))
       observation.dispose()
       const replay = { http: 200, code: 0, msg: 'PRIVATE-MESSAGE', data: { fileId: uploadedId, token: 'PRIVATE-TOKEN' } }
       const body = { actualAmount: 1380, applicationId: registeredId, voucherFileIds: [uploadedId], payments: [{}, {}, {}], remark: 'PRIVATE-IDEM' }
@@ -268,15 +280,20 @@ function fixtureReport(t, mode) {
   return { result, data, log }
 }
 
-test('full gate admits same upload/registration ID and rejects the sole wrong-ID check despite HTTP 200/PDF', (t) => {
-  for (const [mode, exitCode] of [['same-id', 0], ['wrong-id', 1], ['unobserved', 0]]) {
+test('full gate requires single successful upload, same positive ID, PDF download and DB proof', (t) => {
+  for (const mode of ['same-id', 'wrong-id', 'unobserved', 'proof-error', 'proof-noisy',
+    'unsafe-id', 'missing-download', 'wrong-pdf', 'missing-proof']) {
     const { result, data } = fixtureReport(t, mode)
-    assert.equal(result.status, exitCode)
-    const failures = data.checks.filter(c => !c.ok)
-    assert.deepEqual(failures.map(c => c.name), mode === 'wrong-id' ? [voucherCheck] : [])
-    assert.equal(data.checks.find(c => c.name === downloadCheck)?.ok, true)
-    assert.equal(data.checks.find(c => c.name === voucherCheck)?.ok, mode !== 'wrong-id')
-    if (mode === 'wrong-id') assert.deepEqual(JSON.parse(failures[0].detail), { voucherCount: 1, registrationHasSameFileId: false })
+    assert.equal(result.status, mode === 'same-id' ? 0 : 1, mode)
+    assert.equal(data.checks.find(c => c.name === downloadCheck)?.ok, mode !== 'wrong-pdf', mode)
+    if (mode === 'missing-proof') {
+      assert.ok(data.checks.some(c => c.name === 'gate: 首次采购凭证落库/同 ID 下载证据未执行' && !c.ok))
+    } else {
+      const record = data.checks.find(c => c.name === voucherCheck)
+      assert.equal(record?.ok, mode === 'same-id', mode)
+      if (mode === 'wrong-id') assert.deepEqual(JSON.parse(record.detail),
+        { voucherCount: 1, sameId: false, uploaded: true, downloaded: true, persistedInDb: false })
+    }
   }
 })
 

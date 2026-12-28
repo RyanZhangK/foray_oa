@@ -39,6 +39,18 @@ except (ValueError, KeyError, OSError):
 DIAG
 }
 
+stack_identity() {
+  stack_suffix="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+  [[ ${PROJECT:-} == "foray-qa-$stack_suffix" && ${ENV_FILE:-} == "$PWD/.env.qa" \
+    || ${PROJECT:-} == "foray-verify-$stack_suffix" && ${ENV_FILE:-} == "$PWD/.env.verify" ]] || {
+    echo 'isolated stack project/env mismatch' >&2; exit 1;
+  }
+}
+
+qa_db() {
+  python3 -B docker/verify/qa/attachment_db.py "$1"
+}
+
 case "${1:-}" in
   database)
     NAME="foray-it-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -77,9 +89,9 @@ case "${1:-}" in
     if [[ ${FORAY_FUND_IT_CNF:-} == "$RUNNER_TEMP/fund-it-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.cnf" ]]; then rm -f -- "$FORAY_FUND_IT_CNF"; fi
     ;;
   start)
-    [[ ${PROJECT:-} =~ ^foray-(qa|verify)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}$ ]]
-    [[ ${ENV_FILE:-} == "$PWD/.env.qa" || ${ENV_FILE:-} == "$PWD/.env.verify" ]]
+    stack_identity
     [[ ! -e "$ENV_FILE" && ! -L "$ENV_FILE" ]]
+    if [[ $PROJECT == foray-qa-* ]]; then qa_db preflight; fi
     umask 077
     # Match mainline's public stage outputs even under a private credential umask.
     # Restrict the public mode to the four UP-only, generated init files.
@@ -90,38 +102,54 @@ case "${1:-}" in
       chmod 644 -- "$staged"
     done
     bash docker/fetch-platform-schema.sh
-    {
-      echo "FORAY_CONTAINER_PREFIX=${PROJECT}-"
-      echo "FORAY_DB_NAME=foray_oa"
-      echo "FORAY_DB_USERNAME=foray"
-      echo "FORAY_DB_PASSWORD=$(openssl rand -hex 24)"
-      echo "MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24)"
-      echo "FORAY_REDIS_PASSWORD=$(openssl rand -hex 24)"
-      # 加密口令启动校验要求的 32 位 ASCII 十六进制；同栈恢复/重启复用同一 ENV_FILE，
-      # 不打印、不写日志/证据，清理时随 ENV_FILE 删除
-      echo "FORAY_ENCRYPTOR_PASSWORD=$(openssl rand -hex 16)"
-      echo "FORAY_HTTP_BIND=127.0.0.1"
-      echo "FORAY_HTTP_PORT=18080"
-      echo "FORAY_SERVER_BIND=127.0.0.1"
-      echo "FORAY_SERVER_PORT=48080"
-      echo "FORAY_MYSQL_BIND=127.0.0.1"
-      echo "FORAY_MYSQL_PORT=3307"
-      echo "SPRING_PROFILES_ACTIVE=nas"
-      echo "FORAY_XXL_JOB_ENABLED=false"
-      echo "FORAY_IN_PROCESS_JOB_ENABLED=true"
-      echo "DRILL_ADMIN_USERNAME=admin"
-      # 仅临时隔离栈的一次性管理员口令：随机生成（12 字符，满足登录接口 4-16 位校验）、
-      # 写入测试库后由演练脚本登录，不落日志/证据
-      echo "DRILL_ADMIN_PASSWORD=$(openssl rand -hex 6)"
-    } > "$ENV_FILE"
+    (
+      set -o noclobber
+      {
+        echo "FORAY_CONTAINER_PREFIX=${PROJECT}-"
+        echo "FORAY_DB_NAME=foray_oa"
+        echo "FORAY_DB_USERNAME=foray"
+        echo "FORAY_DB_PASSWORD=$(openssl rand -hex 24)"
+        echo "MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24)"
+        echo "FORAY_REDIS_PASSWORD=$(openssl rand -hex 24)"
+        # 加密口令启动校验要求的 32 位 ASCII 十六进制；同栈恢复/重启复用同一 ENV_FILE，
+        # 不打印、不写日志/证据，清理时随 ENV_FILE 删除
+        echo "FORAY_ENCRYPTOR_PASSWORD=$(openssl rand -hex 16)"
+        echo "FORAY_HTTP_BIND=127.0.0.1"
+        echo "FORAY_HTTP_PORT=18080"
+        echo "FORAY_SERVER_BIND=127.0.0.1"
+        echo "FORAY_SERVER_PORT=48080"
+        echo "FORAY_MYSQL_BIND=127.0.0.1"
+        echo "FORAY_MYSQL_PORT=3307"
+        echo "SPRING_PROFILES_ACTIVE=nas"
+        echo "FORAY_XXL_JOB_ENABLED=false"
+        echo "FORAY_IN_PROCESS_JOB_ENABLED=true"
+        echo "DRILL_ADMIN_USERNAME=admin"
+        # 仅临时隔离栈的一次性管理员口令：随机生成（12 字符，满足登录接口 4-16 位校验）、
+        # 写入测试库后由演练脚本登录，不落日志/证据
+        echo "DRILL_ADMIN_PASSWORD=$(openssl rand -hex 6)"
+      } > "$ENV_FILE"
+    )
     chmod 600 "$ENV_FILE"
     enc_count="$(grep -cE '^FORAY_ENCRYPTOR_PASSWORD=[0-9a-f]{32}$' "$ENV_FILE" || true)"
     if [ "$enc_count" != "1" ]; then
       echo "FORAY_ENCRYPTOR_PASSWORD 必须恰好为一行 32 位 ASCII 十六进制" >&2
       exit 1
     fi
-    docker compose -p "$PROJECT" --env-file "$ENV_FILE" config -q
-    if docker compose -p "$PROJECT" --env-file "$ENV_FILE" up -d --no-build --wait --wait-timeout 600; then
+    if [[ $PROJECT == foray-qa-* ]]; then
+      qa_db create
+      qa_db mysql-start
+      qa_db pin
+    else
+      docker compose -p "$PROJECT" --env-file "$ENV_FILE" config -q
+      if ! docker compose -p "$PROJECT" --env-file "$ENV_FILE" up -d --no-build --wait --wait-timeout 600; then
+        mysql_diagnostic
+        echo 'isolated Compose health failed' >&2
+        exit 1
+      fi
+    fi
+    if [[ $PROJECT == foray-qa-* ]]; then
+      qa_db schema
+    else
       # Fail before QA/release if init scripts were skipped or partially applied.
       # No DDL or re-import here: stage owns UP, QA owns later migration order.
       initialized=$(docker compose -p "$PROJECT" --env-file "$ENV_FILE" exec -T mysql sh -c \
@@ -134,10 +162,10 @@ case "${1:-}" in
           echo 'isolated initialization query failed' >&2; exit 1;
         }
       [[ "$initialized" == 5:4:2 ]] || { mysql_diagnostic; echo 'isolated notification schema incomplete' >&2; exit 1; }
-    else
-      mysql_diagnostic
-      echo 'isolated Compose health failed' >&2
-      exit 1
+    fi
+    if [[ $PROJECT == foray-qa-* ]]; then
+      qa_db app-start
+      qa_db active
     fi
     ;;
   admin)
@@ -296,7 +324,10 @@ PY
     mysql_diagnostic
     ;;
   stack-status)
-    if [[ -f $ENV_FILE ]]; then
+    stack_identity
+    if [[ $PROJECT == foray-qa-* ]]; then
+      qa_db status
+    elif [[ -f $ENV_FILE ]]; then
       mysql_diagnostic
       docker compose -p "$PROJECT" --env-file "$ENV_FILE" ps -a
       for svc in mysql redis server ui; do
@@ -306,9 +337,10 @@ PY
     fi
     ;;
   stop)
-    [[ ${PROJECT:-} =~ ^foray-(qa|verify)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}$ ]]
-    [[ ${ENV_FILE:-} == "$PWD/.env.qa" || ${ENV_FILE:-} == "$PWD/.env.verify" ]]
-    if [[ -f $ENV_FILE && ! -L $ENV_FILE ]]; then
+    stack_identity
+    if [[ $PROJECT == foray-qa-* ]]; then
+      qa_db stop
+    elif [[ -f $ENV_FILE && ! -L $ENV_FILE ]]; then
       docker compose -p "$PROJECT" --env-file "$ENV_FILE" down -v --remove-orphans
       rm -f -- "$ENV_FILE"
     fi

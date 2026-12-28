@@ -21,6 +21,14 @@
 - JAR、dist 及当前镜像 bundle 只走同仓库、同事件/引用、同 SHA/tree、同 run ID/attempt。每个 manifest 包含 producer 参数、工具版本、文件清单/字节数/SHA-256；图片 bundle 包括 tag、镜像 ID 与 revision，QA 和 release 加载后复核。archive 不得跨 PR/批次作为信任输入；运行一次失败后的恢复用 **整轮重跑**，只重跑失败 job 可能因 attempt 不同安全失败。JUnit 的原始 XML 可能含进程系统属性，不上传。只缓存 Maven/npm 下载依赖，不能拿缓存代替任何测试、输出、镜像或 SQL 校验；运行均只拥有 `contents: read`，不持久化 checkout 认证，不读仓库 secrets，不 deploy。保护分支不消费从 fork/其他普通分支传来的制品或 caches；Actions 的 ref 缓存隔离仍适用。
 - 两个独立 Compose job 并行复用同一当前镜像：QA 保留 API/DB、权限冷热、CSV、六尺寸、真实打印及慢刷新，验收索引需匹配 checkout+run+attempt 且严格覆盖现有目录；release 保留备份恢复、迁移幂等、失败回滚、健康检查以及由固定 `bc0a7edbf59844dcb1781e8bf564694d18695193` 源码真实构建的上一版镜像，同版本换标无效。release 成功前逐一校验版本、两个镜像身份、恢复/迁移/回滚记录、两份应为空的恢复 diff 和完成标记。最终健康证据从同轮 Compose 项目枚举全部容器（含停止和未知服务），只采集 ID、项目/服务标签、运行状态和健康状态；`container-health.json` 绑定同一 SHA、run/attempt，必须恰含 `mysql`、`redis`、`server`、`ui` 各一个、四个不同完整 ID，全部 running/healthy。消费时再次校验清单，随后生成逐文件 SHA-256 索引；失败时只尽力收集诊断，不上传原始 inspect 或拿诊断放行。单独 clean lane 验证两个原 Dockerfile 无制品的干净构建和两套 Compose 模板。原业务脚本和 SQL 未弱化；QA 与 drill 分别在不同一次性 hosted VM、不同 project/volume、唯一生成口令和 loopback 地址，每 job 清自己的栈，不使用仓库/真实凭据。手动 QA 保留原独立构建与报告入口。
 
+## QA 附件存储隔离（BR6）
+
+- 主 CI 的 QA job 与旧 `Issue 5 QA` 入口共享 `stack.sh start/stop`。仅 GitHub-hosted 当前 run/attempt 的 `foray-qa-…` / `.env.qa` 启用附件固定；独立 `foray-verify-…` / `.env.verify` 演练不选择 DB 后端。两个入口的触发和原业务断言不变。
+- QA 在固定种子校验前排除同轮名下的现有容器（含停止容器）、卷、网络和环境文件。通过固定 Compose 文件、宿主本地 Docker socket、回环绑定和独立私有 env 创建但不启动服务；只启动 MySQL，确认健康和容器内 TCP 已进入最终实例，再经已验证容器的 MySQL socket 事务切换至唯一 DB master。用合成回环 API origin 替换 DB config 的 domain；不接触原 S3 实际存储，不修改正式种子，不把 master 改回外部。确认通知表和 DB master 后才启动 Java/UI；发票进出场只读验证，不切换或等待客户端缓存。
+- 本轮私有拥有证明只存于 `RUNNER_TEMP`，不上传；清理前再次匹配容器完整 ID、实际卷/网络与 Compose/env 归属。缺失或不匹配不执行销毁。创建不完整且未取得证明时由一次性 hosted VM 回收，不尝试扫除同名资源。
+- Phase3 首次采购凭证检查保留真实 UI multipart、回显、登记和授权下载断言。总体证据还须同时证明同一响应中的正 ID、登记同 ID、HTTP 200 PDF，以及租户/申请/购买/凭证链唯一关联实际 DB config/文件内容；证据不全也失败。证明 CLI 只从 stdin 接收有界十进制关联键，不输出键、文件内容、配置、SQL 或驱动错误。诊断通过不代表已经定位历史上传失败的根因。
+- 本地只跑合成测试；由 Captain 授权的同 SHA/run/attempt hosted 全量 QA 和独立 release 才能提供实际落库和覆盖证据。回退 BR6 用对应 BR6 实现提交的 `git revert`，不得针对仍在线的 QA 栈恢复外部 master。
+
 ## 本地复现与证据边界
 
 从候选隔离树根执行（下列前半段不调用 Docker daemon）：

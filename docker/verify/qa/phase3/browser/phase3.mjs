@@ -582,11 +582,44 @@ export function checkAdvanceSummaryAfterConfirmation(before, after, expectedSumm
     { before: beforeAmount, after: safeAmount(after?.data?.pendingConfirmAmount), expectedSummary: beforeAmount === null ? null : safeAmount(expectedSummary) })
 }
 
-export function checkFirstPurchaseVoucher(voucherIds, registrationHasSameFileId) {
-  // An unavailable observation is not a mismatch. Keep the original payload assertion in both cases.
-  check('首次登记请求体携带实际上传凭证 voucherFileIds', voucherIds.length === 1
-    && Number.isInteger(Number(voucherIds[0])) && registrationHasSameFileId !== false,
-  { voucherCount: voucherIds.length, registrationHasSameFileId })
+const VOUCHER_CHECK = '首次登记请求体携带实际上传凭证 voucherFileIds'
+const ATTACHMENT_DB_HELPER = fileURLToPath(new URL('../../attachment_db.py', import.meta.url))
+const idDecimal = (value) => {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? String(value) : null
+  if (typeof value !== 'string' || !/^[1-9][0-9]{0,18}$/.test(value)) return null
+  return value.length < 19 || value <= '9223372036854775807' ? value : null
+}
+
+export function attachmentDbVerified(stage, ids = [], execute = execFileSync) {
+  if (stage !== 'active' && stage !== 'proof') return false
+  const decimals = ids.map(idDecimal)
+  if (decimals.length !== (stage === 'proof' ? 3 : 0) || decimals.some(id => id === null)) return false
+  // No credentials needed: Python verifies the private Compose lineage and uses
+  // the owned container's own MySQL credentials. Never relay child output/errors.
+  const names = ['PATH', 'HOME', 'GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT', 'GITHUB_RUN_ID',
+    'GITHUB_RUN_ATTEMPT', 'GITHUB_WORKSPACE', 'RUNNER_TEMP', 'PROJECT', 'ENV_FILE',
+    'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE', 'FORAY_CONTAINER_PREFIX', 'FORAY_API_URL', 'FORAY_UI_URL']
+  const env = Object.fromEntries(names.filter(name => name in process.env).map(name => [name, process.env[name]]))
+  try {
+    return execute('python3', ['-B', ATTACHMENT_DB_HELPER, stage], {
+      input: decimals.join(' '), encoding: 'utf8', timeout: 60000, maxBuffer: 1024,
+      env, stdio: ['pipe', 'pipe', 'pipe'],
+    }) === `qa attachment db: ${stage}=ok\n`
+  } catch { return false }
+}
+
+export function checkFirstPurchaseVoucher(voucherIds, diagnostic, app, purchase, verify = attachmentDbVerified) {
+  const voucherCount = Array.isArray(voucherIds) ? voucherIds.length : 0
+  const sameId = diagnostic.registrationHasSameFileId === true
+  const uploaded = diagnostic.correlation === 'single' && diagnostic.businessCode === 0
+    && diagnostic.businessResult === 'success' && diagnostic.fileIdPresent === true
+  const downloaded = diagnostic.downloadRan === true && diagnostic.downloadHttp200 === true && diagnostic.downloadPdfHeader === true
+  const ids = [voucherIds?.[0], app, purchase]
+  const matchingEvidence = voucherCount === 1 && ids.every(id => idDecimal(id) !== null) && sameId && uploaded && downloaded
+  const persistedInDb = matchingEvidence && verify('proof', ids) === true
+  const evidence = { voucherCount, sameId, uploaded, downloaded, persistedInDb }
+  log(`  首次采购凭证落库验证 ${JSON.stringify(evidence)}`)
+  return check(VOUCHER_CHECK, persistedInDb, evidence)
 }
 
 export async function checkPurchaseVoucherDownload(response) {
@@ -624,6 +657,10 @@ async function runFinanceActions() {
   if (!fin || !fin.approved || !fin.paid || !fin.purchaseNo || !fin.payments?.length) {
     check('browserFinance 合成夹具存在（已审批采购/已付款待归还行）', false,
       { approved: Boolean(fin?.approved), paid: Boolean(fin?.paid), purchaseNoPresent: Boolean(fin?.purchaseNo), paymentCount: safeCount(fin?.payments?.length) })
+    return
+  }
+  if (!attachmentDbVerified('active')) {
+    check(VOUCHER_CHECK, false, { isolatedDbMaster: false })
     return
   }
   const approvedId = fin.approved.id
@@ -715,6 +752,7 @@ async function runFinanceActions() {
   let capBody1
   let idem1
   let voucherIds = null
+  let uploadDiag
   try {
     const cap1 = { value: null }
     const off1 = registerCaptureHook(cap1)
@@ -735,11 +773,13 @@ async function runFinanceActions() {
       && Math.abs((capBody1.payments || []).reduce((s, p) => s + Number(p.amount), 0) - 1380) < 0.001,
     { captured: Boolean(capBody1), payments: Array.isArray(capBody1?.payments) ? capBody1.payments.length : null })
     voucherIds = Array.isArray(capBody1?.voucherFileIds) ? capBody1.voucherFileIds : []
-    if (voucherIds.length === 1) {
+    const downloadId = voucherIds.length === 1 ? idDecimal(voucherIds[0]) : null
+    if (downloadId !== null) {
       followup.downloadRan = true
       try {
-        const dl = await fetch(`${API_URL}/admin-api/foray/procurement/attachment/download?id=${voucherIds[0]}`, {
+        const dl = await fetch(`${API_URL}/admin-api/foray/procurement/attachment/download?id=${downloadId}`, {
           headers: { 'tenant-id': '1', Authorization: `Bearer ${tokenApp}` },
+          redirect: 'error', signal: AbortSignal.timeout(20000),
         })
         followup.downloadHttp200 = dl.status === 200
         Object.assign(followup, await checkPurchaseVoucherDownload(dl))
@@ -757,13 +797,14 @@ async function runFinanceActions() {
       networkFailure: snapshots.some((item) => item.networkFailure),
       timedOut: snapshots.some((item) => item.timedOut),
     }
-    const uploadDiag = sanitizeUploadDiagnostic({ ...transport, correlation, uiTimedOut, ...followup })
+    uploadDiag = sanitizeUploadDiagnostic({ ...transport, correlation, uiTimedOut, ...followup })
     for (const item of uploadObservations.values()) item.dispose()
-    if (voucherIds !== null) checkFirstPurchaseVoucher(voucherIds, uploadDiag.registrationHasSameFileId)
     log(`  凭证上传诊断 ${JSON.stringify(uploadDiag)}`)
   }
   const firstData = await apiWait(() => purchaseList(tokenApp, approvedId), (d) => d && Number(d.total) >= 1)
   checkFirstPurchaseLedger(firstData)
+  const purchases = Array.isArray(firstData?.list) ? firstData.list : []
+  checkFirstPurchaseVoucher(voucherIds, uploadDiag, approvedId, purchases.length === 1 ? purchases[0]?.id : null)
   const after1 = await purchaseTotal(tokenApp, approvedId)
   // 同 key 重放：第一次请求已消费 UI 生成的 key，用同一 key 重放必须幂等（成功且不新增）。
   let replaySameKey = null
@@ -1651,6 +1692,9 @@ export function evaluateBrowserGate(allChecks, selected, manifest) {
   for (const s of selected) {
     if (!allChecks.some((c) => c.scenario === s && !c.skipped)) errors.push(`场景 ${s} 零执行`)
   }
+  if (selected.includes('finance-actions') && !allChecks.some(c => c.scenario === 'finance-actions' && c.name === VOUCHER_CHECK && !c.skipped)) {
+    errors.push('首次采购凭证落库/同 ID 下载证据未执行')
+  }
   if (selected.includes('matrix')) {
     const pages = (manifest?.pages || []).map((p) => p.key)
     const vps = (manifest?.viewports || []).map((v) => v.key)
@@ -1771,6 +1815,10 @@ async function main() {
   try {
     const executable = findChrome(process.env.BROWSER_CHROME_BIN)
     if (!executable) throw new Error('找不到 Chrome；设置 BROWSER_CHROME_BIN')
+    // These generated stack secrets are exported by the runner for other QA
+    // tools; Chrome and its children must not inherit them.
+    for (const name of ['MYSQL_ROOT_PASSWORD', 'MYSQL_PWD', 'FORAY_DB_PASSWORD', 'FORAY_REDIS_PASSWORD',
+      'FORAY_ENCRYPTOR_PASSWORD', 'DRILL_ADMIN_PASSWORD']) delete process.env[name]
     chrome = await launchChrome({ executable, headless: HEADLESS, width: 1440, height: 1000 })
     log(`Chrome=${executable} version=${chrome.version}`)
     const { sessionId } = await attachPage(chrome.conn, { width: 1440, height: 1000 })

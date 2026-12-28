@@ -519,8 +519,8 @@ esac
         cmd = ["bash", str(HERE / "stack.sh")]
         env = os.environ | dict(PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], MODE="success", FIXTURE_CALLS=str(calls),
                                 GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", GITHUB_RUN_ID="88", GITHUB_RUN_ATTEMPT="1",
-                                RUNNER_TEMP=str(self.root), GITHUB_ENV=str(self.root / "github-env"), PROJECT="foray-qa-88-1",
-                                ENV_FILE=str(self.root / ".env.qa"))
+                                RUNNER_TEMP=str(self.root), GITHUB_ENV=str(self.root / "github-env"), PROJECT="foray-verify-88-1",
+                                ENV_FILE=str(self.root / ".env.verify"))
         def run(subcmd, **kw):
             return subprocess.run(cmd + [subcmd], cwd=self.root, env=env | kw, capture_output=True)
         for subcmd, inputs in (("database", {"MODE": "health"}), ("database", {"MODE": "init"}), ("start", {"RUNNER_ENVIRONMENT": "self-hosted"}),
@@ -546,13 +546,89 @@ class StackContracts(unittest.TestCase):
         self.calls = self.root / "calls.jsonl"
         self.env = os.environ | dict(PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
             GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", GITHUB_RUN_ID="88", GITHUB_RUN_ATTEMPT="1",
-            RUNNER_TEMP=str(self.root), GITHUB_ENV=str(self.root / "github-env"), PROJECT="foray-qa-88-1",
+            RUNNER_TEMP=str(self.root), GITHUB_WORKSPACE=str(self.root), GITHUB_ENV=str(self.root / "github-env"), PROJECT="foray-qa-88-1",
             ENV_FILE=str(self.root / ".env.qa"), FIXTURE_CALLS=str(self.calls))
         docker = self.bin / "docker"
         docker.write_text("#!" + sys.executable + "\n" + r'''import json, os, sys
 from pathlib import Path
 a=sys.argv[1:]; mode=os.environ.get('MODE','ok')
-with Path(os.environ['FIXTURE_CALLS']).open('a') as f: f.write(json.dumps(a)+'\n')
+# Only fake Docker logs local synthetic calls; production never sees fixture switches.
+fixed = a[:2] == ['--host','unix:///var/run/docker.sock']
+if fixed: a=a[2:]
+with Path('calls.jsonl').open('a') as f: f.write(json.dumps(a)+'\n')
+if fixed:
+    mode=Path('fixture-mode').read_text() if Path('fixture-mode').exists() else 'ok'
+    q=Path('fake-stack.json'); state=json.loads(q.read_text()) if q.exists() else {}
+    project='foray-qa-88-1'; services=dict(zip(('mysql','redis','server','ui'),[c*64 for c in 'abcd']))
+    save=lambda: q.write_text(json.dumps(state))
+    if a[0]=='ps':
+        if state: print('\n'.join(services.values()))
+        elif mode=='old_container': print('1'*64)
+    elif a[:2]==['volume','ls']:
+        if state: print(project+'_mysql-data\n'+project+'_redis-data')
+        elif mode=='old_volume' and 'name=' in a[-1]: print(project+'_mysql-data')
+    elif a[:2]==['network','ls']:
+        if state: print('e'*64)
+    elif a[:2]==['volume','inspect']:
+        name=a[-1].removeprefix(project+'_')
+        print('local|'+project+'|'+name+'|2026-01-01T00:00:00Z|0')
+    elif a[:2]==['network','inspect']:
+        print(project+'_default|'+project+'|default')
+    elif a[0]=='inspect':
+        name=next((key for key, val in services.items() if val==a[-1]), a[-1].removeprefix(project+'-'))
+        running='running' if state['app'] or (state['mysql'] and name=='mysql') else 'created'
+        fmt=a[a.index('--format')+1]
+        if 'working_dir' in fmt:
+            cid=services[name]; mount='volume:'+project+'_mysql-data' if name=='mysql' else ''
+            where=Path.cwd(); owner=project if mode!='wrong_owner' else 'SYNTHETIC_SECRET'
+            print(f'{cid}|/{project}-{name}|{owner}|{name}|{where}|{where}/docker-compose.yml|{running}|{mount}')
+        elif '.Health' in fmt:
+            print(running+'|'+('healthy' if mode!='unhealthy' else 'unhealthy'))
+        else: print(running)
+    elif a[0]=='compose':
+        if 'create' in a:
+            assert state=={}
+            assert Path('.env.qa').stat().st_mode & 0o777 == 0o600
+            state.update(mysql=False,app=False,pinned=False); save()
+        elif 'up' in a:
+            assert '--no-recreate' in a
+            if mode=='health_failure': sys.exit(9)
+            if a[-1]=='mysql': state['mysql']=True
+            else:
+                assert state['mysql'] and state['pinned']
+                state['app']=True
+            save()
+        elif 'down' in a:
+            q.unlink()
+        else: raise AssertionError(a)
+    elif a[0]=='exec':
+        assert a[2]==services['mysql'] and state['mysql']
+        sql=sys.stdin.read()
+        with Path('sql-steps').open('a') as f: f.write(sql.splitlines()[0]+'\n')
+        if 'SELECT DATABASE()' in sql and 'START TRANSACTION' not in sql:
+            assert '--protocol=TCP' in a
+            print('foray_oa\t1' if mode!='wrong_db' else 'wrong_db\t1')
+        elif 'START TRANSACTION' in sql:
+            assert '--protocol=socket' in a and not state['app']
+            assert 'WHERE @qa_valid=1 AND id=22' in sql and 'COMMIT;' in sql
+            if mode=='pin_error': print('SYNTHETIC_SECRET',file=sys.stderr); sys.exit(7)
+            state['pinned']=mode not in ('seed_bad','seed_multiple','seed_missing')
+            save(); print(int(state['pinned']))
+        elif 'CONCAT_WS' in sql:
+            assert 'foray_notify_event' in sql and 'system_notify_message' in sql
+            if mode=='query_failure': print('SYNTHETIC_SECRET',file=sys.stderr); sys.exit(7)
+            print({'missing_tables':'4:4:2','missing_columns':'5:3:2','missing_index':'5:4:1','malformed_result':'SYNTHETIC_SECRET'}.get(mode,'5:4:2'))
+        elif sql.startswith('WITH voucher AS'):
+            assert 'v.id=108 AND p.id=210 AND v.application_id=304' in sql
+            assert 'c.config_id=m.config_id AND BINARY c.path=BINARY m.path' in sql
+            assert 'COUNT(*)=1' in sql and 'm.config_id=4' in sql and "LEFT(c.content,5)=X'255044462D'" in sql
+            print('1' if mode=='ok' else '0')
+        else:
+            assert 'infra_file_config' in sql and 'SUM(CASE WHEN master=' in sql
+            print(int(state['pinned'] and mode!='active_drift'))
+    else: raise AssertionError(a)
+    sys.exit()
+
 if a==['image','inspect','foray-oa-server:local','foray-oa-ui:local']:
     revision=os.environ['GITHUB_SHA']
     images=[{'Id':'sha256:'+digit*64,'RepoTags':[tag],
@@ -606,7 +682,7 @@ else: raise AssertionError(a)
 ''')
         docker.chmod(0o700)
         # Run the unchanged mainline staging implementation and actual UP sources.
-        for relative in ['docker/verify/qa/api/oa_migrations.py', 'sql/mysql/oa-10-up.sql',
+        for relative in ['docker-compose.yml', 'docker/verify/qa/attachment_db.py', 'docker/verify/qa/api/oa_migrations.py', 'sql/mysql/oa-10-up.sql',
                          'sql/mysql/oa-15-up.sql', 'sql/mysql/oa-18-up.sql',
                          'yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql/oa11a-up.sql']:
             out=self.root/relative
@@ -616,11 +692,12 @@ else: raise AssertionError(a)
         fetch=self.root/'docker/fetch-platform-schema.sh'
         fetch.write_text('exit 0\n')
 
-    def run_stack(self, command, mode='ok', project='qa'):
+    def run_stack(self, command, mode='ok', project='qa', overrides=None):
         project=f'foray-{project}-88-1'
         env=self.env | dict(MODE=mode, PROJECT=project, ENV_FILE=str(self.root/('.env.qa' if '-qa-' in project else '.env.verify')))
+        (self.root/'fixture-mode').write_text(mode)
         return subprocess.run(['bash','-c','umask 077; exec bash "$1" "$2"','fixture',str(HERE/'stack.sh'),command],
-                              cwd=self.root, env=env, capture_output=True, text=True)
+                              cwd=self.root, env=env | (overrides or {}), capture_output=True, text=True)
 
     def test_mainline_stage_umask_difference_and_existing_file_rejected(self):
         command = [sys.executable, '-B', 'docker/verify/qa/api/oa_migrations.py', 'stage']
@@ -637,7 +714,7 @@ else: raise AssertionError(a)
         # Existing stage material must fail, not overwrite or start a stack.
         staged=self.root/'docker/mysql/init/zz-qa-10.sql'
         staged.write_text('protected fixture')
-        result=self.run_stack('start')
+        result=self.run_stack('start',project='verify')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(staged.read_text(), 'protected fixture')
         self.assertFalse(self.calls.exists())
@@ -693,10 +770,77 @@ else: raise AssertionError(a)
                         staged.unlink()  # only this test's TemporaryDirectory fixture
                     env_file=self.root/('.env.qa' if project=='qa' else '.env.verify')
                     self.assertEqual(stat.S_IMODE(env_file.stat().st_mode),0o600)
-                    env_file.unlink()
+                    if project=='qa' and (self.root/'foray-qa-88-1.json').exists():
+                        self.assertEqual(self.run_stack('stop').returncode, 0)
+                    else:
+                        env_file.unlink()
         calls=[json.loads(x) for x in self.calls.read_text().splitlines()]
         self.assertTrue(any('up' in x for x in calls))
         self.assertFalse(any('logs' in x for x in calls))
+
+    def test_qa_uses_mysql_only_before_application_start(self):
+        result = self.run_stack('start')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        starts = [args for args in calls if 'up' in args]
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(starts[0][-1], 'mysql')
+        self.assertEqual([s for s in (self.root/'sql-steps').read_text().splitlines()
+                          if s.startswith(('SELECT DATABASE()', 'START TRANSACTION;'))],
+                         ['SELECT DATABASE(), 1;', 'START TRANSACTION;', 'SELECT DATABASE(), 1;',
+                          'SELECT DATABASE(), 1;', 'SELECT DATABASE(), 1;'])
+
+    def test_qa_context_and_preexisting_objects_block_before_creation(self):
+        for mode, env in [('old_volume', {}), ('old_container', {}), ('ok', {'GITHUB_ACTIONS':'false'}),
+                          ('ok', {'GITHUB_WORKSPACE':'/wrong'}), ('ok', {'GITHUB_RUN_ATTEMPT':'2'}),
+                          ('ok', {'ENV_FILE':str(self.root/'.env.verify')}),
+                          ('ok', {'FORAY_SERVER_BIND':'0.0.0.0'}), ('ok', {'FORAY_API_URL':'http://127.0.0.1:48080/path'}),
+                          ('ok', {'COMPOSE_PROJECT_NAME':'wrong'}), ('ok', {'COMPOSE_FILE':'/wrong'}),
+                          ('ok', {'DOCKER_HOST':'tcp://bad.invalid'})]:
+            with self.subTest(mode=mode, env=env):
+                result=self.run_stack('start', mode, overrides=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.run_stack('stop', mode).returncode, 0)
+                self.assertFalse((self.root/'.env.qa').exists())
+                self.assertFalse((self.root/'fake-stack.json').exists())
+        self.assertNotIn('"down"', self.calls.read_text())
+        protected=self.root/'protected'
+        protected.write_text('fixture')
+        (self.root/'.env.qa').symlink_to(protected)
+        self.assertNotEqual(self.run_stack('start').returncode,0)
+        self.assertNotEqual(self.run_stack('stop').returncode,0)
+        self.assertEqual(protected.read_text(),'fixture')
+
+    def test_qa_rejects_invalid_seed_and_never_starts_app_on_failure(self):
+        for mode in ('wrong_db','unhealthy','seed_bad','seed_multiple','seed_missing','pin_error','active_drift'):
+            with self.subTest(mode=mode):
+                result=self.run_stack('start',mode)
+                self.assertNotEqual(result.returncode,0)
+                self.assertNotIn('SYNTHETIC_SECRET',result.stdout+result.stderr)
+                self.assertFalse(json.loads((self.root/'fake-stack.json').read_text())['app'])
+                self.assertEqual(self.run_stack('stop').returncode,0)
+                for staged in (self.root/'docker/mysql/init').glob('zz-qa-*.sql'):
+                    staged.unlink()
+
+    def test_qa_requires_same_owned_stack_and_strict_read_only_proof(self):
+        self.assertEqual(self.run_stack('start').returncode,0)
+        def proof(mode, args):
+            (self.root/'fixture-mode').write_text(mode)
+            return subprocess.run([sys.executable, '-B', 'docker/verify/qa/attachment_db.py', 'proof'],
+                                  cwd=self.root, env=self.env | {'MODE':mode}, input=args,
+                                  capture_output=True, text=True)
+        for mode, args, passed in [('ok','108 304 210',True), ('wrong_row','108 304 210',False),
+                                   ('missing_row','108 304 210',False), ('wrong_pdf','108 304 210',False),
+                                   ('wrong_owner','108 304 210',False), ('active_drift','108 304 210',False),
+                                   ('ok','1; SYNTHETIC_SECRET 304 210',False), ('ok','9223372036854775808 304 210',False)]:
+            with self.subTest(mode=mode):
+                result=proof(mode,args)
+                self.assertEqual(result.returncode==0,passed,result.stderr)
+                self.assertNotIn('SYNTHETIC_SECRET',result.stdout+result.stderr)
+        self.assertNotEqual(self.run_stack('stop','wrong_owner').returncode,0)
+        self.assertTrue((self.root/'fake-stack.json').exists())
+        self.assertEqual(self.run_stack('stop').returncode,0)
+        self.assertFalse((self.root/'fake-stack.json').exists())
 
     def test_diagnostic_allowlist_does_not_leak_unknown_values(self):
         for mode in ('ok','diagnostic_invalid'):
