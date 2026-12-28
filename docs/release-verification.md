@@ -216,7 +216,7 @@ volumes:
   restore-db:
 ```
 
-替换专用路径和项目名，在同一 Bash 会话定义函数并预置；失败停止，不改用已有卷。连接源库前先完成上节隔离和归属核对。
+替换专用路径和项目名，在同一专用 Bash 会话定义函数并预置；失败停止，不改用已有卷。即使在 `if` 或 `||` 中调用，任一预检失败也必须在启动前返回非零，不能只依赖 `set -e`。连接源库前先完成上节隔离和归属核对。
 
 ```bash
 restore_project=foray-verify-restore-example
@@ -232,11 +232,11 @@ resolve_mysql_id() (
   shift
   test "$#" -ge 4 && test "$1" = docker && test "$2" = --context &&
     test "$3" = "$drill_context" && test "$4" = compose || exit 1
-  project=$("$@" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
+  project=$("$@" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])') || exit 1
   test -n "$expected" && test "$project" = "$expected" || exit 1
-  id=$("$@" ps -a --no-trunc -q mysql)
+  id=$("$@" ps -a --no-trunc -q mysql) || exit 1
   [[ $id =~ ^[a-f0-9]{64}$ ]] || { echo '拒绝：MySQL 容器 ID 缺失或不唯一' >&2; exit 1; }
-  identity=$("${runtime_docker[@]}" inspect --type container --format '{{.Id}} {{.State.Status}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' "$id")
+  identity=$("${runtime_docker[@]}" inspect --type container --format '{{.Id}} {{.State.Status}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' "$id") || exit 1
   test "$identity" = "$id running $expected mysql" || exit 1
   printf '%s\n' "$id"
 )
@@ -288,12 +288,14 @@ if (m.get("name") != sys.argv[1] or set(services) != {"mysql"}
 
 prepare_restore() (
   set -euo pipefail
-  test "$source_project" != "$restore_project"
-  check_restore_model
-  existing=$("${runtime_docker[@]}" ps -aq --filter "label=com.docker.compose.project=$restore_project")
-  test -z "$existing"
-  volumes=$("${runtime_docker[@]}" volume ls --format '{{.Name}}')
-  while IFS= read -r name; do test "$name" != "$restore_volume"; done <<< "$volumes"
+  test "$source_project" != "$restore_project" || exit 1
+  check_restore_model || exit 1
+  existing=$("${runtime_docker[@]}" ps -aq --filter "label=com.docker.compose.project=$restore_project") || exit 1
+  test -z "$existing" || exit 1
+  volumes=$("${runtime_docker[@]}" volume ls --format '{{.Name}}') || exit 1
+  while IFS= read -r name; do
+    test "$name" != "$restore_volume" || exit 1
+  done <<< "$volumes"
   "${restore_compose[@]}" up -d mysql
 )
 
@@ -302,11 +304,11 @@ prepare_from_source() {
   id=$(resolve_mysql_id "$source_project" "${source_compose[@]}") || return 1
   defaults=$(schema_defaults "$id") || return 1
   IFS=$'\t' read -r restore_charset restore_collation <<< "$defaults" || return 1
-  export restore_charset restore_collation
-  prepare_restore
+  export restore_charset restore_collation || return 1
+  prepare_restore || return 1
 }
 
-prepare_from_source  # 失败就停；不重新使用已存在的项目/卷
+prepare_from_source || exit 1  # 失败就停；不重新使用已存在的项目/卷
 ```
 
 仅在 MySQL 启动完成后继续。不导入业务 initdb，不自动删卷；在一个独占窗口内停相关写入与消费者，不并发更换文件、容器、卷或库。核对源/目标提交、已应用迁移、表结构、关键授权、密钥兼容及 BPM 在途任务；保留旧镜像 ID/digest，配置和密钥另行受控保管。
@@ -318,16 +320,16 @@ prepare_from_source  # 失败就停；不重新使用已存在的项目/卷
 ```bash
 inspect_restore_pair() (
   set -euo pipefail
-  test "$source_project" != "$restore_project"
-  check_restore_model
+  test "$source_project" != "$restore_project" || exit 1
+  check_restore_model || exit 1
   local sid rid src dst vol data_source source_volume sv rendered_source
-  sid=$(resolve_mysql_id "$source_project" "${source_compose[@]}")
-  rid=$(resolve_mysql_id "$restore_project" "${restore_compose[@]}")
+  sid=$(resolve_mysql_id "$source_project" "${source_compose[@]}") || exit 1
+  rid=$(resolve_mysql_id "$restore_project" "${restore_compose[@]}") || exit 1
   test "$sid" != "$rid" || { echo '拒绝：两端指向同一容器' >&2; exit 1; }
   local -a dc=(docker --context "$drill_context")
-  src=$("${dc[@]}" inspect --type container --format '{{json .}}' "$sid")
-  dst=$("${dc[@]}" inspect --type container --format '{{json .}}' "$rid")
-  vol=$("${dc[@]}" volume inspect --format '{{json .}}' "$restore_volume")
+  src=$("${dc[@]}" inspect --type container --format '{{json .}}' "$sid") || exit 1
+  dst=$("${dc[@]}" inspect --type container --format '{{json .}}' "$rid") || exit 1
+  vol=$("${dc[@]}" volume inspect --format '{{json .}}' "$restore_volume") || exit 1
   # 完整 inspect 可能含环境变量，只在子进程内解析，不打印、不打开 set -x。
   data_source=$(printf '%s\n' "$src" | python3 -c '
 import json, sys
@@ -340,11 +342,11 @@ elif m[0].get("Type") == "bind":
     print("bind")
 else:
     sys.exit("拒绝：源数据挂载类型或名称不明")
-')
+') || exit 1
   sv=null
   if [[ $data_source = volume:* ]]; then
     source_volume=${data_source#volume:}
-    sv=$("${dc[@]}" volume inspect --format '{{json .}}' "$source_volume")
+    sv=$("${dc[@]}" volume inspect --format '{{json .}}' "$source_volume") || exit 1
   fi
   rendered_source=$("${source_compose[@]}" config --format json | python3 -c '
 import json, sys
@@ -355,7 +357,7 @@ if len(a) != 1:
 a = a[0]
 name = m["volumes"][a["source"]]["name"] if a["type"] == "volume" else a["source"]
 print(json.dumps([a["type"], name]))
-')
+') || exit 1
   printf '%s\n' "$src" "$dst" "$sv" "$vol" "$rendered_source" | python3 -c '
 import json, os, sys
 src, dst, sv, vol, rendered = (json.loads(line) for line in sys.stdin)
@@ -393,7 +395,7 @@ require((a["Type"] == "volume" and rendered == ["volume", a.get("Name")])
         or (a["Type"] == "bind" and rendered[0] == "bind" and os.path.isabs(rendered[1])
             and os.path.realpath(rendered[1]) == x), "源容器数据挂载与实际源模型不符")
 require(a.get("Name") != vn and os.path.commonpath([x, y]) not in {x, y}, "源与恢复数据挂载重叠")
-' "$source_project" "$restore_project" "$sid" "$rid" "$restore_volume"
+' "$source_project" "$restore_project" "$sid" "$rid" "$restore_volume" || exit 1
   printf '%s %s\n' "$sid" "$rid"
 )
 ```
@@ -404,16 +406,16 @@ require(a.get("Name") != vn and os.path.commonpath([x, y]) not in {x, y}, "源�
 (
   set -euo pipefail
   umask 077
-  pair=$(inspect_restore_pair)
-  read -r source_mysql _ <<< "$pair"
-  defaults=$(schema_defaults "$source_mysql")
-  backup_dir=$(mktemp -d)
+  pair=$(inspect_restore_pair) || exit 1
+  read -r source_mysql _ <<< "$pair" || exit 1
+  defaults=$(schema_defaults "$source_mysql") || exit 1
+  backup_dir=$(mktemp -d) || exit 1
   dump="$backup_dir/foray_oa.sql.gz"
-  "${runtime_docker[@]}" exec "$source_mysql" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --no-defaults --protocol=socket --default-character-set=utf8mb4 -uroot --single-transaction --routines --triggers --set-gtid-purged=OFF foray_oa' | gzip > "$dump"
-  test "$(schema_defaults "$source_mysql")" = "$defaults"
-  gzip -t -- "$dump"
-  digest=$(sha256sum -- "$dump")
-  printf 'foray-recovery-v1\tforay_oa\t%s\t%s\t%s\n' "$source_mysql" "$defaults" "${digest%% *}" > "$backup_dir/manifest.tsv"
+  "${runtime_docker[@]}" exec "$source_mysql" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --no-defaults --protocol=socket --default-character-set=utf8mb4 -uroot --single-transaction --routines --triggers --set-gtid-purged=OFF foray_oa' | gzip > "$dump" || exit 1
+  test "$(schema_defaults "$source_mysql")" = "$defaults" || exit 1
+  gzip -t -- "$dump" || exit 1
+  digest=$(sha256sum -- "$dump") || exit 1
+  printf 'foray-recovery-v1\tforay_oa\t%s\t%s\t%s\n' "$source_mysql" "$defaults" "${digest%% *}" > "$backup_dir/manifest.tsv" || exit 1
   sha256sum -- "$backup_dir/manifest.tsv"  # 另存到可信记录，恢复时作 approved_manifest_sha256
 )
 ```
@@ -438,9 +440,9 @@ restore_inputs() {
 gated_restore() (
   set -euo pipefail
   local pair source_mysql restore_mysql defaults inventory
-  pair=$(inspect_restore_pair)
-  read -r source_mysql restore_mysql <<< "$pair"
-  defaults=$(schema_defaults "$source_mysql")
+  pair=$(inspect_restore_pair) || exit 1
+  read -r source_mysql restore_mysql <<< "$pair" || exit 1
+  defaults=$(schema_defaults "$source_mysql") || exit 1
   restore_inputs "$source_mysql" "$defaults" || { echo '拒绝：备份来源、元数据或摘要不符' >&2; exit 1; }
   test "$(schema_defaults "$restore_mysql")" = "$defaults" || { echo '拒绝：恢复库默认值不符' >&2; exit 1; }
   inventory=$(mysql_at "$restore_mysql" -NB foray_oa -e "SELECT CONCAT_WS(':',
@@ -448,13 +450,13 @@ gated_restore() (
     (SELECT COUNT(*) FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA='foray_oa'),
     (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE BINARY ROUTINE_SCHEMA='foray_oa'),
     (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE BINARY TRIGGER_SCHEMA='foray_oa'),
-    (SELECT COUNT(*) FROM information_schema.EVENTS WHERE BINARY EVENT_SCHEMA='foray_oa'));")
+    (SELECT COUNT(*) FROM information_schema.EVENTS WHERE BINARY EVENT_SCHEMA='foray_oa'));") || exit 1
   test "$inventory" = 1:0:0:0:0 || { echo '拒绝：恢复库非空或身份不明' >&2; exit 1; }
-  gzip -dc -- "$approved_bundle/foray_oa.sql.gz" | mysql_at "$restore_mysql" --binary-mode foray_oa
+  gzip -dc -- "$approved_bundle/foray_oa.sql.gz" | mysql_at "$restore_mysql" --binary-mode foray_oa || exit 1
   test "$(schema_defaults "$restore_mysql")" = "$defaults" || { echo '失败：恢复后库默认值改变' >&2; exit 1; }
 )
 
-gated_restore  # 必须成功；失败保留证据，不继续 UP
+gated_restore || exit 1  # 必须成功；失败保留证据，不继续 UP
 ```
 
 恢复后还要比较表/列/索引、关键行数和指纹、中文、金额及 BPM 历史。业务 dump 不含系统账号及权限；按另行保管的授权快照及受控原密钥核验账号、权限和密文。
@@ -466,13 +468,13 @@ gated_restore  # 必须成功；失败保留证据，不继续 UP
 ```bash
 (
   set -euo pipefail
-  test -s "${approved_up_file:?指定已审核且不含 DOWN 的 UP 文件}"
-  pair=$(inspect_restore_pair)
-  read -r source_mysql restore_mysql <<< "$pair"
-  defaults=$(schema_defaults "$source_mysql")
-  restore_inputs "$source_mysql" "$defaults"
-  test "$(schema_defaults "$restore_mysql")" = "$defaults"
-  mysql_at "$restore_mysql" --binary-mode foray_oa < "$approved_up_file"
+  test -s "${approved_up_file:?指定已审核且不含 DOWN 的 UP 文件}" || exit 1
+  pair=$(inspect_restore_pair) || exit 1
+  read -r source_mysql restore_mysql <<< "$pair" || exit 1
+  defaults=$(schema_defaults "$source_mysql") || exit 1
+  restore_inputs "$source_mysql" "$defaults" || exit 1
+  test "$(schema_defaults "$restore_mysql")" = "$defaults" || exit 1
+  mysql_at "$restore_mysql" --binary-mode foray_oa < "$approved_up_file" || exit 1
   test "$(schema_defaults "$restore_mysql")" = "$defaults"
 )
 ```
