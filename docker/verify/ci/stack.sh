@@ -228,14 +228,28 @@ IMAGES
     python3 - <<'PY'
 import json, os, re, subprocess
 refs = ["foray-oa-server:local", "foray-oa-ui:local"]
-images = json.loads(subprocess.check_output(["docker", "image", "inspect", *refs]))
-assert len(images) == len(refs)
-records = {}
+sha = os.environ.get("GITHUB_SHA", "")
+if not re.fullmatch(r"[a-f0-9]{40}", sha) or sha == "0" * 40:
+    raise SystemExit("invalid checkout SHA for current image identity")
+try:
+    images = json.loads(subprocess.check_output(["docker", "image", "inspect", *refs], stderr=subprocess.DEVNULL))
+except (OSError, subprocess.CalledProcessError, ValueError):
+    raise SystemExit("current image inspection failed") from None
+if not isinstance(images, list) or len(images) != len(refs):
+    raise SystemExit("unexpected current image count")
+records, ids = {}, set()
 for name, image in zip(refs, images, strict=True):
-    revision = image["Config"]["Labels"]["org.opencontainers.image.revision"]
-    assert revision == os.environ["GITHUB_SHA"] and name in image["RepoTags"]
-    assert re.fullmatch(r"sha256:[a-f0-9]{64}", image["Id"])
-    records[name] = {"id": image["Id"], "revision": revision}
+    try:
+        revision = image["Config"]["Labels"]["org.opencontainers.image.revision"]
+        tags, ident = image["RepoTags"], image["Id"]
+    except (KeyError, TypeError):
+        raise SystemExit(f"missing current image identity: {name}") from None
+    if revision != sha or not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags) or name not in tags:
+        raise SystemExit(f"current image revision or tag mismatch: {name}")
+    if not isinstance(ident, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", ident) or ident in ids:
+        raise SystemExit(f"invalid or duplicate current image ID: {name}")
+    ids.add(ident)
+    records[name] = {"id": ident, "revision": revision}
 print(json.dumps(records, sort_keys=True))
 PY
     ;;

@@ -394,7 +394,24 @@ class StackContracts(unittest.TestCase):
 from pathlib import Path
 a=sys.argv[1:]; mode=os.environ.get('MODE','ok')
 with Path(os.environ['FIXTURE_CALLS']).open('a') as f: f.write(json.dumps(a)+'\n')
-if a[:2]==['image','inspect']:
+if a==['image','inspect','foray-oa-server:local','foray-oa-ui:local']:
+    revision=os.environ['GITHUB_SHA']
+    images=[{'Id':'sha256:'+digit*64,'RepoTags':[tag],
+             'Config':{'Labels':{'org.opencontainers.image.revision':revision}}}
+            for tag,digit in zip(a[2:],('a','b'))]
+    # Corrupt the second item so tests also rule out partial stdout.
+    if mode=='bad_revision': images[1]['Config']['Labels']['org.opencontainers.image.revision']='SYNTHETIC_SECRET'
+    if mode=='missing_tag': images[1]['RepoTags']=['other:local']
+    if mode=='string_tag': images[1]['RepoTags']=a[-1]
+    if mode=='bad_id': images[1]['Id']='SYNTHETIC_SECRET'
+    if mode=='duplicate_id': images[1]['Id']=images[0]['Id']
+    if mode=='missing_field': del images[1]['Config']
+    if mode=='too_few': images.pop()
+    if mode=='too_many': images.append(images[0])
+    if mode=='malformed': print('SYNTHETIC_SECRET'); sys.exit()
+    if mode=='inspect_failure': print('SYNTHETIC_SECRET',file=sys.stderr); sys.exit(8)
+    print(json.dumps(images))
+elif a[:2]==['image','inspect']:
     fmt=a[a.index('--format')+1]
     assert '(index .Config "Cmd")' in fmt and '.Config.Cmd' not in fmt
     server=a[-1]=='foray-oa:verify'
@@ -478,6 +495,26 @@ else: raise AssertionError(a)
                         result=self.run_stack('source-images',mode)
                         self.assertEqual(result.returncode==0,mode in ('ok','empty_cmd'),mode)
                         self.assertNotIn('SYNTHETIC_SECRET',result.stdout+result.stderr)
+
+    def test_image_ids_reject_invalid_metadata_in_both_python_modes(self):
+        expected = {tag: {'id': 'sha256:'+digit*64, 'revision': SHA}
+                    for tag, digit in [('foray-oa-server:local', 'a'), ('foray-oa-ui:local', 'b')]}
+        for optimized in ('', '1'):
+            with patch.dict(self.env, PYTHONOPTIMIZE=optimized, GITHUB_SHA=SHA):
+                result = self.run_stack('image-ids')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), expected)
+                for mode in ('bad_revision', 'missing_tag', 'string_tag', 'bad_id', 'duplicate_id',
+                             'missing_field', 'too_few', 'too_many', 'malformed', 'inspect_failure'):
+                    with self.subTest(optimized=optimized, mode=mode):
+                        result = self.run_stack('image-ids', mode)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, '')
+                        self.assertNotIn('SYNTHETIC_SECRET', result.stderr)
+                with patch.dict(self.env, GITHUB_SHA='invalid'):
+                    result = self.run_stack('image-ids')
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, '')
 
     def test_private_umask_public_up_and_fail_closed_schema(self):
         for project in ('qa','verify'):
