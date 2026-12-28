@@ -18,6 +18,7 @@ import { join, resolve } from 'node:path'
 import { attachPage, findChrome, launchChrome } from '../../browser/lib/cdp.mjs'
 import { Page, redact, sleep } from '../../browser/lib/page.mjs'
 import { NetControl } from '../../browser/lib/net.mjs'
+import { observeUploadRequest, sanitizeUploadDiagnostic } from './upload-diagnostic.mjs'
 
 const UI_URL = (process.env.FORAY_UI_URL || 'http://127.0.0.1:18080').replace(/\/+$/, '')
 const EVIDENCE_DIR = resolve(process.env.QA_EVIDENCE_DIR || 'artifacts/qa/phase3/browser')
@@ -578,13 +579,19 @@ async function runFinanceActions() {
   mkdirSync(voucherDir, { recursive: true })
   const voucherPath = join(voucherDir, 'qa7-voucher.pdf')
   writeFileSync(voucherPath, '%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\nQA7 synthetic voucher\n')
+  await page.conn.send('Network.enable', {}, page.sessionId)
   const upCap = { value: null }
+  const uploadObservations = new Map()
   const offU = net.hook(
     (url, method) => method === 'POST' && url.includes('/foray/procurement/attachment/upload'),
     (url, method, paused) => {
       const headers = paused.request?.headers || {}
       const ct = Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || ''
       upCap.value = { contentType: ct, postData: paused.request?.postData || '' }
+      if (paused.networkId && !uploadObservations.has(paused.networkId)) {
+        const startedAt = Date.now()
+        uploadObservations.set(paused.networkId, observeUploadRequest(page.conn, page.sessionId, paused.networkId, startedAt))
+      }
       return { continue: true }
     },
   )
@@ -593,10 +600,29 @@ async function runFinanceActions() {
     await setFileInput('purchase-voucher-file', voucherPath)
     await page.waitFor(`document.body.innerText.includes('qa7-voucher.pdf')`, { timeout: 20000, label: '凭证上传并回显文件名' })
   } catch (e) { uploadErr = e instanceof Error ? e.message : String(e) } finally { offU() }
+  let uploadDiag = { observed: false, durationMs: null, httpStatus: null, networkFailure: false, timedOut: false, businessResult: 'unobserved', fileIdPresent: null }
+  try {
+    const snapshots = [...uploadObservations.values()].map((item) => item.snapshot())
+    if (snapshots.length === 1) {
+      uploadDiag = snapshots[0]
+      if (uploadErr && !uploadDiag.observed) {
+        uploadObservations.values().next().value.markUiTimedOut()
+        uploadDiag = uploadObservations.values().next().value.snapshot()
+      }
+    } else if (snapshots.length > 1) {
+      uploadDiag = sanitizeUploadDiagnostic({ ...uploadDiag, observed: snapshots.some((item) => item.observed), networkFailure: snapshots.some((item) => item.networkFailure), timedOut: snapshots.some((item) => item.timedOut), businessResult: 'failure' })
+    }
+  } catch {
+    // Diagnostics are supplementary and must not mask the original upload assertion.
+  } finally {
+    for (const item of uploadObservations.values()) item.dispose()
+  }
+  uploadDiag = sanitizeUploadDiagnostic(uploadDiag)
   check('凭证以 multipart 上传成功并回显（qa7-voucher.pdf）', !uploadErr
     && String(upCap.value?.contentType || '').startsWith('multipart/form-data')
     && String(upCap.value?.postData || '').includes('qa7-voucher.pdf'),
     { err: uploadErr, contentType: upCap.value?.contentType, postDataBytes: String(upCap.value?.postData || '').length })
+  log(`  凭证上传诊断 ${JSON.stringify(uploadDiag)}`)
   const cap1 = { value: null }
   const off1 = registerCaptureHook(cap1)
   let submitErr1 = null
