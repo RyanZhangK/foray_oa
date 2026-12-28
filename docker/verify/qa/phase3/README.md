@@ -1,6 +1,6 @@
 # Phase3 验收脚本（Issue #7）
 
-仅用于隔离 QA 栈（`foray-qa*` / `foray-verify*` 项目 + QA env），全部合成数据；不写生产、不打印凭据、不提交本地证据。
+真实运行仅限 GitHub-hosted 当前 run/attempt 创建并验证的 `foray-qa-<run>-<attempt>` 栈（`.env.qa` + 所有权记录 + DB-only 附件配置）；全部使用合成数据，不写生产、不打印凭据、不提交本地证据。
 
 ## 入口
 
@@ -13,12 +13,13 @@ if [[ ${QA_PHASE3:-false} == true ]]; then
 fi
 ```
 
-`QA_PHASE3=true` 仅对 `verify/issue-7-*` 启用；`EVIDENCE_DIR` 为 `artifacts/qa`。本地预检：
+新 full QA Workflow 显式启用 `QA_PHASE3=true`；旧入口仍只在 `verify/issue-7-*` 启用。`EVIDENCE_DIR` 为 `artifacts/qa`。
+真实 QA 入口、Phase3 入口与浏览器入口会在业务 SQL、HTTP、Chrome 之前验证本轮拥有的容器及三个固定回环端口；不可使用其它本地栈或伪造 runner 标识。
+本地只支持不访问真实栈的合成预检：
 
 ```bash
-FORAY_UI_URL=http://127.0.0.1:18080 QA_API_BASE=http://127.0.0.1:48080/admin-api \
-QA_EVIDENCE_DIR=.dsh-tmp/phase3/qa/run-$(date +%H%M%S)/phase3 \
-bash docker/verify/qa/phase3/run.sh
+python3 -B docker/verify/qa/phase3/selftest.py
+node --test docker/verify/qa/phase3/browser/upload-diagnostic.test.mjs
 ```
 
 ## 组成与顺序
@@ -39,7 +40,7 @@ CI：`artifacts/qa/phase3/**`（白名单：json/log/md/png/pdf，排除 env/凭
 
 ## 已知边界
 
-- 本机无 docker daemon；全栈只能在 hosted runner 或 CI 隔离栈执行。
+- 本地不运行真实 Phase3 栈；合成预检不会连接 DB、API、UI 或 Docker daemon。
 - 60s 低频刷新在 `QA_REFRESH_SLOW=1` 时等待 61s；隐藏/午夜/请求中二次变更由 t12 专项复核（浏览器报告标 skipped，不计通过）。
 - 页面定位优先 `data-*`/角色文本回退；缺实现/缺 data 属性会以失败记录，不静默跳过。
 - 9106 持 25750/25751 仍不得确认/作废应退返还（Captain 纠偏）；9106+25730 登记/指定 403；9104=25701 且保留 week:query；`/heatmap/members` 无参、排序 deptId asc(null 最后), userId asc。

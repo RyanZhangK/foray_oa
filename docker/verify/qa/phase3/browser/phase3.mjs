@@ -4,10 +4,7 @@
  * 零 npm 依赖：沿用 docker/verify/qa/browser/lib 的 CDP pipe 封装（非 Playwright），
  * 真实 /login 表单登录；只做只读 DOM/网络拦截，不改库、不改产品实现。
  *
- * 用法（仓库根，QA 隔离栈已启动）：
- *   FORAY_UI_URL=http://127.0.0.1:18080 FORAY_API_URL=http://127.0.0.1:48080 \
- *   QA_EVIDENCE_DIR=artifacts/qa/phase3/browser \
- *   node docker/verify/qa/phase3/browser/phase3.mjs --scenarios=full
+ * 真实入口仅限本轮 github-hosted QA 栈；本地使用 --gate-self-test。
  * 场景：full|matrix|states|finance-ui|finance-actions|attendance-ui|workbench|workbench-actions|print|a11y|refresh
  * workbench-actions 会通过真实接口修改 QA7 合成夹具；重跑前须重新准备夹具。
  * 退出码：0 通过；1 断言失败；2 环境未就绪。
@@ -1805,6 +1802,16 @@ async function gateSelfTest() {
 }
 
 async function main() {
+  // Direct Node invocation is also an entrypoint; never probe HTTP/start Chrome
+  // before validating the original environment and the owned stack.
+  try {
+    execFileSync('python3', ['-B', ATTACHMENT_DB_HELPER, 'entry-check'], {
+      timeout: 90000, stdio: 'ignore',
+    })
+  } catch {
+    console.error('[phase3-browser] owned hosted QA stack required')
+    process.exit(2)
+  }
   mkdirSync(SHOTS_DIR, { recursive: true })
   writeFileSync(join(EVIDENCE_DIR, 'console.log'), '')
   log(`[phase3-browser] UI=${UI_URL} 证据=${EVIDENCE_DIR} Node=${process.version} 场景=${[...ONLY].join(',') || 'full'}`)

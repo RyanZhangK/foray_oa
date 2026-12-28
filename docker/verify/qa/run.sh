@@ -10,37 +10,12 @@
 #   - 退出时把 server 日志最后 300 行脱敏后写到 $EVIDENCE_DIR/api/server-tail.log。
 # 不部署、不连接 NAS/生产；不打印 ENV_FILE 内容；不在此脚本内 down 栈（由 workflow always 清理）。
 #
-# 输入：ENV_FILE（默认仓库根 .env.qa）、PROJECT/COMPOSE_PROJECT_NAME（默认 foray-qa）、
-#       EVIDENCE_DIR（默认仓库根 artifacts/qa）、FORAY_API_URL、FORAY_UI_URL。
+# 输入：共享 stack.sh 本轮 hosted QA 独立栈、EVIDENCE_DIR（默认仓库根 artifacts/qa）。
 # 输出：白名单证据由 api/browser 脚本写入 EVIDENCE_DIR；本脚本只补 server-tail.log。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$ROOT_DIR/docker/verify/guard.sh"
-ENV_FILE="${ENV_FILE:-$ROOT_DIR/.env.qa}"
-PROJECT="${COMPOSE_PROJECT_NAME:-${PROJECT:-foray-qa}}"
-# 防误连生产/NAS：QA 入口只接受隔离 Compose 项目与 QA env 文件（不打印文件内容）。
-env_base="$(basename "$ENV_FILE")"
-env_real_base="$(basename "$(readlink -f "$ENV_FILE" 2>/dev/null || printf '%s' "$ENV_FILE")")"
-case "$env_base" in
-  .env|.env.nas)
-    echo "FATAL: 拒绝在 QA 入口使用生产环境文件（ENV_FILE 必须是隔离的 .env.qa/.env.verify）" >&2
-    exit 1
-    ;;
-esac
-case "$env_real_base" in
-  .env|.env.nas)
-    echo "FATAL: 拒绝在 QA 入口使用指向生产环境的 ENV_FILE 符号链接" >&2
-    exit 1
-    ;;
-esac
-case "$PROJECT" in
-  foray-qa*|foray-verify*) ;;
-  *)
-    echo "FATAL: 拒绝运行：COMPOSE_PROJECT_NAME/PROJECT='$PROJECT' 不是隔离的 foray-qa*/foray-verify* 项目" >&2
-    exit 1
-    ;;
-esac
 # 新入口以显式 true 启用 OA；旧入口在 issue-6 传 false，仍依赖历史分支兼容。
 # 在加载栈配置前锁定 workflow 入口，不能由 env 文件启用 QA 或伪造 hosted 身份。
 case "${OA_QA-false}" in true|false) ;; *) echo 'FATAL: OA_QA 必须为 true 或 false' >&2; exit 1 ;; esac
@@ -48,14 +23,8 @@ case "${QA_PHASE3-false}" in true|false) ;; *) echo 'FATAL: QA_PHASE3 必须为 
 OA_ENABLED=false
 if [[ ${OA_QA:-false} == true || ${GITHUB_REF_NAME:-} == verify/issue-6-* || ${GITHUB_REF_NAME:-} == verify/issue-7-* ]]; then
   OA_ENABLED=true
-  if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted \
-      || ! ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ || ! ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ \
-      || ( $PROJECT != "foray-qa-${GITHUB_RUN_ID:-}-${GITHUB_RUN_ATTEMPT:-}" \
-           && $PROJECT != "foray-verify-${GITHUB_RUN_ID:-}-${GITHUB_RUN_ATTEMPT:-}" ) ]]; then
-    echo 'FATAL: OA QA 仅允许 GitHub-hosted runner 本次 run/attempt 的隔离栈' >&2
-    exit 1
-  fi
 fi
+. "$ROOT_DIR/docker/verify/qa/attachment_env.sh" "$ROOT_DIR" || exit 1
 export OA_QA="$OA_ENABLED" QA_PHASE3="${QA_PHASE3-false}"
 readonly OA_ENABLED OA_QA QA_PHASE3 GITHUB_REF_NAME GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_RUN_ID GITHUB_RUN_ATTEMPT
 
@@ -65,7 +34,6 @@ EVIDENCE_DIR="$(cd "$EVIDENCE_DIR" && pwd)"
 QA_RUN_ID="${QA_RUN_ID:-${GITHUB_RUN_ID:-local}-$$}"
 QA_READY_FLAG="${QA_READY_FLAG:-$EVIDENCE_DIR/.qa-ready-${QA_RUN_ID}}"
 export ENV_FILE PROJECT
-export COMPOSE_PROJECT_NAME="$PROJECT"
 export EVIDENCE_DIR QA_RUN_ID QA_READY_FLAG
 readonly EVIDENCE_DIR QA_RUN_ID QA_READY_FLAG
 
@@ -74,42 +42,11 @@ mkdir -p "$EVIDENCE_DIR/api" "$EVIDENCE_DIR/browser"
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 fail() { log "FAIL: $*"; exit 1; }
 
-[ -f "$ENV_FILE" ] || fail "缺少 ENV_FILE=$ENV_FILE"
-[ -f "$ROOT_DIR/docker-compose.yml" ] || fail "缺少 docker-compose.yml"
 cd "$ROOT_DIR"
+SERVER_PORT="$FORAY_SERVER_PORT"
+HTTP_PORT="$FORAY_HTTP_PORT"
+DB_NAME="$FORAY_DB_NAME"
 
-# 只加载隔离 env 文件；不 echo、不 set -x，避免口令进入日志。
-readonly ENV_FILE_BEFORE="$ENV_FILE"
-readonly ENV_REAL_BEFORE="$(readlink -f "$ENV_FILE")"
-readonly PROJECT_BEFORE="$PROJECT"
-readonly COMPOSE_PROJECT_BEFORE="${COMPOSE_PROJECT_NAME:-}"
-set -a
-# shellcheck disable=SC1090
-. "$ENV_FILE"
-set +a
-# 隔离 env 文件不得改写控制变量，否则 compose -p / 证据路径会被重定向到生产或其它栈。
-if [ "${ENV_FILE:-}" != "$ENV_FILE_BEFORE" ] || [ "$(readlink -f "${ENV_FILE:-}" 2>/dev/null || true)" != "$ENV_REAL_BEFORE" ] \
-    || [ "${PROJECT:-}" != "$PROJECT_BEFORE" ] || [ "${COMPOSE_PROJECT_NAME:-}" != "$COMPOSE_PROJECT_BEFORE" ]; then
-  fail "ENV_FILE 不得改写 ENV_FILE/PROJECT/COMPOSE_PROJECT_NAME 隔离控制变量"
-fi
-PROJECT="$PROJECT_BEFORE"
-COMPOSE_PROJECT_NAME="$PROJECT"
-export PROJECT COMPOSE_PROJECT_NAME
-export QA_DB_HOST=127.0.0.1
-
-SERVER_PORT="${FORAY_SERVER_PORT:-48080}"
-HTTP_PORT="${FORAY_HTTP_PORT:-18080}"
-DB_NAME="${FORAY_DB_NAME:-foray_oa}"
-MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:?缺少 MYSQL_ROOT_PASSWORD}"
-export FORAY_SERVER_PORT="$SERVER_PORT" FORAY_HTTP_PORT="$HTTP_PORT" FORAY_DB_NAME="$DB_NAME"
-FORAY_API_URL="${FORAY_API_URL:-http://127.0.0.1:${SERVER_PORT}}"
-FORAY_UI_URL="${FORAY_UI_URL:-http://127.0.0.1:${HTTP_PORT}}"
-FORAY_API_URL="${FORAY_API_URL%/}"
-FORAY_UI_URL="${FORAY_UI_URL%/}"
-foray_guard_loopback_url "$FORAY_API_URL" "FORAY_API_URL" || fail "QA 后端只能是本机回环地址"
-foray_guard_loopback_url "$FORAY_UI_URL" "FORAY_UI_URL" || fail "QA 前端只能是本机回环地址"
-export FORAY_API_URL FORAY_UI_URL
-export QA_API_BASE="${FORAY_API_URL}/admin-api"
 
 compose() {
   docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$ROOT_DIR/docker-compose.yml" "$@"
@@ -175,7 +112,7 @@ wait_container_healthy() {
 wait_http() {
   local url="$1" needle="$2" tries="${3:-60}" i code body="$EVIDENCE_DIR/.health.body"
   for ((i = 1; i <= tries; i++)); do
-    code="$(curl -sS -o "$body" -w '%{http_code}' "$url" 2>/dev/null || true)"
+    code="$(curl -q -sS -o "$body" -w '%{http_code}' "$url" 2>/dev/null || true)"
     if [ "$code" = "200" ] && grep -q "$needle" "$body" 2>/dev/null; then
       rm -f "$body"
       log "健康检查通过：$url"

@@ -125,7 +125,8 @@ class QALifecycle(unittest.TestCase):
             root = Path(td)
             qa = root / 'docker/verify/qa'
             qa.mkdir(parents=True)
-            shutil.copyfile(ROOT / 'docker/verify/qa/run.sh', qa / 'run.sh')
+            for filename in ('run.sh', 'attachment_env.sh'):
+                shutil.copyfile(ROOT / 'docker/verify/qa' / filename, qa / filename)
             shutil.copyfile(ROOT / 'docker/verify/guard.sh', qa.parent / 'guard.sh')
             (root / 'docker-compose.yml').touch()
             bindir = root / 'bin'
@@ -140,7 +141,7 @@ class QALifecycle(unittest.TestCase):
             env_file = root / env_name
             if symlink:
                 env_file.symlink_to(root / symlink)
-            env_file.write_text('MYSQL_ROOT_PASSWORD=synthetic\n' + config)
+            env_file.write_text(config)
             env = dict(PATH=f'{bindir}:{os.defpath}', HOME=td, CALLS=str(calls), FAIL_AT=fail_at,
                        READY=ready, OLD_FLAG=str(old_flag), QA_READY_FLAG=str(flag),
                        ENV_FILE=str(env_file), GITHUB_REF_NAME=ref, GITHUB_ACTIONS='true',
@@ -172,15 +173,20 @@ exit 31
 ''')
             fixture(bindir / 'curl', r'''
 case "${!#}" in
-  */actuator/health) echo health:http-api >> "$CALLS"; echo '"status":"UP"' > "$3" ;;
-  */) echo health:http-ui >> "$CALLS"; echo 'Foray OA' > "$3" ;;
+  */actuator/health) echo health:http-api >> "$CALLS"; echo '"status":"UP"' > "$4" ;;
+  */) echo health:http-ui >> "$CALLS"; echo 'Foray OA' > "$4" ;;
   *) exit 32 ;;
 esac
 printf 200
 ''')
             # Only the loopback parser may use real Python; all OA commands are replaced.
             fixture(bindir / 'python3', r'''
-if [[ "$1" == - ]]; then exec "$REAL_PYTHON" "$@"; fi
+if [[ "$1" == - && "$2" != '' ]]; then exec "$REAL_PYTHON" "$@"; fi
+if [[ "$1" == -B ]]; then
+  [[ "$2" == */attachment_db.py && "$3" == entry-env && "$ENV_FILE" == "$HOME/.env.qa" && ! -L "$ENV_FILE" && ! -s "$ENV_FILE" && "$PROJECT" == foray-qa-88-2 && "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_RUN_ID" == 88 && "$GITHUB_RUN_ATTEMPT" == 2 && -z ${FORAY_API_URL+x}${FORAY_UI_URL+x} ]] || exit 40
+  printf '%s\n' 'export FORAY_SERVER_PORT=48080 FORAY_HTTP_PORT=18080 FORAY_DB_NAME=foray_oa FORAY_API_URL=http://127.0.0.1:48080 FORAY_UI_URL=http://127.0.0.1:18080'
+  exit
+fi
 name=${1##*/}; name=${name%.py}; name=${name}${2:+:$2}
 printf '%s\n' "$name" >> "$CALLS"
 [[ $name != "$FAIL_AT" ]]
@@ -554,7 +560,9 @@ from pathlib import Path
 a=sys.argv[1:]; mode=os.environ.get('MODE','ok')
 # Only fake Docker logs local synthetic calls; production never sees fixture switches.
 fixed = a[:2] == ['--host','unix:///var/run/docker.sock']
-if fixed: a=a[2:]
+if fixed:
+    assert a[2]=='--config' and a[3].endswith('/foray-qa-88-1.docker')
+    a=a[4:]
 with Path('calls.jsonl').open('a') as f: f.write(json.dumps(a)+'\n')
 if fixed:
     mode=Path('fixture-mode').read_text() if Path('fixture-mode').exists() else 'ok'
@@ -582,6 +590,16 @@ if fixed:
             cid=services[name]; mount='volume:'+project+'_mysql-data' if name=='mysql' else ''
             where=Path.cwd(); owner=project if mode!='wrong_owner' else 'SYNTHETIC_SECRET'
             print(f'{cid}|/{project}-{name}|{owner}|{name}|{where}|{where}/docker-compose.yml|{running}|{mount}')
+        elif 'NetworkSettings.Ports' in fmt:
+            ports={'mysql':('3306/tcp','3307'),'server':('48080/tcp','48080'),'ui':('80/tcp','18080')}
+            mapping={}
+            if name in ports:
+                internal, host=ports[name]
+                if mode=='wrong_port' and name=='mysql': host='3308'
+                if mode=='wrong_api_port' and name=='server': host='48081'
+                bind='0.0.0.0' if mode=='nonlocal_port' and name=='ui' else '127.0.0.1'
+                mapping={internal:[{'HostIp':bind,'HostPort':host}]}
+            print(running+'|'+json.dumps(mapping))
         elif '.Health' in fmt:
             print(running+'|'+('healthy' if mode!='unhealthy' else 'unhealthy'))
         else: print(running)
@@ -589,7 +607,7 @@ if fixed:
         if 'create' in a:
             assert state=={}
             assert Path('.env.qa').stat().st_mode & 0o777 == 0o600
-            state.update(mysql=False,app=False,pinned=False); save()
+            state.update(mysql=False,app=False,pinned=False,configs=[4,22,29]); save()
         elif 'up' in a:
             assert '--no-recreate' in a
             if mode=='health_failure': sys.exit(9)
@@ -610,10 +628,11 @@ if fixed:
             print('foray_oa\t1' if mode!='wrong_db' else 'wrong_db\t1')
         elif 'START TRANSACTION' in sql:
             assert '--protocol=socket' in a and not state['app']
-            assert 'WHERE @qa_valid=1 AND id=22' in sql and 'COMMIT;' in sql
+            assert 'DELETE FROM infra_file_config WHERE @qa_valid=1 AND id<>4' in sql and 'COMMIT;' in sql
             if mode=='pin_error': print('SYNTHETIC_SECRET',file=sys.stderr); sys.exit(7)
             state['pinned']=mode not in ('seed_bad','seed_multiple','seed_missing')
-            save(); print(int(state['pinned']))
+            if state['pinned']: state['configs']=[4] if mode!='residual_client' else [4,29]
+            save(); print(int(state['pinned'] and state['configs']==[4]))
         elif 'CONCAT_WS' in sql:
             assert 'foray_notify_event' in sql and 'system_notify_message' in sql
             if mode=='query_failure': print('SYNTHETIC_SECRET',file=sys.stderr); sys.exit(7)
@@ -625,7 +644,8 @@ if fixed:
             print('1' if mode=='ok' else '0')
         else:
             assert 'infra_file_config' in sql and 'SUM(CASE WHEN master=' in sql
-            print(int(state['pinned'] and mode!='active_drift'))
+            assert 'COUNT(*)=1' in sql
+            print(int(state['pinned'] and state['configs']==[4] and mode not in ('active_drift','reintroduced_client')))
     else: raise AssertionError(a)
     sys.exit()
 
@@ -812,7 +832,7 @@ else: raise AssertionError(a)
         self.assertEqual(protected.read_text(),'fixture')
 
     def test_qa_rejects_invalid_seed_and_never_starts_app_on_failure(self):
-        for mode in ('wrong_db','unhealthy','seed_bad','seed_multiple','seed_missing','pin_error','active_drift'):
+        for mode in ('wrong_db','unhealthy','seed_bad','seed_multiple','seed_missing','pin_error','active_drift','residual_client'):
             with self.subTest(mode=mode):
                 result=self.run_stack('start',mode)
                 self.assertNotEqual(result.returncode,0)
@@ -821,6 +841,92 @@ else: raise AssertionError(a)
                 self.assertEqual(self.run_stack('stop').returncode,0)
                 for staged in (self.root/'docker/mysql/init').glob('zz-qa-*.sql'):
                     staged.unlink()
+
+    def run_qa_entry(self, rel, **overrides):
+        for source in ('run.sh', 'api/run.sh', 'phase3/run.sh', 'phase3/browser/run.sh', 'attachment_env.sh'):
+            path = self.root / 'docker/verify/qa' / source
+            path.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(ROOT / 'docker/verify/qa' / source, path)
+        shutil.copyfile(ROOT / 'docker/verify/guard.sh', self.root / 'docker/verify/guard.sh')
+        # Marker stubs guarantee no real HTTP, mysql or browser can be tried.
+        for name in ('mysql', 'curl', 'node'):
+            shim = self.bin / name
+            shim.write_text('#!/bin/sh\nprintf "%s\\n" "${0##*/}" >> "$GITHUB_WORKSPACE/downstream"\nexit 2\n')
+            shim.chmod(0o700)
+        return subprocess.run(['/bin/bash', f'docker/verify/qa/{rel}'], cwd=self.root, env=self.env | overrides,
+                              capture_output=True, text=True, timeout=20)
+
+    def test_qa_entrypoints_block_unsafe_targets_without_any_io(self):
+        for rel in ('run.sh', 'api/run.sh', 'phase3/run.sh', 'phase3/browser/run.sh'):
+            for overrides in ({'GITHUB_ACTIONS': 'false'}, {'QA_DB_PORT': '3308'},
+                              {'QA_API_BASE': 'http://127.0.0.1:48081/admin-api'},
+                              {'FORAY_UI_URL': 'http://127.0.0.1:18081'},
+                              {'DOCKER_CONTEXT': 'some-context'}, {'DOCKER_HOST': 'tcp://example.invalid:2375'},
+                              {'DOCKER_CONFIG': '/wrong'}, {'COMPOSE_FILE': '/wrong'},
+                              {'QA_REDIS_HOST': '127.0.0.1'}, {'HTTP_PROXY': 'http://127.0.0.1:8800'}):
+                with self.subTest(rel=rel, overrides=overrides):
+                    result = self.run_qa_entry(rel, **overrides)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('identity=failed', result.stderr)
+                    self.assertFalse(self.calls.exists())
+                    self.assertFalse((self.root/'downstream').exists())
+
+    def test_qa_entry_reads_owned_actual_publications_and_only_db_client(self):
+        self.assertEqual(self.run_stack('start').returncode, 0)
+        self.assertEqual(json.loads((self.root/'fake-stack.json').read_text())['configs'], [4])
+        command = [sys.executable, '-B', 'docker/verify/qa/attachment_db.py']
+        for mode in ('wrong_port','wrong_api_port','nonlocal_port','wrong_owner','reintroduced_client'):
+            with self.subTest(mode=mode):
+                (self.root/'fixture-mode').write_text(mode)
+                n = len((self.root/'sql-steps').read_text().splitlines())
+                result = self.run_qa_entry('phase3/run.sh')
+                self.assertIn('entry-env=failed', result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(len((self.root/'sql-steps').read_text().splitlines()) - n,
+                                 2 if mode == 'reintroduced_client' else 0)
+                self.assertFalse((self.root/'downstream').exists())
+        (self.root/'fixture-mode').write_text('ok')
+        result = subprocess.run([*command, 'entry-env'], cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for line in ('export QA_DB_PORT=3307', 'export QA_API_BASE=http://127.0.0.1:48080/admin-api',
+                     'export FORAY_UI_URL=http://127.0.0.1:18080', 'export DOCKER_HOST=unix:///var/run/docker.sock'):
+            self.assertIn(line, result.stdout.splitlines())
+        self.assertEqual(self.run_stack('stop').returncode, 0)
+
+    def test_qa_mysql_clients_use_owned_tcp_route_and_no_password_argv(self):
+        self.assertEqual(self.run_stack('start').returncode, 0)
+        helper = [sys.executable, '-B', 'docker/verify/qa/attachment_db.py', 'entry-env']
+        env_result = subprocess.run(helper, cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(env_result.returncode, 0, env_result.stderr)
+        import shlex
+        values = dict(shlex.split(line)[1].split('=', 1) for line in env_result.stdout.splitlines())
+        for name in ('api/lib.py', 'phase3/qa_api.py'):
+            path = ROOT / 'docker/verify/qa' / name
+            with self.subTest(client=name):
+                result = subprocess.run([sys.executable, '-B', '-c', r'''import importlib.util, os, subprocess, sys
+from unittest.mock import patch
+# Load the candidate Python client and a synthetic proof. No daemon/socket available.
+from types import SimpleNamespace
+sys.modules['attachment_db'] = SimpleNamespace(require_qa_targets=lambda: None)
+spec = importlib.util.spec_from_file_location('client', sys.argv[1]); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+for direct in (True, False):
+    mod._MYSQL = None
+    with patch.object(mod.shutil, 'which', return_value='/fake/mysql' if direct else None), patch.object(mod.subprocess, 'run') as run:
+        run.return_value = subprocess.CompletedProcess([], 0, '1\n', '')
+        assert mod.sql('SELECT 1') == '1'
+        args = run.call_args.args[0]; env = run.call_args.kwargs['env']
+        mysql = args if direct else args[args.index('mysql')+1:]
+        assert mysql == ['mysql', '--no-defaults', '--protocol=TCP', '-h', '127.0.0.1', '-P',
+                         '3307' if direct else '3306', '-u', 'root', '--default-character-set=utf8mb4', '-N', '-B', '-D', 'foray_oa']
+        assert env['MYSQL_PWD'] == os.environ['MYSQL_ROOT_PASSWORD'] and env['MYSQL_TEST_LOGIN_FILE'] == '/dev/null'
+        if not direct:
+            assert args[:-len(mysql)] == ['docker', 'compose', '-p', os.environ['PROJECT'], '--env-file', os.environ['ENV_FILE'],
+                                         'exec', '-T', '-e', 'MYSQL_PWD', '-e', 'MYSQL_TEST_LOGIN_FILE', 'mysql']
+            assert env['DOCKER_HOST'] == 'unix:///var/run/docker.sock' and env['COMPOSE_FILE'].endswith('/docker-compose.yml')
+''', str(path)], cwd=self.root, env=self.env | values | {'QA_EVIDENCE_DIR': str(self.root/'evidence')},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_stack('stop').returncode, 0)
 
     def test_qa_requires_same_owned_stack_and_strict_read_only_proof(self):
         self.assertEqual(self.run_stack('start').returncode,0)

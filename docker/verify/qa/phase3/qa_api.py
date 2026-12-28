@@ -5,6 +5,8 @@
   client (never prints passwords). Evidence never stores tokens/passwords.
 - No dependency outside the Python standard library + mysql client.
 """
+from pathlib import Path
+import sys
 import json
 import os
 import shutil
@@ -15,6 +17,10 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+# Import is safe for synthetic tests; only real I/O requires the hosted proof.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from attachment_db import require_qa_targets
 
 DB_HOST = os.environ.get("QA_DB_HOST", "127.0.0.1")
 DB_PORT = os.environ.get("QA_DB_PORT") or os.environ.get("FORAY_MYSQL_PORT", "3307")
@@ -47,10 +53,8 @@ BASE = _api_base()
 def _mysql_argv():
     client = os.environ.get("QA_MYSQL_BIN") or "mysql"
     if shutil.which(client):
-        argv = [client, "-h", DB_HOST, "-P", str(DB_PORT), "-u", DB_USER,
+        argv = [client, "--no-defaults", "--protocol=TCP", "-h", DB_HOST, "-P", str(DB_PORT), "-u", DB_USER,
                 "--default-character-set=utf8mb4", "-N", "-B"]
-        if DB_PASS:
-            argv.append("-p" + DB_PASS)
         return argv
     project = os.environ.get("COMPOSE_PROJECT_NAME") or os.environ.get("PROJECT")
     env_file = os.environ.get("ENV_FILE")
@@ -59,7 +63,7 @@ def _mysql_argv():
     argv = ["docker", "compose", "-p", project]
     if env_file:
         argv += ["--env-file", env_file]
-    argv += ["exec", "-T", "mysql", "mysql", "-h", "127.0.0.1", "-P", "3306", "-u", DB_USER,
+    argv += ["exec", "-T", "-e", "MYSQL_PWD", "-e", "MYSQL_TEST_LOGIN_FILE", "mysql", "mysql", "--no-defaults", "--protocol=TCP", "-h", "127.0.0.1", "-P", "3306", "-u", DB_USER,
              "--default-character-set=utf8mb4", "-N", "-B"]
     return argv
 
@@ -75,6 +79,7 @@ def _mysql():
 
 
 def sql(query, db=None):
+    require_qa_targets()
     env = dict(os.environ)
     if DB_PASS:
         env["MYSQL_PWD"] = DB_PASS
@@ -180,6 +185,7 @@ def _cache_key_matches(key, family, ids):
 
 def redis_evict_qa_permission_caches(user_ids=(), role_ids=(), menu_ids=(), dept_ids=()):
     """Delete only QA-owned permission cache keys; verify a sentinel survives."""
+    require_qa_targets()
     guard_key = os.environ.get("QA_REDIS_GUARD_KEY") or "foray:qa7:cache-guard"
     guard_value = "guard-%d" % os.getpid()
     redis_run("SET", guard_key, guard_value, "EX", "3600")
@@ -229,6 +235,7 @@ def call(method, path, token=None, params=None, body=None, idem=None, raw=False,
     `files` is {field: (filename, bytes, content_type)} and switches to multipart.
     `idem` sets Idempotency-Key (all money writes must pass it).
     """
+    require_qa_targets()
     url = BASE + path
     if params:
         clean = {k: v for k, v in params.items() if v is not None}

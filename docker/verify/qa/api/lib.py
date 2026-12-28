@@ -8,6 +8,8 @@ Environment (provided by docker/verify/qa/run.sh after sourcing .env.qa):
 
 No credentials or tokens are written to evidence files.
 """
+from pathlib import Path
+import sys
 import json, os, shutil, subprocess, urllib.request, urllib.parse, urllib.error
 from datetime import date, datetime, timedelta
 
@@ -42,6 +44,10 @@ def _api_base():
     return b
 
 BASE = _api_base()
+# Import is safe for synthetic tests; only real I/O requires the hosted proof.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from attachment_db import require_qa_targets
+
 DB_HOST = os.environ.get("QA_DB_HOST", "127.0.0.1")
 DB_PORT = os.environ.get("QA_DB_PORT") or os.environ.get("FORAY_MYSQL_PORT", "3307")
 DB_NAME = os.environ.get("FORAY_DB_NAME") or os.environ.get("QA_DB_NAME", "foray_oa")
@@ -116,10 +122,8 @@ def date_map():
 def _mysql_argv():
     client = os.environ.get("QA_MYSQL_BIN") or "mysql"
     if shutil.which(client):
-        argv = [client, "-h", DB_HOST, "-P", str(DB_PORT), "-u", DB_USER,
+        argv = [client, "--no-defaults", "--protocol=TCP", "-h", DB_HOST, "-P", str(DB_PORT), "-u", DB_USER,
                 "--default-character-set=utf8mb4", "-N", "-B"]
-        if DB_PASS:
-            argv.append("-p" + DB_PASS)
         return argv
     # Fallback: run the client inside the compose MySQL container.
     project = os.environ.get("COMPOSE_PROJECT_NAME") or os.environ.get("PROJECT")
@@ -129,7 +133,7 @@ def _mysql_argv():
     argv = ["docker", "compose", "-p", project]
     if env_file:
         argv += ["--env-file", env_file]
-    argv += ["exec", "-T", "-e", "MYSQL_PWD", "mysql", "mysql", "-h", "127.0.0.1", "-P", "3306",
+    argv += ["exec", "-T", "-e", "MYSQL_PWD", "-e", "MYSQL_TEST_LOGIN_FILE", "mysql", "mysql", "--no-defaults", "--protocol=TCP", "-h", "127.0.0.1", "-P", "3306",
              "-u", DB_USER, "--default-character-set=utf8mb4", "-N", "-B"]
     return argv
 
@@ -141,6 +145,7 @@ def _mysql():
     return _MYSQL
 
 def sql(q, db=None):
+    require_qa_targets()
     env = dict(os.environ)
     if DB_PASS:
         env["MYSQL_PWD"] = DB_PASS
@@ -161,6 +166,7 @@ def dbvals(q, db=None):
     return [line.split("\t") for line in out.split("\n")] if out else []
 
 def call(method, path, token=None, params=None, body=None, raw=False, files=None, timeout=60, *, idem=None):
+    require_qa_targets()
     url = BASE + path
     if params:
         url += "?" + urllib.parse.urlencode(params, doseq=True)

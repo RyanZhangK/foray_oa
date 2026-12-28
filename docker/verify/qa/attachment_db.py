@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Hosted QA-only attachment store setup and read-only proof. Never print SQL or raw Docker/MySQL output."""
+from functools import lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -16,6 +18,8 @@ DB_CLASS = 'cn.iocoder.yudao.module.infra.framework.file.core.client.db.DBFileCl
 S3_CLASS = 'cn.iocoder.yudao.module.infra.framework.file.core.client.s3.S3FileClientConfig'
 SERVICES = ('mysql', 'redis', 'server', 'ui')
 VOLUMES = ('mysql-data', 'redis-data')
+DOCKER_HOST = 'unix:///var/run/docker.sock'
+PORTS = {'mysql': ('3306/tcp', '3307'), 'server': ('48080/tcp', '48080'), 'ui': ('80/tcp', '18080')}
 IDENT = re.compile(r'[a-f0-9]{64}')
 
 
@@ -63,20 +67,34 @@ class Stack:
             'FORAY_MYSQL_BIND': '127.0.0.1', 'FORAY_MYSQL_PORT': '3307', 'SPRING_PROFILES_ACTIVE': 'nas',
             'FORAY_XXL_JOB_ENABLED': 'false', 'FORAY_IN_PROCESS_JOB_ENABLED': 'true',
         }
-        for key, value in (self.fixed | {'FORAY_API_URL': ORIGIN, 'FORAY_UI_URL': UI_ORIGIN,
-                                         'QA_DB_HOST': '127.0.0.1', 'FORAY_DB_HOST': 'mysql'}).items():
-            require(key not in e or e[key] == value)
-        require(not any(k.startswith(('COMPOSE_', 'DOCKER_')) and k not in self.fixed for k in e)
-                and not any(k in e for k in ('FORAY_PLATFORM_SQL_URL', 'FORAY_PLATFORM_SQL_SHA256', 'FORAY_XXL_JOB_ACCESS_TOKEN'))
+        self.cli_config = temp / f'{self.project}.docker'
+        require(canonical(self.cli_config))
+        self.targets = self.fixed | {
+            'FORAY_API_URL': ORIGIN, 'FORAY_UI_URL': UI_ORIGIN, 'QA_API_BASE': ORIGIN + '/admin-api',
+            'QA_DB_HOST': '127.0.0.1', 'QA_DB_PORT': PORTS['mysql'][1], 'QA_DB_NAME': 'foray_oa',
+            'QA_DB_USER': 'root', 'FORAY_DB_HOST': 'mysql', 'FORAY_DB_PORT': '3306', 'FORAY_UI_PORT': PORTS['ui'][1],
+            'QA_REDIS_DB': '0', 'FORAY_REDIS_DATABASE': '0',
+            'DOCKER_HOST': DOCKER_HOST, 'DOCKER_CONFIG': str(self.cli_config),
+            # Oracle mysql reads login paths even with --no-defaults; MariaDB ignores this variable.
+            'MYSQL_TEST_LOGIN_FILE': '/dev/null',
+        }
+        require(all(key not in e or e[key] == value for key, value in self.targets.items()))
+        absent = {'FORAY_PLATFORM_SQL_URL', 'FORAY_PLATFORM_SQL_SHA256', 'FORAY_XXL_JOB_ACCESS_TOKEN',
+                  'QA_MYSQL_BIN', 'QA_DB_PASSWORD', 'QA_REDIS_HOST', 'QA_REDIS_PORT', 'QA_REDIS_BIN',
+                  'QA_REDIS_PASSWORD', 'MYSQL_HOME', 'MYSQL_TCP_PORT', 'MYSQL_UNIX_PORT', 'MYSQL_PWD',
+                  'FORAY_REDIS_HOST', 'FORAY_REDIS_PORT', 'NODE_USE_ENV_PROXY'}
+        require(not any(k not in self.targets and (k.startswith(('COMPOSE_', 'DOCKER_')) or k in absent
+                    or k.lower() in {'http_proxy', 'https_proxy', 'all_proxy'}) for k in e)
                 and canonical(ROOT / 'docker/mysql/init/00-yudao-schema.sql'))
         self.secret_lengths = {'FORAY_DB_PASSWORD': 48, 'MYSQL_ROOT_PASSWORD': 48,
                                'FORAY_REDIS_PASSWORD': 48, 'FORAY_ENCRYPTOR_PASSWORD': 32,
                                'DRILL_ADMIN_PASSWORD': 12}
         # Bypass ambient contexts and Compose interpolation. Do not pass credentials in argv/env to Docker.
         self.docker_env = {k: e[k] for k in ('PATH', 'HOME') if k in e}
+        require(not os.path.lexists(self.cli_config))
 
     def docker(self, *args, sql=None, timeout=30):
-        p = subprocess.run(['docker', '--host', 'unix:///var/run/docker.sock', *args],
+        p = subprocess.run(['docker', '--host', DOCKER_HOST, '--config', str(self.cli_config), *args],
                            input=sql, text=True, capture_output=True, cwd=ROOT, env=self.docker_env, timeout=timeout)
         require(p.returncode == 0)
         return p.stdout.strip()
@@ -85,7 +103,7 @@ class Stack:
         return self.docker('compose', '-p', self.project, '--env-file', str(self.env_file),
                            '-f', str(self.compose_file), *args, timeout=timeout)
 
-    def env_digest(self):
+    def read_env(self):
         data = private_file(self.env_file)
         values = {}
         for line in data.decode('ascii').splitlines():
@@ -96,7 +114,27 @@ class Stack:
         require(set(values) == fixed.keys() | self.secret_lengths.keys()
                 and all(values[k] == v for k, v in fixed.items())
                 and all(re.fullmatch(r'[a-f0-9]{%s}' % n, values[k]) for k, n in self.secret_lengths.items()))
-        return hashlib.sha256(data).hexdigest()
+        require(all(k not in os.environ or os.environ[k] == values[k] for k in self.secret_lengths))
+        return values, hashlib.sha256(data).hexdigest()
+
+    def env_digest(self):
+        return self.read_env()[1]
+
+    def qa_targets(self, record):
+        # Verify actual active host publications, not just dotenv/Compose intent.
+        for service, cid in record['services'].items():
+            fmt = '{{.State.Status}}|{{json .NetworkSettings.Ports}}'
+            state, raw = self.docker('inspect', '--format', fmt, cid).split('|', 1)
+            require(state == 'running')
+            published = {key: bindings for key, bindings in (json.loads(raw) or {}).items() if bindings}
+            expected = {}
+            if service in PORTS:
+                port, host = PORTS[service]
+                expected[port] = [{'HostIp': '127.0.0.1', 'HostPort': host}]
+            require(published == expected)
+        values, digest = self.read_env()
+        require(record['env'] == digest)
+        return values | self.targets
 
     def names(self):
         label = f'label=com.docker.compose.project={self.project}'
@@ -159,10 +197,13 @@ class Stack:
         with os.fdopen(fd, 'w') as f:
             json.dump(record, f)
 
-    def owned(self):
+    def ownership(self):
         record = json.loads(private_file(self.owner))
         require(record == self.inventory())
-        return record['services']['mysql']
+        return record
+
+    def owned(self):
+        return self.ownership()['services']['mysql']
 
     def assert_health(self, cid, *, before_java=False):
         require(self.docker('inspect', '--format', '{{.State.Status}}|{{.State.Health.Status}}', cid) == 'running|healthy')
@@ -209,8 +250,9 @@ S3_VALID = f"""(id=22 AND storage=20 AND deleted=b'0' AND
 TABLES_VALID = """(SELECT COUNT(*)=3 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
   AND TABLE_NAME IN ('infra_file_config','infra_file','infra_file_content') AND ENGINE='InnoDB')"""
 MASTER_COUNT = "SUM(CASE WHEN master=b'1' THEN 1 ELSE 0 END)=1"
-ACTIVE = f"""COALESCE({TABLES_VALID} AND {MASTER_COUNT}
-  AND SUM(CASE WHEN deleted=b'0' AND storage=1 THEN 1 ELSE 0 END)=1
+# Remove all other client definitions (including already-deleted rows) in this disposable DB.
+# A getFileClient(configId) lookup for a seeded external ID now cannot build a client.
+ACTIVE = f"""COALESCE({TABLES_VALID} AND COUNT(*)=1 AND {MASTER_COUNT}
   AND SUM(CASE WHEN {DB_VALID} AND master=b'1'
     AND BINARY JSON_UNQUOTE(JSON_EXTRACT(config,'$.domain'))=BINARY '{ORIGIN}' THEN 1 ELSE 0 END)=1,0)"""
 ACTIVE_SQL = f'SELECT {ACTIVE} FROM infra_file_config;'
@@ -221,11 +263,12 @@ SELECT COALESCE(DATABASE()='foray_oa' AND {TABLES_VALID} AND {MASTER_COUNT}
   AND SUM(CASE WHEN {S3_VALID} AND master=b'1' THEN 1 ELSE 0 END)=1
   AND SUM(CASE WHEN {DB_VALID} AND master=b'0' THEN 1 ELSE 0 END)=1,0)
   INTO @qa_valid FROM infra_file_config;
-UPDATE infra_file_config SET master=b'0' WHERE @qa_valid=1 AND id=22;
+DELETE FROM infra_file_config WHERE @qa_valid=1 AND id<>4;
 UPDATE infra_file_config SET master=b'1', config=JSON_OBJECT('@class','{DB_CLASS}','domain','{ORIGIN}')
   WHERE @qa_valid=1 AND id=4;
+SELECT {ACTIVE} INTO @qa_active FROM infra_file_config;
 COMMIT;
-SELECT @qa_valid;
+SELECT @qa_valid AND @qa_active;
 """
 
 
@@ -262,26 +305,41 @@ SCHEMA_SQL = """SELECT CONCAT_WS(':',
           (SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='system_notify_message' AND INDEX_NAME IN ('uk_notify_msg_event','idx_notify_msg_category')));"""
 
 
-def verified_stack():
-    stack = Stack()
-    cid = stack.owned()
+def verified_targets(stack):
+    record = stack.ownership()
+    targets = stack.qa_targets(record)
+    cid = record['services']['mysql']
     stack.assert_health(cid)
     require(stack.mysql(cid, ACTIVE_SQL) == '1')
-    return stack, cid
+    return targets, cid
+
+
+@lru_cache(maxsize=1)
+def require_qa_targets():
+    """Lazy guard for direct QA Python callers; imports and offline checks stay pure."""
+    try:
+        targets, _ = verified_targets(Stack())
+        # Public targets have matching defaults; credentials/Compose metadata must
+        # already be passed by the vetted Bash entry for directly imported clients.
+        for key in ('MYSQL_ROOT_PASSWORD', 'FORAY_REDIS_PASSWORD', 'DOCKER_HOST', 'DOCKER_CONFIG',
+                    'COMPOSE_PROJECT_NAME', 'COMPOSE_FILE', 'MYSQL_TEST_LOGIN_FILE'):
+            require(os.environ.get(key) == targets[key])
+    except (ContractError, OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, subprocess.SubprocessError):
+        raise SystemExit('qa attachment db: client targets unavailable') from None
 
 
 def active_master():
     try:
-        verified_stack()
+        verified_targets(Stack())
         return True
-    except (ContractError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+    except (ContractError, OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, subprocess.SubprocessError):
         return False
 
 
 def main():
     stage = 'identity'
     try:
-        require(len(sys.argv) == 2 and sys.argv[1] in {'preflight', 'create', 'mysql-start', 'app-start', 'pin', 'active', 'proof', 'schema', 'status', 'stop'})
+        require(len(sys.argv) == 2 and sys.argv[1] in {'preflight', 'create', 'mysql-start', 'app-start', 'pin', 'active', 'proof', 'schema', 'status', 'stop', 'entry-check', 'entry-env'})
         action = sys.argv[1]
         stack = Stack()
         stage = action
@@ -293,6 +351,18 @@ def main():
             stack.stop()
         elif action == 'status':
             stack.status()
+        elif action in {'entry-check', 'entry-env'}:
+            targets, _ = verified_targets(stack)
+            if action == 'entry-env':
+                # Private pipe to attachment_env.sh, never tee/log this payload.
+                print('\n'.join(f'export {key}={shlex.quote(value)}' for key, value in targets.items()))
+                return 0
+        elif action in {'active', 'proof'}:
+            _, cid = verified_targets(stack)
+            if action == 'proof':
+                args = sys.stdin.read(64).split()
+                require(len(args) == 3)
+                require(stack.mysql(cid, proof_sql(*args)) == '1')
         else:
             cid = stack.owned()
             if action == 'mysql-start':
@@ -302,17 +372,13 @@ def main():
                 if action == 'pin':
                     require(stack.mysql(cid, PIN_SQL) == '1')
                 require(stack.mysql(cid, ACTIVE_SQL) == '1')
-                if action == 'proof':
-                    args = sys.stdin.read(64).split()
-                    require(len(args) == 3)
-                    require(stack.mysql(cid, proof_sql(*args)) == '1')
-                elif action == 'schema':
+                if action == 'schema':
                     require(stack.mysql(cid, SCHEMA_SQL) == '5:4:2')
                 elif action == 'app-start':
                     stack.compose('up', '-d', '--no-build', '--no-recreate', '--wait', '--wait-timeout', '600', timeout=630)
         print(f'qa attachment db: {stage}=ok')
         return 0
-    except (ContractError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+    except (ContractError, OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, subprocess.SubprocessError):
         print(f'qa attachment db: {stage}=failed', file=sys.stderr)
         return 1
 
