@@ -56,7 +56,7 @@ if [[ ${OA_QA:-false} == true || ${GITHUB_REF_NAME:-} == verify/issue-6-* || ${G
     exit 1
   fi
 fi
-export OA_QA="$OA_ENABLED"
+export OA_QA="$OA_ENABLED" QA_PHASE3="${QA_PHASE3-false}"
 readonly OA_ENABLED OA_QA QA_PHASE3 GITHUB_REF_NAME GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_RUN_ID GITHUB_RUN_ATTEMPT
 
 EVIDENCE_DIR="${EVIDENCE_DIR:-$ROOT_DIR/artifacts/qa}"
@@ -222,7 +222,6 @@ log "第一阶段：QA API/DB 业务验证（$API_RUNNER）"
 rm -f -- "$QA_READY_FLAG"
 set +e
 QA_EVIDENCE_DIR="$EVIDENCE_DIR/api" \
-  EVIDENCE_DIR="$EVIDENCE_DIR" \
   FORAY_API_URL="$FORAY_API_URL" \
   FORAY_UI_URL="$FORAY_UI_URL" \
   FORAY_DB_NAME="$DB_NAME" \
@@ -254,7 +253,6 @@ fi
 log "第二阶段：浏览器页面验收（$BROWSER_RUNNER）"
 set +e
 QA_EVIDENCE_DIR="$EVIDENCE_DIR/browser" \
-  EVIDENCE_DIR="$EVIDENCE_DIR" \
   FORAY_API_URL="$FORAY_API_URL" \
   FORAY_UI_URL="$FORAY_UI_URL" \
   FORAY_DB_NAME="$DB_NAME" \
@@ -270,12 +268,12 @@ fi
 # 第三阶段（Issue 7）：由 workflow 显式启用；失败必须传播到最终判定，
 # 且不得进入仅在全成功后运行的 OA_QA after 钩子。QA 证据落 EVIDENCE_DIR/phase3。
 PHASE3_RC=0
-if [[ ${QA_PHASE3:-false} == true ]]; then
+if [[ $QA_PHASE3 == true ]]; then
   PHASE3_RUNNER="$ROOT_DIR/docker/verify/qa/phase3/run.sh"
   [ -f "$PHASE3_RUNNER" ] || fail "缺少 Phase3 QA 入口：$PHASE3_RUNNER"
   log "第三阶段：Issue 7 Phase3 验收（$PHASE3_RUNNER）"
   set +e
-  QA_EVIDENCE_DIR="$EVIDENCE_DIR/phase3" QA_PHASE3=true bash "$PHASE3_RUNNER"
+  QA_EVIDENCE_DIR="$EVIDENCE_DIR/phase3" bash "$PHASE3_RUNNER"
   PHASE3_RC=$?
   set -e
   if [ "$PHASE3_RC" -ne 0 ]; then

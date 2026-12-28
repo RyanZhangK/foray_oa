@@ -188,14 +188,20 @@ printf '%s\n' "$name" >> "$CALLS"
             env['REAL_PYTHON'] = sys.executable
             fixture(qa / 'api/run.sh', r'''
 echo api >> "$CALLS"
+[[ $EVIDENCE_DIR == "$HOME/artifacts/qa" && $QA_EVIDENCE_DIR == "$EVIDENCE_DIR/api" ]] || exit 38
 case "$READY" in
   fresh) touch "$QA_READY_FLAG" ;;
   symlink) ln -s "$OLD_FLAG" "$QA_READY_FLAG" ;;
 esac
 [[ api != "$FAIL_AT" ]]
 ''')
-            fixture(qa / 'browser/run.sh', 'echo "browser:$OA_QA" >> "$CALLS"\n[[ browser != "$FAIL_AT" ]]\n')
-            fixture(qa / 'phase3/run.sh', 'echo "phase3:$QA_PHASE3" >> "$CALLS"\n[[ phase3 != "$FAIL_AT" ]]\n')
+            for stage in ('browser', 'phase3'):
+                flag = 'OA_QA' if stage == 'browser' else 'QA_PHASE3'
+                fixture(qa / f'{stage}/run.sh', f'''
+                    echo "{stage}:${flag}" >> "$CALLS"
+                    [[ $EVIDENCE_DIR == "$HOME/artifacts/qa" && $QA_EVIDENCE_DIR == "$EVIDENCE_DIR/{stage}" ]] || exit 38
+                    [[ {stage} != "$FAIL_AT" ]] || exit 37
+                ''')
             result = subprocess.run(['/bin/bash', str(qa / 'run.sh')], cwd=root, env=env, text=True,
                                     capture_output=True, timeout=10)
             return result, calls.read_text().splitlines()
@@ -215,6 +221,7 @@ esac
             with self.subTest(ref=ref, oa=oa, phase3=phase3):
                 result, actual = self.run_qa(ref=ref, oa=oa, phase3=phase3)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stderr, '', result.stdout + result.stderr)
                 self.assertEqual(actual, self.healthy + ['api'] + (self.before if expected_oa else [])
                                  + [f'browser:{str(expected_oa).lower()}'] + (['phase3:true'] if expected_phase3 else [])
                                  + (self.after if expected_oa else []))
@@ -258,6 +265,10 @@ esac
                 result, actual = self.run_qa(oa='true', phase3='true', fail_at=name)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(actual, stages + self.after[:max(0, i-2)])
+                if name == 'phase3':
+                    self.assertEqual(result.stderr, '', result.stdout + result.stderr)
+                    self.assertIn('Phase3 验收失败（exit=37）', result.stdout)
+                    self.assertIn('api exit=0, browser exit=0, phase3 exit=37', result.stdout)
 
 
 class Evidence(unittest.TestCase):
