@@ -12,9 +12,10 @@
  * workbench-actions 会通过真实接口修改 QA7 合成夹具；重跑前须重新准备夹具。
  * 退出码：0 通过；1 断言失败；2 环境未就绪。
  */
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { attachPage, findChrome, launchChrome } from '../../browser/lib/cdp.mjs'
 import { Page, redact, sleep } from '../../browser/lib/page.mjs'
 import { NetControl } from '../../browser/lib/net.mjs'
@@ -521,13 +522,59 @@ async function closePurchaseDialog() {
   await sleep(500)
 }
 
+const safeAmount = (value) => {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^-?\d{1,12}(?:\.\d{1,4})?$/.test(value))) return null
+  const number = Number(value)
+  return Number.isFinite(number) && Math.abs(number) <= 1e12 ? number : null
+}
+const safeCount = (value) => Number.isSafeInteger(value) ? value : null
+const financeResponseDetail = (result) => {
+  const safe = sanitizeUploadDiagnostic({ httpStatus: result?.http, businessCode: result?.code })
+  return { http: safe.httpStatus, code: safe.businessCode }
+}
+
+export function checkFirstPurchaseVoucher(voucherIds, registrationHasSameFileId) {
+  // An unavailable observation is not a mismatch. Keep the original payload assertion in both cases.
+  check('首次登记请求体携带实际上传凭证 voucherFileIds', voucherIds.length === 1
+    && Number.isInteger(Number(voucherIds[0])) && registrationHasSameFileId !== false,
+  { voucherCount: voucherIds.length, registrationHasSameFileId })
+}
+
+export async function checkPurchaseVoucherDownload(response) {
+  const body = Buffer.from(await response.arrayBuffer())
+  const downloadHttp200 = response.status === 200
+  const downloadPdfHeader = body.subarray(0, 5).toString('latin1') === '%PDF-'
+  check('已登记凭证可按 fileId 下载合成 PDF', downloadHttp200 && downloadPdfHeader,
+    { status: response.status, bytes: body.length })
+  return { downloadHttp200, downloadPdfHeader }
+}
+
+export async function checkPurchaseReplay(replay, after1, readPurchaseCount) {
+  const detail = financeResponseDetail(replay)
+  check('首次请求同 Idempotency-Key 重放幂等', replay?.code === 0, { ...detail, responseReceived: replay != null })
+  const afterReplay = await readPurchaseCount()
+  check('幂等重放后仍只有 1 条购买', afterReplay === 1 && after1 === 1,
+    { after1: safeCount(after1), after2: safeCount(afterReplay), replayCode: detail.code })
+}
+
+export function checkSecondPurchaseBody(captured, postData) {
+  let body = null
+  let parseFailed = false
+  if (captured) {
+    try { body = JSON.parse(postData || '{}') } catch { parseFailed = true }
+  }
+  check('第二次登记请求体正确', Boolean(body) && Math.abs(Number(body.actualAmount) - 1380) < 0.001 && (body.payments || []).length === 3,
+    { captured, parseFailed, amount: safeAmount(body?.actualAmount), payments: Array.isArray(body?.payments) ? body.payments.length : null })
+}
+
 async function runFinanceActions() {
   current.scenario = 'finance-actions'
   const vp = viewports.find((v) => v.key === '1366')
   const m = meta()
   const fin = m.browserFinance
   if (!fin || !fin.approved || !fin.paid || !fin.purchaseNo || !fin.payments?.length) {
-    check('browserFinance 合成夹具存在（已审批采购/已付款待归还行）', false, fin || null)
+    check('browserFinance 合成夹具存在（已审批采购/已付款待归还行）', false,
+      { approved: Boolean(fin?.approved), paid: Boolean(fin?.paid), purchaseNoPresent: Boolean(fin?.purchaseNo), paymentCount: safeCount(fin?.payments?.length) })
     return
   }
   const approvedId = fin.approved.id
@@ -638,8 +685,6 @@ async function runFinanceActions() {
       && Math.abs((capBody1.payments || []).reduce((s, p) => s + Number(p.amount), 0) - 1380) < 0.001,
     { captured: Boolean(capBody1), payments: Array.isArray(capBody1?.payments) ? capBody1.payments.length : null })
     voucherIds = Array.isArray(capBody1?.voucherFileIds) ? capBody1.voucherFileIds : []
-    check('首次登记请求体携带实际上传凭证 voucherFileIds', voucherIds.length === 1 && Number.isInteger(Number(voucherIds[0])),
-      { voucherCount: voucherIds.length })
     if (voucherIds.length === 1) {
       followup.downloadRan = true
       try {
@@ -647,10 +692,7 @@ async function runFinanceActions() {
           headers: { 'tenant-id': '1', Authorization: `Bearer ${tokenApp}` },
         })
         followup.downloadHttp200 = dl.status === 200
-        const buf = Buffer.from(await dl.arrayBuffer())
-        followup.downloadPdfHeader = buf.subarray(0, 5).toString('latin1') === '%PDF-'
-        check('已登记凭证可按 fileId 下载合成 PDF', followup.downloadHttp200 && followup.downloadPdfHeader,
-          { status: dl.status, bytes: buf.length })
+        Object.assign(followup, await checkPurchaseVoucherDownload(dl))
       } catch { throw new Error('已登记凭证下载请求或读取失败') }
     }
   } finally {
@@ -667,16 +709,18 @@ async function runFinanceActions() {
     }
     const uploadDiag = sanitizeUploadDiagnostic({ ...transport, correlation, uiTimedOut, ...followup })
     for (const item of uploadObservations.values()) item.dispose()
+    if (voucherIds !== null) checkFirstPurchaseVoucher(voucherIds, uploadDiag.registrationHasSameFileId)
     log(`  凭证上传诊断 ${JSON.stringify(uploadDiag)}`)
   }
   const firstData = await apiWait(() => purchaseList(tokenApp, approvedId), (d) => d && Number(d.total) >= 1)
   check('首次登记后 API 落账 1 条购买/3 条支付', Number(firstData?.total) === 1 && (firstData?.list?.[0]?.payments || []).length === 3, firstData && { total: firstData.total, payments: firstData.list?.[0]?.payments?.length })
   const after1 = await purchaseTotal(tokenApp, approvedId)
   // 同 key 重放：第一次请求已消费 UI 生成的 key，用同一 key 重放必须幂等（成功且不新增）。
-  const replaySameKey = await apiCall('POST', '/admin-api/foray/procurement/purchase/register', tokenApp, { body: capBody1, idem: idem1 })
-  check('首次请求同 Idempotency-Key 重放幂等', replaySameKey?.code === 0, replaySameKey)
-  const afterReplay = await purchaseTotal(tokenApp, approvedId)
-  check('幂等重放后仍只有 1 条购买', afterReplay === 1 && after1 === 1, { after1, after2: afterReplay, replayCode: replaySameKey?.code })
+  let replaySameKey = null
+  try {
+    replaySameKey = await apiCall('POST', '/admin-api/foray/procurement/purchase/register', tokenApp, { body: capBody1, idem: idem1 })
+  } catch { /* The replay assertion below records the unavailable response, without raw errors. */ }
+  await checkPurchaseReplay(replaySameKey, after1, () => purchaseTotal(tokenApp, approvedId))
   await closePurchaseDialog()
 
   // 2) 资金台账顶层入口：qa9104（财务角色）看到「登记支付」入口，选同一张已审批单再登记第二笔 1380。
@@ -706,33 +750,32 @@ async function runFinanceActions() {
     const capInvalid = { value: null }
     const offInvalid = registerCaptureHook(capInvalid)
     try { await clickTestId('purchase-submit') } catch { invalidClicked = false }
-    let invalidError = ''
+    let invalidErrorPresent = false
     if (invalidClicked) {
       try {
         await page.waitFor(`(() => { const el = document.querySelector('[data-testid="purchase-register-error"]'); return !!el && (el.innerText || el.textContent || '').trim().length > 0; })()`, { timeout: 6000, label: '采购登记错误提示' })
-        invalidError = await page.eval(`document.querySelector('[data-testid="purchase-register-error"]')?.innerText || ''`)
-      } catch { invalidError = '' }
+        invalidErrorPresent = await page.eval(`Boolean(document.querySelector('[data-testid="purchase-register-error"]')?.innerText?.trim())`)
+      } catch { /* Preserve the missing-error outcome. */ }
     }
     await sleep(700)
     offInvalid()
     const afterInvalid = await purchaseTotal(tokenFin, approvedId)
-    check('金额不平被拒（表单保留且不落账）', afterInvalid === 1 && (invalidClicked ? invalidError.trim().length > 0 : true),
-      { clicked: invalidClicked, error: invalidError, total: afterInvalid, dialog: await page.eval(`!!document.querySelector('[data-testid="purchase-register-dialog"]')`) })
+    check('金额不平被拒（表单保留且不落账）', afterInvalid === 1 && (!invalidClicked || invalidErrorPresent),
+      { clicked: invalidClicked, errorPresent: invalidErrorPresent, total: safeCount(afterInvalid), dialog: await page.eval(`!!document.querySelector('[data-testid="purchase-register-dialog"]')`) })
     await fillField('purchase-payment-amount-2', '200.00')
     const cap2 = { value: null }
     const off2 = registerCaptureHook(cap2)
     try {
       await clickTestId('purchase-submit')
       await page.waitFor(`document.body.innerText.includes('已登记采购，支付记录已写入资金台账。')`, { timeout: 20000, label: '第二次登记成功提示' })
-    } catch (e) { check('第二次登记提交成功', false, e instanceof Error ? e.message : String(e)) } finally { off2() }
+    } catch { check('第二次登记提交成功', false, { submitFailed: true }) } finally { off2() }
     try { await page.waitSettled({ quietMs: 450, timeout: 10000 }) } catch { await sleep(600) }
-    const capBody2 = cap2.value ? JSON.parse(cap2.value.postData || '{}') : null
     const idem2 = cap2.value ? idemHeader(cap2.value.headers) : null
     check('第二次登记生成新 Idempotency-Key', Boolean(idem2 && idem2 !== idem1), { idem1: Boolean(idem1), idem2: Boolean(idem2) })
     const secondData = await apiWait(() => purchaseList(tokenFin, approvedId), (d) => d && Number(d.total) >= 2)
     check('同单第二次登记 1380 落账（API 共 2 条/6 条支付）', Number(secondData?.total) === 2 && (secondData?.list || []).reduce((s, p) => s + ((p.payments || []).length), 0) === 6,
       secondData && { total: secondData.total, payments: (secondData.list || []).reduce((s, p) => s + ((p.payments || []).length), 0) })
-    check('第二次登记请求体正确', Boolean(capBody2) && Math.abs(Number(capBody2.actualAmount) - 1380) < 0.001 && (capBody2.payments || []).length === 3, capBody2)
+    checkSecondPurchaseBody(Boolean(cap2.value), cap2.value?.postData)
     await closePurchaseDialog()
   }
 
@@ -759,7 +802,7 @@ async function runFinanceActions() {
     try {
       await page.waitFor(`document.body.innerText.includes('已登记，待付款人确认到账。')`, { timeout: 12000, label: '登记归还成功提示' })
       check('登记归还成功提示', true)
-    } catch (e) { check('登记归还成功提示', false, e instanceof Error ? e.message : String(e)) }
+    } catch { check('登记归还成功提示', false, { successPromptPresent: false }) }
     try { await page.waitSettled({ quietMs: 450, timeout: 10000 }) } catch { await sleep(600) }
     const adv = await apiWait(() => apiCall('GET', '/admin-api/foray/procurement/advance/get', tokenFin, { params: { paymentId: String(paymentId) } }),
       (r) => r?.code === 0 && Math.abs(Number(r.data?.pendingConfirmAmount) - 100) < 0.001)
@@ -779,7 +822,7 @@ async function runFinanceActions() {
     body: { applicationId: approvedId, actualAmount: '1380.00', purchaserUserId: 9101, purchaseDate: today, payMethod: 'MIXED', payments: [{ sourceType: 'PERSONAL', payerUserId: 9101, amount: '1380.00' }] },
   })
   const afterDeny = await purchaseTotal(tokenFin, approvedId)
-  check('无权角色登记被拒（非 0 业务码/非 2xx 且不落账）', deny.http >= 400 || deny.code !== 0, { http: deny.http, code: deny.code, msg: deny.msg })
+  check('无权角色登记被拒（非 0 业务码/非 2xx 且不落账）', deny.http >= 400 || deny.code !== 0, financeResponseDetail(deny))
   check('无权登记不改变购买数', afterDeny === beforeDeny, { beforeDeny, afterDeny })
 
   // 5) 付款人真实点击确认到账：qa9101 在“我的垫付 → 待确认”点击新归还单的「确认到账」。
@@ -831,14 +874,14 @@ async function runFinanceActions() {
         if (!b) return 'button-missing';
         b.scrollIntoView({ block: 'center' }); b.click(); return 'clicked';
       })()`)
-      if (clickRes !== 'clicked') clickErr = `click=${clickRes}`
+      if (clickRes !== 'clicked') clickErr = 'target-unavailable'
       else await page.waitFor(`document.body.innerText.includes('已确认到账。')`, { timeout: 15000, label: '确认到账成功提示' })
-    } catch (e) { clickErr = e instanceof Error ? e.message : String(e) } finally { offConfirm() }
-    check('付款人真实点击「确认到账」成功提示', !clickErr, clickErr || 'ok')
+    } catch { clickErr = 'action-failed' } finally { offConfirm() }
+    check('付款人真实点击「确认到账」成功提示', !clickErr, { outcome: clickErr })
     const capBody = confirmCap.value?.body
     check('确认到账 UI 请求体携带 repaymentId（非错字段 id）',
       !!capBody && Number(capBody.repaymentId) === Number(newRepayment.id) && capBody.id === undefined,
-      confirmCap.value)
+      { captured: Boolean(confirmCap.value), repaymentIdPresent: capBody?.repaymentId !== undefined, wrongFieldPresent: capBody?.id !== undefined })
     check('确认到账 UI 请求带 Idempotency-Key', Boolean(confirmCap.value?.idem), confirmCap.value && { hasIdem: Boolean(confirmCap.value.idem) })
     const afterAdv = await apiWait(() => apiCall('GET', '/admin-api/foray/procurement/advance/get', tokenPayer, { params: { paymentId: String(paymentId) } }),
       (r) => r?.code === 0 && Math.abs(Number(r.data?.pendingConfirmAmount ?? -1)) < 0.001, 6000)
@@ -871,7 +914,7 @@ async function runFinanceActions() {
     check('重复确认到账被拒（新幂等键）且金额不重复变化',
       (dup.http >= 400 || dup.code !== 0)
       && dupAdv?.code === 0 && Math.abs(Number(dupAdv.data?.pendingConfirmAmount)) < 0.001 && Math.abs(Number(dupAdv.data?.confirmedReturnedAmount) - 100) < 0.001 && Math.abs(Number(dupAdv.data?.outstandingAmount) - 700) < 0.001,
-      { dup: { http: dup.http, code: dup.code, msg: dup.msg }, pending: dupAdv?.data?.pendingConfirmAmount, confirmed: dupAdv?.data?.confirmedReturnedAmount, outstanding: dupAdv?.data?.outstandingAmount })
+      { dup: financeResponseDetail(dup), pending: safeAmount(dupAdv?.data?.pendingConfirmAmount), confirmed: safeAmount(dupAdv?.data?.confirmedReturnedAmount), outstanding: safeAmount(dupAdv?.data?.outstandingAmount) })
   }
 }
 
@@ -1693,23 +1736,37 @@ async function main() {
     await net.start()
   } catch (e) { log(`浏览器环境失败：${e.message}`); writeReports(2); process.exit(2) }
 
-  const list = ONLY.has('full') ? Object.keys(SCENARIOS) : [...ONLY]
-  for (const name of list) {
-    const fn = SCENARIOS[name]
-    if (!fn) { check(`未知场景 ${name}`, false); continue }
-    try { log(`\n[场景] ${name}`); await fn() } catch (e) { check(`场景 ${name} 执行`, false, e instanceof Error ? e.message : String(e)) }
-  }
+  const list = selectedBrowserScenarios(ONLY)
+  await runBrowserScenarios(list)
   try { net.clear() } catch { /* ignore */ }
   try { chrome.close() } catch { /* ignore */ }
-  const gateErrors = evaluateBrowserGate(checks, list, MANIFEST)
+  process.exit(finishBrowserRun(list))
+}
+
+export async function runBrowserScenarios(list, scenarios = SCENARIOS) {
+  for (const name of list) {
+    const fn = scenarios[name]
+    if (!fn) { check(`未知场景 ${name}`, false); continue }
+    try { log(`\n[场景] ${name}`); await fn(check, current) } catch (e) {
+      check(`场景 ${name} 执行`, false, name === 'finance-actions' ? { actionFailed: true } : e instanceof Error ? e.message : String(e))
+    }
+  }
+}
+
+export function selectedBrowserScenarios(selection) {
+  return selection.has('full') ? Object.keys(SCENARIOS) : [...selection]
+}
+
+export function finishBrowserRun(list, manifest = MANIFEST) {
+  const gateErrors = evaluateBrowserGate(checks, list, manifest)
   for (const message of gateErrors) {
     const entry = { scenario: 'gate', page: null, vp: null, name: `gate: ${message}`, ok: false, detail: message }
     checks.push(entry)
     log(`  ✗ ${entry.name}`)
   }
-  const failed = checks.filter((c) => !c.ok && !c.skipped).length
-  writeReports(failed ? 1 : 0)
-  process.exit(failed ? 1 : 0)
+  const code = checks.some((c) => !c.ok && !c.skipped) ? 1 : 0
+  writeReports(code)
+  return code
 }
 
 function writeReports(code) {
@@ -1737,8 +1794,10 @@ function writeReports(code) {
   log(`[phase3-browser] ${code === 0 ? 'PASS' : code === 1 ? 'FAIL' : 'ENV-ERROR'}：${checks.length - failed.length - skipped.length} 通过 / ${failed.length} 失败 / ${skipped.length} 跳过，截图 ${shots.length}`)
 }
 
-if (process.argv.includes('--gate-self-test')) {
-  try { await gateSelfTest() } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) }
-  process.exit(0)
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes('--gate-self-test')) {
+    try { await gateSelfTest() } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1) }
+    process.exit(0)
+  }
+  main().catch((e) => { console.error(e); try { writeReports(2) } catch { /* ignore */ } process.exit(2) })
 }
-main().catch((e) => { console.error(e); try { writeReports(2) } catch { /* ignore */ } process.exit(2) })

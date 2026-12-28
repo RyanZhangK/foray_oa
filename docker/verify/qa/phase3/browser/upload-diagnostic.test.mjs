@@ -1,5 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { observeUploadRequest, sanitizeUploadDiagnostic } from './upload-diagnostic.mjs'
 
 class FakeConnection {
@@ -167,4 +171,111 @@ test('typed allowlist strips content, secrets and nonconforming values', () => {
     registrationHasSameFileId: null, downloadRan: false, downloadHttp200: true, downloadPdfHeader: false,
   })
   assert.doesNotMatch(JSON.stringify(safe), /secret|private|123/)
+})
+
+const privateFixture = /PRIVATE-(?:TOKEN|IDEM|MESSAGE|FILE|REQUEST|MALFORMED)|987654321201|987654321202/
+const voucherCheck = '首次登记请求体携带实际上传凭证 voucherFileIds'
+const downloadCheck = '已登记凭证可按 fileId 下载合成 PDF'
+const replayCheck = '首次请求同 Idempotency-Key 重放幂等'
+const countCheck = '幂等重放后仍只有 1 条购买'
+const bodyCheck = '第二次登记请求体正确'
+
+function fixtureReport(t, mode) {
+  const dir = mkdtempSync(join(tmpdir(), 'foray-phase3-finance-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const program = `
+    import { checkFirstPurchaseVoucher, checkPurchaseVoucherDownload, checkPurchaseReplay,
+      checkSecondPurchaseBody, runBrowserScenarios, selectedBrowserScenarios, finishBrowserRun }
+      from ${JSON.stringify(new URL('./phase3.mjs', import.meta.url).href)}
+    import { observeUploadRequest } from ${JSON.stringify(new URL('./upload-diagnostic.mjs', import.meta.url).href)}
+    ${FakeConnection.toString()}
+    const [mode] = process.argv.slice(1)
+    const manifest = { pages: [{ key: 'test-page' }], viewports: ['360', '390', '430', '768', '1366', '1920'].map(key => ({ key })) }
+    const full = selectedBrowserScenarios(new Set(['full']))
+    const fixtures = Object.fromEntries(full.map(scenario => [scenario, (check, current) => {
+      Object.assign(current, { scenario, page: null, vp: null })
+      if (scenario === 'matrix') {
+        current.page = 'test-page'
+        for (const { key } of manifest.viewports) { current.vp = key; check('fixture matrix', true) }
+      } else check('fixture ' + scenario, true)
+    }]))
+    fixtures['finance-actions'] = async (check, current) => {
+      Object.assign(current, { scenario: 'finance-actions', page: null, vp: null })
+      check('fixture multipart/UI', true)
+      check('fixture registration success', true)
+      const conn = new FakeConnection()
+      const uploadedId = '987654321201'
+      const registeredId = mode === 'wrong-id' ? '987654321202' : uploadedId
+      const observation = observeUploadRequest(conn, 's', 'PRIVATE-REQUEST')
+      conn.body = { body: JSON.stringify({ code: 0, data: { fileId: uploadedId, token: 'PRIVATE-TOKEN' }, msg: 'PRIVATE-MESSAGE' }) }
+      if (mode !== 'unobserved') {
+        conn.emit('Network.responseReceived', { requestId: 'PRIVATE-REQUEST', response: { status: 200 } })
+        conn.emit('Network.loadingFinished', { requestId: 'PRIVATE-REQUEST' })
+        await observation.finished
+      }
+      await checkPurchaseVoucherDownload(new Response('%PDF-PRIVATE-FILE', { status: 200 }))
+      checkFirstPurchaseVoucher([registeredId], observation.matchesRegistration([registeredId]))
+      observation.dispose()
+      const replay = { http: 200, code: 0, msg: 'PRIVATE-MESSAGE', data: { fileId: uploadedId, token: 'PRIVATE-TOKEN' } }
+      const body = { actualAmount: 1380, applicationId: registeredId, voucherFileIds: [uploadedId], payments: [{}, {}, {}], remark: 'PRIVATE-IDEM' }
+      if (mode === 'privacy') {
+        await checkPurchaseReplay({ ...replay, code: 1701 }, 1, async () => 2)
+        await checkPurchaseReplay({ ...replay, code: 'PRIVATE-MESSAGE' }, 1, async () => 1)
+        await checkPurchaseReplay({ ...replay, code: '0' }, 1, async () => 1)
+        await checkPurchaseReplay(null, 1, async () => 1)
+        checkSecondPurchaseBody(true, JSON.stringify({ ...body, actualAmount: 'PRIVATE-MESSAGE', payments: [{}] }))
+        checkSecondPurchaseBody(true, 'PRIVATE-MALFORMED')
+        throw new Error('PRIVATE-MESSAGE')
+      }
+      await checkPurchaseReplay(replay, 1, async () => 1)
+      checkSecondPurchaseBody(true, JSON.stringify(body))
+    }
+    await runBrowserScenarios(full, fixtures)
+    process.exit(finishBrowserRun(full, manifest))
+  `
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', program, mode], {
+    encoding: 'utf8', timeout: 10000, env: { ...process.env, QA_EVIDENCE_DIR: dir },
+  })
+  assert.ifError(result.error)
+  assert.equal(result.signal, null)
+  assert.equal(result.stderr, '')
+  const report = readFileSync(join(dir, 'report.json'), 'utf8')
+  const log = readFileSync(join(dir, 'console.log'), 'utf8')
+  const markdown = readFileSync(join(dir, 'report.md'), 'utf8')
+  for (const output of [result.stdout, log, report, markdown]) assert.doesNotMatch(output, privateFixture)
+  const data = JSON.parse(report)
+  assert.equal(data.exitCode, result.status)
+  return { result, data, log }
+}
+
+test('full gate admits same upload/registration ID and rejects the sole wrong-ID check despite HTTP 200/PDF', (t) => {
+  for (const [mode, exitCode] of [['same-id', 0], ['wrong-id', 1], ['unobserved', 0]]) {
+    const { result, data } = fixtureReport(t, mode)
+    assert.equal(result.status, exitCode)
+    const failures = data.checks.filter(c => !c.ok)
+    assert.deepEqual(failures.map(c => c.name), mode === 'wrong-id' ? [voucherCheck] : [])
+    assert.equal(data.checks.find(c => c.name === downloadCheck)?.ok, true)
+    assert.equal(data.checks.find(c => c.name === voucherCheck)?.ok, mode !== 'wrong-id')
+    if (mode === 'wrong-id') assert.deepEqual(JSON.parse(failures[0].detail), { voucherCount: 1, registrationHasSameFileId: false })
+  }
+})
+
+test('actual console and reports retain only whitelisted finance failure detail', (t) => {
+  const { result, data, log } = fixtureReport(t, 'privacy')
+  assert.equal(result.status, 1)
+  const details = name => data.checks.filter(c => c.name === name && !c.ok).map(c => JSON.parse(c.detail))
+  assert.deepEqual(details(replayCheck), [
+    { http: 200, code: 1701, responseReceived: true },
+    { http: 200, code: null, responseReceived: true },
+    { http: 200, code: null, responseReceived: true },
+    { http: null, code: null, responseReceived: false },
+  ])
+  assert.deepEqual(details(countCheck), [{ after1: 1, after2: 2, replayCode: 1701 }])
+  assert.deepEqual(details(bodyCheck), [
+    { captured: true, parseFailed: false, amount: null, payments: 1 },
+    { captured: true, parseFailed: true, amount: null, payments: null },
+  ])
+  assert.deepEqual(details('场景 finance-actions 执行'), [{ actionFailed: true }])
+  assert.match(log, /"http":200,"code":1701/)
+  assert.match(log, /"parseFailed":true/)
 })
