@@ -4,6 +4,7 @@ import { observeUploadRequest, sanitizeUploadDiagnostic } from './upload-diagnos
 
 class FakeConnection {
   handlers = new Map()
+  calls = []
   body = { body: JSON.stringify({ code: 0, data: { fileId: 123, secret: 'must-not-leak' }, token: 'secret' }) }
   on(method, handler, session) {
     const key = `${session}:${method}`
@@ -15,167 +16,155 @@ class FakeConnection {
     for (const handler of this.handlers.get(`${session}:${method}`) || []) handler(event)
   }
   async send(method, params, session) {
-    assert.equal(method, 'Network.getResponseBody')
-    if (this.expectedRequestId) assert.equal(params.requestId, this.expectedRequestId)
-    if (this.expectedSession) assert.equal(session, this.expectedSession)
+    this.calls.push([method, params, session])
     return this.body
   }
   count() { return [...this.handlers.values()].reduce((n, set) => n + set.size, 0) }
 }
 
-test('same request correlates response and body while concurrent request is ignored', async () => {
+const respond = (conn, requestId = 'req-a', status = 200, session = 's') => {
+  conn.emit('Network.responseReceived', { requestId, response: { status, headers: { token: 'private-header' } } }, session)
+}
+const load = (conn, requestId = 'req-a', session = 's') => conn.emit('Network.loadingFinished', { requestId }, session)
+
+test('passively correlates only the same session and request, once', async () => {
   const conn = new FakeConnection()
-  conn.expectedRequestId = 'req-a'
-  conn.expectedSession = 's'
   const one = observeUploadRequest(conn, 's', 'req-a', Date.now() - 12)
   const two = observeUploadRequest(conn, 's', 'req-b')
   const anotherSession = observeUploadRequest(conn, 'other-session', 'req-a')
-  conn.emit('Network.responseReceived', { requestId: 'req-other', response: { status: 500 } })
-  conn.emit('Network.responseReceived', { requestId: 'req-a', response: { status: 201, headers: { token: 'not-consumed' } } })
-  conn.emit('Network.responseReceived', { requestId: 'req-a', response: { status: 500 } })
-  conn.emit('Network.loadingFinished', { requestId: 'req-a' })
-  await new Promise((resolve) => setImmediate(resolve))
+  respond(conn, 'req-other', 500); load(conn, 'req-other')
+  respond(conn, 'req-a', 201); respond(conn, 'req-a', 500)
+  load(conn); load(conn)
+  await one.finished
   const record = one.snapshot()
+  assert.deepEqual(conn.calls, [['Network.getResponseBody', { requestId: 'req-a' }, 's']])
   assert.equal(record.observed, true)
   assert.ok(record.durationMs >= 0)
   assert.equal(record.httpStatus, 201)
   assert.equal(record.networkFailure, false)
   assert.equal(record.timedOut, false)
+  assert.equal(record.bodyState, 'json')
   assert.equal(record.businessResult, 'success')
+  assert.equal(record.businessCode, 0)
   assert.equal(record.fileIdPresent, true)
-  assert.equal(record.httpStatus, 201)
-  assert.equal(JSON.stringify(one.snapshot()).includes('secret'), false)
+  assert.equal(one.matchesRegistration(['123']), true)
+  for (const ids of [[], [124], [123, 123], ['0123'], ['123x'], [true]]) assert.equal(one.matchesRegistration(ids), false)
+  assert.doesNotMatch(JSON.stringify(record), /123|secret|private-header|req-a/)
   assert.equal(two.snapshot().httpStatus, null)
   assert.equal(anotherSession.snapshot().httpStatus, null)
   one.dispose(); two.dispose(); anotherSession.dispose()
+  assert.equal(one.matchesRegistration([123]), null)
   assert.equal(conn.count(), 0)
 })
 
-test('non-2xx, malformed body, and missing file id fail without leaking body', async () => {
-  const conn = new FakeConnection()
-  const failed = observeUploadRequest(conn, 's', 'req-a')
-  conn.emit('Network.responseReceived', { requestId: 'req-a', response: { status: 500 } })
-  conn.emit('Network.loadingFinished', { requestId: 'req-a' })
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(failed.snapshot().businessResult, 'failure')
-  assert.equal(failed.snapshot().httpStatus, 500)
-  failed.dispose()
-
-  conn.expectedRequestId = 'req-a'
-  conn.body = { body: '{bad-json secret password}' }
-  const malformed = observeUploadRequest(conn, 's', 'req-a')
-  conn.emit('Network.responseReceived', { requestId: 'req-a', response: { status: 200 } })
-  conn.emit('Network.loadingFinished', { requestId: 'req-a' })
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(malformed.snapshot().businessResult, 'malformed')
-  assert.equal(malformed.snapshot().fileIdPresent, null)
-  malformed.dispose()
-
-  conn.expectedRequestId = 'req-a'
-  conn.body = { body: JSON.stringify({ code: 0, data: { fileId: null, accessToken: 'private' } }) }
-  const noId = observeUploadRequest(conn, 's', 'req-a')
-  conn.emit('Network.responseReceived', { requestId: 'req-a', response: { status: 200 } })
-  conn.emit('Network.loadingFinished', { requestId: 'req-a' })
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(noId.snapshot().businessResult, 'failure')
-  assert.equal(noId.snapshot().fileIdPresent, false)
-  assert.equal(JSON.stringify(noId.snapshot()).includes('private'), false)
-  noId.dispose()
-
-  conn.body = { body: JSON.stringify({ code: '0', data: ['bad-shape'] }) }
-  const malformedShape = observeUploadRequest(conn, 's', 'req-a')
-  conn.emit('Network.responseReceived', { requestId: 'req-a', response: { status: 200 } })
-  conn.emit('Network.loadingFinished', { requestId: 'req-a' })
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(malformedShape.snapshot().businessResult, 'malformed')
-  assert.equal(malformedShape.snapshot().fileIdPresent, null)
-  malformedShape.dispose()
+test('classifies HTTP 200 JSON envelope and types without returning values other than code', async () => {
+  const cases = [
+    [{ code: 1003002, data: null }, 'business-rejected', 'number', 1003002, 'null', 'missing', false],
+    [{ code: -1, data: { fileId: 42 } }, 'business-rejected', 'number', -1, 'object', 'number', true],
+    [{ data: [] }, 'missing-code', 'missing', null, 'array', 'missing', false],
+    [{ code: '0', data: 'sensitive' }, 'invalid-code', 'string', null, 'string', 'missing', false],
+    [{ code: 1.25 }, 'invalid-code', 'number', null, 'missing', 'missing', false],
+    [{ code: 2147483648 }, 'invalid-code', 'number', null, 'missing', 'missing', false],
+    [{ code: 0 }, 'invalid-file-id', 'number', 0, 'missing', 'missing', false],
+    [{ code: 0, data: { fileId: null } }, 'invalid-file-id', 'number', 0, 'object', 'null', false],
+    [{ code: 0, data: { fileId: 0 } }, 'invalid-file-id', 'number', 0, 'object', 'number', false],
+    [{ code: 0, data: { fileId: 9007199254740992 } }, 'invalid-file-id', 'number', 0, 'object', 'number', false],
+    [{ code: 0, data: { fileId: '9223372036854775808' } }, 'invalid-file-id', 'number', 0, 'object', 'string', false],
+    [{ code: 0, data: { fileId: '9223372036854775807' } }, 'success', 'number', 0, 'object', 'string', true],
+  ]
+  for (const [payload, result, codeShape, businessCode, dataShape, fileIdShape, fileIdPresent] of cases) {
+    const conn = new FakeConnection()
+    conn.body = { body: JSON.stringify({ ...payload, msg: 'sensitive', token: 'private-token' }) }
+    const observation = observeUploadRequest(conn, 's', 'req-a')
+    respond(conn); load(conn)
+    await observation.finished
+    const record = observation.snapshot()
+    assert.equal(record.bodyState, 'json')
+    assert.equal(record.rootShape, 'object')
+    assert.deepEqual([record.businessResult, record.codeShape, record.businessCode, record.dataShape, record.fileIdShape, record.fileIdPresent],
+      [result, codeShape, businessCode, dataShape, fileIdShape, fileIdPresent])
+    assert.equal(observation.matchesRegistration(['9223372036854775807']), result === 'success' ? true : null)
+    assert.doesNotMatch(JSON.stringify(record), /sensitive|private-token|9223372036854775807/)
+    assert.equal(conn.count(), 0)
+    observation.dispose()
+  }
 })
 
-test('network failure and timeout are distinct from unobserved response', async () => {
-  const conn = new FakeConnection()
-  const failed = observeUploadRequest(conn, 's', 'req-a')
-  conn.emit('Network.loadingFailed', { requestId: 'req-a', errorText: 'net::ERR_CONNECTION_RESET' })
-  assert.equal(failed.snapshot().networkFailure, true)
-  assert.equal(failed.snapshot().businessResult, 'failure')
-  failed.dispose()
-
-  const timed = observeUploadRequest(conn, 's', 'req-b')
-  conn.emit('Network.loadingFailed', { requestId: 'req-b', errorText: 'net::ERR_TIMED_OUT' })
-  assert.equal(timed.snapshot().timedOut, true)
-  assert.equal(timed.snapshot().networkFailure, true)
-  timed.dispose()
-
-  const unknown = observeUploadRequest(conn, 's', 'req-c')
-  assert.deepEqual(unknown.snapshot(), { observed: false, durationMs: null, httpStatus: null, networkFailure: false, timedOut: false, businessResult: 'unobserved', fileIdPresent: null })
-  unknown.markUiTimedOut()
-  assert.equal(unknown.snapshot().timedOut, true)
-  assert.equal(unknown.snapshot().networkFailure, false)
-  assert.equal(unknown.snapshot().businessResult, 'unobserved')
-  assert.equal(conn.count(), 0)
+test('distinguishes non-JSON, wrong root shape, unavailable body and known HTTP failure', async () => {
+  for (const [status, body, bodyState, rootShape, result] of [
+    [200, { body: 'not-json secret' }, 'invalid-json', null, 'malformed'],
+    [200, { body: '[]' }, 'json', 'array', 'malformed'],
+    [200, { body: 'null' }, 'json', 'null', 'malformed'],
+    [200, { body: 'secret', base64Encoded: true }, 'unavailable', null, 'unobserved'],
+    [503, new Error('secret stale body'), 'unavailable', null, 'http-failure'],
+    [500, { body: '{"code":0,"data":{"fileId":123}}' }, 'json', 'object', 'http-failure'],
+  ]) {
+    const conn = new FakeConnection()
+    conn.body = body
+    if (body instanceof Error) conn.send = async () => { throw body }
+    const observation = observeUploadRequest(conn, 's', 'req-a')
+    respond(conn, 'req-a', status); load(conn)
+    await observation.finished
+    const record = observation.snapshot()
+    assert.deepEqual([record.httpStatus, record.bodyState, record.rootShape, record.businessResult], [status, bodyState, rootShape, result])
+    assert.equal(observation.matchesRegistration([123]), null)
+    assert.doesNotMatch(JSON.stringify(record), /secret|123/)
+    assert.equal(conn.count(), 0)
+  }
 })
 
-test('late response-body completion cannot overwrite UI timeout and handlers are removed', async () => {
+test('network failure and network timeout are distinct from UI timeout', async () => {
+  for (const [errorText, timedOut] of [['net::ERR_CONNECTION_RESET secret', false], ['net::ERR_TIMED_OUT secret', true]]) {
+    const conn = new FakeConnection()
+    const observation = observeUploadRequest(conn, 's', 'req-a')
+    respond(conn, 'req-a', 502)
+    conn.emit('Network.loadingFailed', { requestId: 'req-a', errorText })
+    await observation.finished
+    const record = observation.snapshot()
+    assert.equal(record.httpStatus, 502)
+    assert.equal(record.networkFailure, true)
+    assert.equal(record.timedOut, timedOut)
+    assert.equal(record.uiTimedOut, false)
+    assert.equal(record.businessResult, 'network-failure')
+    assert.doesNotMatch(JSON.stringify(record), /secret|ERR_/)
+    assert.equal(conn.count(), 0)
+  }
+})
+
+test('responded but pending body remains unobserved; late completion cannot overwrite disposal', async () => {
   const conn = new FakeConnection()
   let releaseBody
   conn.send = () => new Promise((resolve) => { releaseBody = resolve })
-  const observation = observeUploadRequest(conn, 's', 'req-late')
-  conn.emit('Network.responseReceived', { requestId: 'req-late', response: { status: 200 } })
-  conn.emit('Network.loadingFinished', { requestId: 'req-late' })
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(typeof releaseBody, 'function')
-  observation.markUiTimedOut()
-  releaseBody({ body: JSON.stringify({ code: 0, data: { fileId: 'late-id' } }) })
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(observation.snapshot().timedOut, true)
-  assert.equal(observation.snapshot().businessResult, 'unobserved')
-  assert.equal(observation.snapshot().fileIdPresent, null)
-  assert.equal(conn.count(), 0)
+  const observation = observeUploadRequest(conn, 's', 'req-a')
+  respond(conn); load(conn)
+  const pending = sanitizeUploadDiagnostic({ ...observation.snapshot(), uiTimedOut: true })
+  assert.equal(pending.httpStatus, 200)
+  assert.equal(pending.bodyState, 'pending')
+  assert.equal(pending.businessResult, 'unobserved')
+  assert.equal(pending.uiTimedOut, true)
+  assert.equal(pending.timedOut, false)
   observation.dispose()
-  assert.equal(conn.count(), 0)
-})
-
-test('loading failure retains status and listener cleanup', async () => {
-  const conn = new FakeConnection()
-  const observation = observeUploadRequest(conn, 's', 'req-known-fail')
-  conn.emit('Network.responseReceived', { requestId: 'req-known-fail', response: { status: 502 } })
-  conn.emit('Network.loadingFailed', { requestId: 'req-known-fail', errorText: 'net::ERR_CONNECTION_RESET' })
-  assert.equal(observation.snapshot().httpStatus, 502)
-  assert.equal(observation.snapshot().networkFailure, true)
-  assert.equal(observation.snapshot().businessResult, 'failure')
-  assert.equal(conn.count(), 0)
-})
-
-test('response-body observation error does not erase known HTTP failure', async () => {
-  const conn = new FakeConnection()
-  conn.send = async () => { throw new Error('secret diagnostic exception') }
-  const observation = observeUploadRequest(conn, 's', 'req-fail')
-  conn.emit('Network.responseReceived', { requestId: 'req-fail', response: { status: 503 } })
-  conn.emit('Network.loadingFinished', { requestId: 'req-fail' })
+  await observation.finished
+  releaseBody({ body: '{"code":0,"data":{"fileId":123}}' })
   await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(observation.snapshot().httpStatus, 503)
-  assert.equal(observation.snapshot().businessResult, 'failure')
-  assert.equal(JSON.stringify(observation.snapshot()).includes('secret'), false)
-  observation.dispose()
-  assert.equal(conn.count(), 0)
-})
-
-test('success status without completed business payload remains unobserved', async () => {
-  const conn = new FakeConnection()
-  const observation = observeUploadRequest(conn, 's', 'req-no-body')
-  conn.emit('Network.responseReceived', { requestId: 'req-no-body', response: { status: 200 } })
-  assert.deepEqual(observation.snapshot(), { observed: true, durationMs: null, httpStatus: 200, networkFailure: false, timedOut: false, businessResult: 'unobserved', fileIdPresent: null })
-  observation.markUiTimedOut()
-  assert.equal(observation.snapshot().timedOut, true)
   assert.equal(observation.snapshot().businessResult, 'unobserved')
+  assert.equal(observation.matchesRegistration([123]), null)
   assert.equal(conn.count(), 0)
 })
 
-test('allowlist strips sensitive and malformed fields', () => {
-  const safe = sanitizeUploadDiagnostic({ observed: true, httpStatus: 200, businessResult: 'success', fileIdPresent: true, url: 'http://secret', body: 'secret', token: 'secret', durationMs: -2, headers: { Authorization: 'secret' } })
-  assert.deepEqual(safe, { observed: true, durationMs: null, httpStatus: 200, networkFailure: false, timedOut: false, businessResult: 'success', fileIdPresent: true })
-  assert.deepEqual(sanitizeUploadDiagnostic({ status: 201, durationMs: Infinity, businessResult: 'token-secret', fileIdPresent: '123', requestId: 'private' }), {
-    observed: false, durationMs: null, httpStatus: null, networkFailure: false, timedOut: false, businessResult: 'unobserved', fileIdPresent: null,
+test('typed allowlist strips content, secrets and nonconforming values', () => {
+  const safe = sanitizeUploadDiagnostic({
+    correlation: 'multiple', bodyState: 'bad-secret', businessCode: '999', fileIdPresent: 1,
+    fileIdShape: 'secret-shape', httpStatus: 600, durationMs: -2, businessResult: 'secret-text',
+    registrationHasSameFileId: '123', downloadRan: 1, downloadHttp200: true, downloadPdfHeader: false,
+    url: 'http://secret', body: 'secret', token: 'secret', error: 'secret', requestId: 'private',
+    headers: { Authorization: 'secret', Cookie: 'private' }, fileId: 123, file: 'secret',
   })
-  assert.equal(JSON.stringify(safe).includes('secret'), false)
+  assert.deepEqual(safe, {
+    correlation: 'multiple', observed: false, durationMs: null, httpStatus: null, networkFailure: false, timedOut: false,
+    uiTimedOut: false, bodyState: 'pending', rootShape: null, codeShape: null, businessCode: null,
+    businessResult: 'unobserved', dataShape: null, fileIdShape: null, fileIdPresent: null,
+    registrationHasSameFileId: null, downloadRan: false, downloadHttp200: true, downloadPdfHeader: false,
+  })
+  assert.doesNotMatch(JSON.stringify(safe), /secret|private|123/)
 })

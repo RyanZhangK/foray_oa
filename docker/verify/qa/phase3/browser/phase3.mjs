@@ -580,76 +580,94 @@ async function runFinanceActions() {
   const voucherPath = join(voucherDir, 'qa7-voucher.pdf')
   writeFileSync(voucherPath, '%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\nQA7 synthetic voucher\n')
   await page.conn.send('Network.enable', {}, page.sessionId)
-  const upCap = { value: null }
+  const upCap = { multipart: false, hasFixtureName: false, postDataBytes: 0 }
   const uploadObservations = new Map()
+  let missingNetworkIds = 0
   const offU = net.hook(
-    (url, method) => method === 'POST' && url.includes('/foray/procurement/attachment/upload'),
-    (url, method, paused) => {
+    (url, method) => method === 'POST' && new URL(url).pathname.endsWith('/foray/procurement/attachment/upload'),
+    (_url, _method, paused) => {
       const headers = paused.request?.headers || {}
       const ct = Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || ''
-      upCap.value = { contentType: ct, postData: paused.request?.postData || '' }
-      if (paused.networkId && !uploadObservations.has(paused.networkId)) {
-        const startedAt = Date.now()
-        uploadObservations.set(paused.networkId, observeUploadRequest(page.conn, page.sessionId, paused.networkId, startedAt))
+      const postData = String(paused.request?.postData || '')
+      upCap.multipart = String(ct).startsWith('multipart/form-data')
+      upCap.hasFixtureName = postData.includes('qa7-voucher.pdf')
+      upCap.postDataBytes = Buffer.byteLength(postData)
+      if (!paused.networkId) missingNetworkIds++
+      else if (!uploadObservations.has(paused.networkId)) {
+        uploadObservations.set(paused.networkId, observeUploadRequest(page.conn, page.sessionId, paused.networkId))
       }
       return { continue: true }
     },
   )
-  let uploadErr = null
+  let uploadFailed = false
+  let uiTimedOut = false
+  const uploadLabel = '凭证上传并回显文件名'
   try {
     await setFileInput('purchase-voucher-file', voucherPath)
-    await page.waitFor(`document.body.innerText.includes('qa7-voucher.pdf')`, { timeout: 20000, label: '凭证上传并回显文件名' })
-  } catch (e) { uploadErr = e instanceof Error ? e.message : String(e) } finally { offU() }
-  let uploadDiag = { observed: false, durationMs: null, httpStatus: null, networkFailure: false, timedOut: false, businessResult: 'unobserved', fileIdPresent: null }
+    await page.waitFor(`document.body.innerText.includes('qa7-voucher.pdf')`, { timeout: 20000, label: uploadLabel })
+  } catch (e) {
+    uploadFailed = true
+    uiTimedOut = e instanceof Error && e.message.startsWith(`等待超时（20000ms）：${uploadLabel} @ `)
+  } finally { offU() }
+  const requestCount = missingNetworkIds + uploadObservations.size
+  const correlation = requestCount > 1 ? 'multiple' : missingNetworkIds ? 'missing-network-id' : requestCount === 1 ? 'single' : 'none'
+  const observation = correlation === 'single' ? uploadObservations.values().next().value : null
+  const followup = { registrationHasSameFileId: null, downloadRan: false, downloadHttp200: null, downloadPdfHeader: null }
+  check('凭证以 multipart 上传成功并回显（qa7-voucher.pdf）', !uploadFailed && upCap.multipart && upCap.hasFixtureName,
+    { uploadFailed, uiTimedOut, ...upCap })
+  let capBody1
+  let idem1
+  let voucherIds = null
   try {
-    const snapshots = [...uploadObservations.values()].map((item) => item.snapshot())
-    if (snapshots.length === 1) {
-      uploadDiag = snapshots[0]
-      if (uploadErr && !uploadDiag.observed) {
-        uploadObservations.values().next().value.markUiTimedOut()
-        uploadDiag = uploadObservations.values().next().value.snapshot()
-      }
-    } else if (snapshots.length > 1) {
-      uploadDiag = sanitizeUploadDiagnostic({ ...uploadDiag, observed: snapshots.some((item) => item.observed), networkFailure: snapshots.some((item) => item.networkFailure), timedOut: snapshots.some((item) => item.timedOut), businessResult: 'failure' })
+    const cap1 = { value: null }
+    const off1 = registerCaptureHook(cap1)
+    let submitFailed = false
+    try {
+      await clickTestId('purchase-submit')
+      await page.waitFor(`document.body.innerText.includes('已登记采购，支付记录已写入资金台账。')`, { timeout: 20000, label: '登记采购成功提示' })
+    } catch { submitFailed = true } finally { off1() }
+    check('首次登记提交成功提示', !submitFailed, { submitFailed })
+    try { await page.waitSettled({ quietMs: 450, timeout: 10000 }) } catch { await sleep(600) }
+    if (submitFailed) return
+    try { capBody1 = cap1.value ? JSON.parse(cap1.value.postData || '{}') : null } catch { throw new Error('首次登记请求 JSON 无法解析') }
+    idem1 = cap1.value ? idemHeader(cap1.value.headers) : null
+    check('首次登记请求捕获 Idempotency-Key', Boolean(cap1.value && idem1), { captured: Boolean(cap1.value), hasIdem: Boolean(idem1) })
+    check('首次登记请求体为 MIXED 3 行 1380', Boolean(capBody1) && String(capBody1.applicationId) === String(approvedId)
+      && Math.abs(Number(capBody1.actualAmount) - 1380) < 0.001 && capBody1.payMethod === 'MIXED'
+      && (capBody1.payments || []).length === 3
+      && Math.abs((capBody1.payments || []).reduce((s, p) => s + Number(p.amount), 0) - 1380) < 0.001,
+    { captured: Boolean(capBody1), payments: Array.isArray(capBody1?.payments) ? capBody1.payments.length : null })
+    voucherIds = Array.isArray(capBody1?.voucherFileIds) ? capBody1.voucherFileIds : []
+    check('首次登记请求体携带实际上传凭证 voucherFileIds', voucherIds.length === 1 && Number.isInteger(Number(voucherIds[0])),
+      { voucherCount: voucherIds.length })
+    if (voucherIds.length === 1) {
+      followup.downloadRan = true
+      try {
+        const dl = await fetch(`${API_URL}/admin-api/foray/procurement/attachment/download?id=${voucherIds[0]}`, {
+          headers: { 'tenant-id': '1', Authorization: `Bearer ${tokenApp}` },
+        })
+        followup.downloadHttp200 = dl.status === 200
+        const buf = Buffer.from(await dl.arrayBuffer())
+        followup.downloadPdfHeader = buf.subarray(0, 5).toString('latin1') === '%PDF-'
+        check('已登记凭证可按 fileId 下载合成 PDF', followup.downloadHttp200 && followup.downloadPdfHeader,
+          { status: dl.status, bytes: buf.length })
+      } catch { throw new Error('已登记凭证下载请求或读取失败') }
     }
-  } catch {
-    // Diagnostics are supplementary and must not mask the original upload assertion.
   } finally {
+    // Give the already-issued getResponseBody a short bounded window after business actions; never retry.
+    if (observation) {
+      await Promise.race([observation.finished, sleep(500)])
+      if (capBody1 && voucherIds) followup.registrationHasSameFileId = observation.matchesRegistration(voucherIds)
+    }
+    const snapshots = [...uploadObservations.values()].map((item) => item.snapshot())
+    const transport = observation ? observation.snapshot() : {
+      observed: snapshots.some((item) => item.observed),
+      networkFailure: snapshots.some((item) => item.networkFailure),
+      timedOut: snapshots.some((item) => item.timedOut),
+    }
+    const uploadDiag = sanitizeUploadDiagnostic({ ...transport, correlation, uiTimedOut, ...followup })
     for (const item of uploadObservations.values()) item.dispose()
-  }
-  uploadDiag = sanitizeUploadDiagnostic(uploadDiag)
-  check('凭证以 multipart 上传成功并回显（qa7-voucher.pdf）', !uploadErr
-    && String(upCap.value?.contentType || '').startsWith('multipart/form-data')
-    && String(upCap.value?.postData || '').includes('qa7-voucher.pdf'),
-    { err: uploadErr, contentType: upCap.value?.contentType, postDataBytes: String(upCap.value?.postData || '').length })
-  log(`  凭证上传诊断 ${JSON.stringify(uploadDiag)}`)
-  const cap1 = { value: null }
-  const off1 = registerCaptureHook(cap1)
-  let submitErr1 = null
-  try {
-    await clickTestId('purchase-submit')
-    await page.waitFor(`document.body.innerText.includes('已登记采购，支付记录已写入资金台账。')`, { timeout: 20000, label: '登记采购成功提示' })
-  } catch (e) { submitErr1 = e instanceof Error ? e.message : String(e) } finally { off1() }
-  check('首次登记提交成功提示', !submitErr1, submitErr1 || 'ok')
-  try { await page.waitSettled({ quietMs: 450, timeout: 10000 }) } catch { await sleep(600) }
-  if (submitErr1) return
-  const capBody1 = cap1.value ? JSON.parse(cap1.value.postData || '{}') : null
-  const idem1 = cap1.value ? idemHeader(cap1.value.headers) : null
-  check('首次登记请求捕获 Idempotency-Key', Boolean(cap1.value && idem1), cap1.value ? { hasIdem: Boolean(idem1), body: capBody1 && { applicationId: capBody1.applicationId, actualAmount: capBody1.actualAmount, payMethod: capBody1.payMethod, payments: (capBody1.payments || []).length } } : 'no-capture')
-  check('首次登记请求体为 MIXED 3 行 1380', Boolean(capBody1) && String(capBody1.applicationId) === String(approvedId)
-    && Math.abs(Number(capBody1.actualAmount) - 1380) < 0.001 && capBody1.payMethod === 'MIXED'
-    && (capBody1.payments || []).length === 3
-    && Math.abs((capBody1.payments || []).reduce((s, p) => s + Number(p.amount), 0) - 1380) < 0.001, capBody1)
-  const voucherIds = Array.isArray(capBody1?.voucherFileIds) ? capBody1.voucherFileIds : []
-  check('首次登记请求体携带实际上传凭证 voucherFileIds', voucherIds.length === 1 && Number.isInteger(Number(voucherIds[0])),
-    capBody1 && { voucherFileIds: capBody1.voucherFileIds })
-  if (voucherIds.length === 1) {
-    const dl = await fetch(`${API_URL}/admin-api/foray/procurement/attachment/download?id=${voucherIds[0]}`, {
-      headers: { 'tenant-id': '1', Authorization: `Bearer ${tokenApp}` },
-    })
-    const buf = Buffer.from(await dl.arrayBuffer())
-    check('已登记凭证可按 fileId 下载合成 PDF', dl.status === 200 && buf.subarray(0, 5).toString('latin1') === '%PDF-',
-      { status: dl.status, bytes: buf.length })
+    log(`  凭证上传诊断 ${JSON.stringify(uploadDiag)}`)
   }
   const firstData = await apiWait(() => purchaseList(tokenApp, approvedId), (d) => d && Number(d.total) >= 1)
   check('首次登记后 API 落账 1 条购买/3 条支付', Number(firstData?.total) === 1 && (firstData?.list?.[0]?.payments || []).length === 3, firstData && { total: firstData.total, payments: firstData.list?.[0]?.payments?.length })
