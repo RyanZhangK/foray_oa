@@ -34,6 +34,7 @@ class ForayAttendanceSessionLoaderTest {
     /** 2026-11-30 周一。 */
     private static final LocalDate MONDAY = LocalDate.of(2026, 11, 30);
     private static final LocalDate FRIDAY = MONDAY.plusDays(4);
+    private static final LocalDate SUNDAY = MONDAY.plusDays(6);
     private static final LocalDate NEXT_MONDAY = MONDAY.plusDays(7);
 
     private final ForayAttendancePunchMapper punchMapper = mock(ForayAttendancePunchMapper.class);
@@ -117,6 +118,67 @@ class ForayAttendanceSessionLoaderTest {
         assertEquals(1, sessions.size());
         assertTrue(sessions.get(0).isValidSession());
         verify(punchMapper, never()).selectFirstValidCheckOutAtOrAfter(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("周末闭区间：周日的闭合与未闭合会话都保留，工作日不受影响")
+    void includesClosedAndOpenSundaySessions() {
+        List<ForayAttendancePunchDO> punches = List.of(
+                punch(1L, MONDAY, 9, 0, 1), punch(2L, MONDAY, 17, 0, 2),
+                punch(3L, SUNDAY, 9, 0, 1), punch(4L, SUNDAY, 17, 0, 2), punch(5L, SUNDAY, 23, 0, 1));
+        when(punchMapper.selectListByUserIdAndTimeRange(USER_ID, MONDAY.atStartOfDay(),
+                NEXT_MONDAY.atStartOfDay())).thenReturn(punches);
+
+        ForayAttendanceSessionLoader.LoadResult result = loader.load(USER_ID, MONDAY, SUNDAY);
+
+        assertEquals(List.of(
+                new ForayAttendancePunchRow(MONDAY.atTime(9, 0), MONDAY.atTime(17, 0)),
+                new ForayAttendancePunchRow(SUNDAY.atTime(9, 0), SUNDAY.atTime(17, 0)),
+                new ForayAttendancePunchRow(SUNDAY.atTime(23, 0), null)), result.sessions());
+        assertEquals(punches, result.rangePunches());
+        verify(punchMapper).selectFirstValidCheckOutAtOrAfter(USER_ID, NEXT_MONDAY.atStartOfDay());
+    }
+
+    @Test
+    @DisplayName("单日闭区间：保留跨午夜进入当日的会话和当日普通会话")
+    void singleDayIncludesOvernightAndSameDaySessions() {
+        LocalDate tuesday = MONDAY.plusDays(1);
+        LocalDate wednesday = tuesday.plusDays(1);
+        when(punchMapper.selectListByUserIdAndTimeRange(USER_ID, tuesday.atStartOfDay(),
+                wednesday.atStartOfDay())).thenReturn(List.of(
+                punch(2L, tuesday, 1, 0, 2), punch(3L, tuesday, 9, 0, 1), punch(4L, tuesday, 17, 0, 2)));
+        when(punchMapper.selectFirstValidCheckInAfter(USER_ID, null, null, tuesday.atStartOfDay()))
+                .thenReturn(punch(1L, MONDAY, 23, 0, 1));
+
+        assertEquals(List.of(
+                new ForayAttendancePunchRow(MONDAY.atTime(23, 0), tuesday.atTime(1, 0)),
+                new ForayAttendancePunchRow(tuesday.atTime(9, 0), tuesday.atTime(17, 0))),
+                loader.loadSessions(USER_ID, tuesday, tuesday));
+    }
+
+    @Test
+    @DisplayName("周界：周日跨周会话补取签退，但仅发生在下周一的会话不进入前周")
+    void sharesCrossWeekSessionButExcludesMondayOnlySession() {
+        LocalDate nextSunday = NEXT_MONDAY.plusDays(6);
+        LocalDateTime boundary = NEXT_MONDAY.atStartOfDay();
+        ForayAttendancePunchDO sundayIn = punch(1L, SUNDAY, 23, 0, 1);
+        ForayAttendancePunchDO mondayOut = punch(2L, NEXT_MONDAY, 1, 0, 2);
+        when(punchMapper.selectListByUserIdAndTimeRange(USER_ID, MONDAY.atStartOfDay(), boundary))
+                .thenReturn(List.of(sundayIn));
+        when(punchMapper.selectFirstValidCheckOutAtOrAfter(USER_ID, boundary)).thenReturn(mondayOut);
+        when(punchMapper.selectFirstValidCheckInAfter(USER_ID, null, null, boundary)).thenReturn(sundayIn);
+        when(punchMapper.selectListByUserIdAndTimeRange(USER_ID, boundary, nextSunday.plusDays(1).atStartOfDay()))
+                .thenReturn(List.of(mondayOut, punch(3L, NEXT_MONDAY, 9, 0, 1),
+                        punch(4L, NEXT_MONDAY, 17, 0, 2)));
+
+        ForayAttendancePunchRow crossWeek = new ForayAttendancePunchRow(SUNDAY.atTime(23, 0),
+                NEXT_MONDAY.atTime(1, 0));
+        ForayAttendanceSessionLoader.LoadResult previousWeek = loader.load(USER_ID, MONDAY, SUNDAY);
+        assertEquals(List.of(crossWeek), previousWeek.sessions());
+        assertEquals(List.of(sundayIn), previousWeek.rangePunches());
+        assertEquals(List.of(crossWeek,
+                new ForayAttendancePunchRow(NEXT_MONDAY.atTime(9, 0), NEXT_MONDAY.atTime(17, 0))),
+                loader.loadSessions(USER_ID, NEXT_MONDAY, nextSunday));
     }
 
     private static ForayAttendancePunchDO punch(Long id, LocalDate day, int hour, int minute, int type) {
