@@ -55,8 +55,9 @@ public class ForayAttendanceSessionLoader {
         if (toDate.isBefore(fromDate)) {
             throw new IllegalArgumentException("加载区间结束日期不能早于开始日期");
         }
+        LocalDate toDateExclusive = toDate.plusDays(1);
         LocalDateTime rangeStart = fromDate.atStartOfDay();
-        LocalDateTime rangeEndExclusive = toDate.plusDays(1).atStartOfDay();
+        LocalDateTime rangeEndExclusive = toDateExclusive.atStartOfDay();
 
         // 1. 范围内有效打卡
         List<ForayAttendancePunchDO> punches = punchMapper.selectListByUserIdAndTimeRange(
@@ -95,8 +96,8 @@ public class ForayAttendanceSessionLoader {
             }
         }
 
-        // 5. 只保留与范围有交集的完整会话
-        return new LoadResult(ForayAttendanceCalculator.sessionsTouching(sessions, fromDate, toDate),
+        // 5. 与取数共用右开边界，只保留与范围有交集的完整会话
+        return new LoadResult(ForayAttendanceCalculator.sessionsTouching(sessions, fromDate, toDateExclusive),
                 punches == null ? new ArrayList<>() : punches);
     }
 
