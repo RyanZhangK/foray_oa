@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendanceCalculator;
+import cn.iocoder.yudao.module.foray.attendance.business.ForayAttendancePunchRow;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceSettleResultRespVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekPageReqVO;
 import cn.iocoder.yudao.module.foray.attendance.controller.admin.week.vo.ForayAttendanceWeekRespVO;
@@ -51,6 +52,7 @@ import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRule
 import cn.iocoder.yudao.module.foray.attendance.service.rule.ForayAttendanceRuleServiceImpl;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceSettlementSourceEnum;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceSessionLoader;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceUserWeek;
 import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -190,6 +192,90 @@ class ForayAttendanceWeekServiceTest {
         verify(summaryMapper, never()).updateById(any(ForayAttendanceWeeklySummaryDO.class));
         verify(summaryMapper, never()).deleteById(anyLong());
         verify(summaryMapper).insert(any(ForayAttendanceWeeklySummaryDO.class));
+    }
+
+    @Test
+    @DisplayName("周日新增会话：变更重算追加正确指纹的版本，相同事实重跑复用它")
+    void sundayPunchesAppendOneVersionAndAreIdempotentOnRecalculation() {
+        LocalDate saturday = MONDAY.plusDays(5);
+        LocalDate sunday = MONDAY.plusDays(6);
+        ForayAttendancePunchDO saturdayIn = punchRow(1L, saturday.atTime(9, 0), 1);
+        ForayAttendancePunchDO saturdayOut = punchRow(2L, saturday.atTime(10, 0), 2);
+        ForayAttendancePunchDO sundayIn = punchRow(3L, sunday.atTime(9, 0), 1);
+        ForayAttendancePunchDO sundayOut = punchRow(4L, sunday.atTime(11, 0), 2);
+        String originalFingerprint = ForayAttendanceCalculator.fingerprint(List.of(
+                new ForayAttendancePunchRow(saturdayIn.getPunchTime(), saturdayOut.getPunchTime())), List.of());
+        String changedFingerprint = ForayAttendanceCalculator.fingerprint(List.of(
+                new ForayAttendancePunchRow(saturdayIn.getPunchTime(), saturdayOut.getPunchTime()),
+                new ForayAttendancePunchRow(sundayIn.getPunchTime(), sundayOut.getPunchTime())), List.of());
+        stubPunches(USER_ID, List.of(saturdayIn, saturdayOut));
+        ForayAttendanceWeeklySummaryDO original = weekService.settleUserWeek(USER_ID, MONDAY,
+                ForayAttendanceSettlementSourceEnum.JOB.getSource());
+        assertEquals(1, original.getCalculationVersion());
+        assertEquals(60, original.getWorkedMinutes());
+        assertEquals(originalFingerprint, original.getPunchFingerprint());
+        when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(original);
+        when(summaryMapper.selectListByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(List.of(original));
+        when(summaryMapper.selectByFingerprint(USER_ID, MONDAY, 1L, 1800, 1800, originalFingerprint))
+                .thenReturn(original);
+        stubPunches(USER_ID, List.of(saturdayIn, saturdayOut, sundayIn, sundayOut));
+        var target = List.of(new ForayAttendanceUserWeek(USER_ID, MONDAY));
+
+        ForayAttendanceSettleResultRespVO changed = weekService.recalculateSettledUserWeeks(target);
+
+        assertEquals(0, changed.getFailedUsers());
+        assertEquals(1, changed.getCreatedVersions());
+        ArgumentCaptor<ForayAttendanceWeeklySummaryDO> summaries =
+                ArgumentCaptor.forClass(ForayAttendanceWeeklySummaryDO.class);
+        verify(summaryMapper, times(2)).insert(summaries.capture());
+        ForayAttendanceWeeklySummaryDO updated = summaries.getAllValues().get(1);
+        assertEquals(2, updated.getCalculationVersion());
+        assertEquals(180, updated.getWorkedMinutes());
+        assertEquals(changedFingerprint, updated.getPunchFingerprint());
+        assertNotEquals(original.getPunchFingerprint(), updated.getPunchFingerprint());
+        ArgumentCaptor<ForayAttendanceDayRowDO> rows = ArgumentCaptor.forClass(ForayAttendanceDayRowDO.class);
+        verify(dayRowMapper, times(14)).insert(rows.capture());
+        List<ForayAttendanceDayRowDO> sundays = rows.getAllValues().stream()
+                .filter(row -> sunday.equals(row.getWorkDate())).toList();
+        assertEquals(2, sundays.size());
+        assertEquals(original.getId(), sundays.get(0).getSummaryId());
+        assertEquals(0, sundays.get(0).getWorkedSeconds());
+        assertEquals(updated.getId(), sundays.get(1).getSummaryId());
+        assertEquals(7200, sundays.get(1).getWorkedSeconds());
+        assertEquals(sundayIn.getPunchTime(), sundays.get(1).getFirstCheckInAt());
+        assertEquals(sundayOut.getPunchTime(), sundays.get(1).getLastCheckOutAt());
+
+        when(summaryMapper.selectLatestByUserIdAndWeekStart(USER_ID, MONDAY)).thenReturn(updated);
+        when(summaryMapper.selectByFingerprint(USER_ID, MONDAY, 1L, 1800, 1800, changedFingerprint))
+                .thenReturn(updated);
+        ForayAttendanceSettleResultRespVO unchanged = weekService.recalculateSettledUserWeeks(target);
+        assertEquals(0, unchanged.getFailedUsers());
+        assertEquals(0, unchanged.getCreatedVersions());
+        assertEquals(1, unchanged.getReusedVersions());
+        verify(summaryMapper, times(2)).insert(any(ForayAttendanceWeeklySummaryDO.class));
+        verify(dayRowMapper, times(14)).insert(any(ForayAttendanceDayRowDO.class));
+        verify(summaryMapper, never()).updateById(any(ForayAttendanceWeeklySummaryDO.class));
+        verify(summaryMapper, never()).deleteById(anyLong());
+        assertEquals(originalFingerprint, original.getPunchFingerprint());
+        assertEquals(60, original.getWorkedMinutes());
+    }
+
+    @Test
+    @DisplayName("周预览：周日工时和指纹使用实时会话，但不写结算")
+    void unsettledPreviewIncludesSundayWithoutWritingSnapshot() {
+        LocalDate sunday = MONDAY.plusDays(6);
+        LocalDateTime in = sunday.atTime(9, 0);
+        LocalDateTime out = sunday.atTime(11, 0);
+        stubPunches(USER_ID, List.of(punchRow(1L, in, 1), punchRow(2L, out, 2)));
+
+        ForayAttendanceWeekRespVO preview = weekService.buildWeekView(USER_ID, MONDAY);
+
+        assertFalse(preview.getSettled());
+        assertEquals(120, preview.getWorkedMinutes());
+        assertEquals(ForayAttendanceCalculator.fingerprint(List.of(new ForayAttendancePunchRow(in, out)), List.of()),
+                preview.getPunchFingerprint());
+        verify(summaryMapper, never()).insert(any(ForayAttendanceWeeklySummaryDO.class));
+        verify(dayRowMapper, never()).insert(any(ForayAttendanceDayRowDO.class));
     }
 
     @Test
