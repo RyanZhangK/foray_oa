@@ -39,9 +39,11 @@ export function createApiClient({ baseUrl, timeoutMs = 20000 } = {}) {
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
+        redirect: 'error',
       })
-    } catch (err) {
-      throw new ApiError(`${method} ${path} 网络失败：${err?.message || err}`, { url: String(url) })
+      if (response.status >= 300 && response.status < 400) throw new Error('redirect')
+    } catch {
+      throw new ApiError(`${method} ${path} 网络失败或禁止的重定向`, { url: String(url) })
     } finally {
       clearTimeout(timer)
     }

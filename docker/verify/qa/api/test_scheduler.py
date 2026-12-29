@@ -22,7 +22,7 @@ from datetime import timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from lib import err_brief, EVIDENCE, W, check, dstr, one, save_results, sql
+from lib import err_brief, EVIDENCE, W, check, dstr, one, require_qa_targets, save_results, sql
 
 PROJECT = os.environ.get("COMPOSE_PROJECT_NAME") or os.environ.get("PROJECT") or "foray-qa"
 ENV_FILE = os.path.abspath(os.environ.get("ENV_FILE", ""))
@@ -97,6 +97,7 @@ def wait_healthy(cid, timeout=120):
 
 
 def main():
+    require_qa_targets()
     rc, out = run(["docker", "compose", "-p", PROJECT, "--env-file", ENV_FILE, "ps", "-q", "server"])
     cid = out.strip().splitlines()[0] if out.strip() else ""
     if not cid:

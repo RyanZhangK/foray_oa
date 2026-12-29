@@ -1,408 +1,407 @@
-name: Issue 5 隔离发布验证
+name: Foray CI
 
-# 只在验证分支 push 或手动触发；不跑 master/PR 的常规 CI，不部署、不接触生产。
-# t22 裁决：ubuntu runner + 临时 Docker Compose 项目；只读权限、仅合成数据。
 on:
+  pull_request:
+    branches: [master, develop, fix/issue-5-reliability, 'feat/issue-6-*']
   push:
-    branches: ["verify/**", "verify-*"]
+    branches: [master, develop, 'verify/**', 'verify-*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # 端口与镜像 tag 为固定隔离值，所有验证 run 串行，避免并发抢端口/互相覆盖镜像
-  group: release-verify-${{ github.ref }}
-  cancel-in-progress: false
+  group: foray-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  BASELINE_SHA: bc0a7edbf59844dcb1781e8bf564694d18695193
+  CURRENT_SHA: ${{ github.sha }}
+  PREVIOUS_IMAGE_TAG: foray-oa-server:verify-previous
 
 jobs:
-  verify:
-    name: 干净构建 + Compose 隔离栈 + 恢复/迁移/回滚演练
+  plan:
+    name: 事件与覆盖计划
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.route.outputs.plan }}
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: route
+        run: python3 docker/verify/ci/plan.py route
+      - run: python3 docker/verify/ci/selftest.py
+
+  backend:
+    name: Java 17 轻量 Foray 单测与打包（无数据库）
+    needs: plan
+    if: ${{ needs.plan.outputs.mode == 'backend' || needs.plan.outputs.mode == 'both' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/java-ci
+      - name: 运行既有 Foray 自有测试并验证报告
+        run: |
+          unset FORAY_FUND_IT_DB FORAY_FUND_IT_CNF
+          mvn -B -ntp -pl foray-server -am '-Dtest=cn.iocoder.yudao.module.foray.**.*Test' -Dsurefire.failIfNoSpecifiedTests=false test
+          python3 docker/verify/ci/evidence.py junit ordinary | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 打包，不重复测试
+        run: mvn -B -ntp -pl foray-server -am -DskipTests package
+      - name: 封存可执行 JAR 和同轮身份
+        run: |
+          mkdir "$RUNNER_TEMP/source-jar"
+          cp foray-server/target/foray-server.jar "$RUNNER_TEMP/source-jar/"
+          mvn -v > "$RUNNER_TEMP/maven-version.txt"
+          python3 docker/verify/ci/evidence.py seal jar "$RUNNER_TEMP/source-jar" "$RUNNER_TEMP/maven-version.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foray-server-jar-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-jar/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+
+  database:
+    name: Java 17 全 reactor + 真 MySQL 资金并发与打包
+    needs: plan
+    if: ${{ needs.plan.outputs.mode == 'full' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/java-ci
+      - name: SQL 副本、权限种子与现有门禁自检
+        run: |
+          bash docker/verify/ci/sql-check.sh
+          python3 docker/verify/qa/phase3/selftest.py
+      - name: 隔离 MySQL 8，按库最小权限，未健康或初始化失败即停止
+        run: bash docker/verify/ci/stack.sh database
+      - name: 真 MySQL 下运行旧 release 完整 reactor，逐方法核验资金用例
+        run: |
+          mvn -B -ntp -pl foray-server,yudao-module-foray-attendance/yudao-module-foray-attendance-server,yudao-module-foray-procurement/yudao-module-foray-procurement-server -am clean test
+          python3 docker/verify/qa/phase3/junit_gate.py --reports . --source-root . | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 docker/verify/ci/evidence.py junit full | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 发布同一 checkout 的可执行 JAR
+        run: |
+          mvn -B -ntp -pl foray-server -am -DskipTests package
+          mkdir "$RUNNER_TEMP/source-jar"
+          cp foray-server/target/foray-server.jar "$RUNNER_TEMP/source-jar/"
+          mvn -v > "$RUNNER_TEMP/maven-version.txt"
+          python3 docker/verify/ci/evidence.py seal jar "$RUNNER_TEMP/source-jar" "$RUNNER_TEMP/maven-version.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foray-server-jar-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-jar/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+      - if: ${{ always() }}
+        name: 清理本轮 MySQL fixture
+        run: bash docker/verify/ci/stack.sh database-cleanup
+
+  frontend:
+    name: Node 20 类型检查、Lint、浏览器交互和 dist
+    needs: plan
+    if: ${{ contains(fromJSON('["frontend","both","full"]'), needs.plan.outputs.mode) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: foray-ui/package-lock.json
+      - name: 安装隔离浏览器依赖
+        run: bash docker/verify/ci/stack.sh browser
+      - name: 锁文件安装、类型检查、零 warning Lint 和构建
+        working-directory: foray-ui
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run build:only
+      - name: 真 Chrome（含打印）测试逐项验收，不接受零执行/跳过
+        run: |
+          npm --prefix foray-ui test | tee "$RUNNER_TEMP/frontend.tap"
+          python3 docker/verify/ci/evidence.py tap "$RUNNER_TEMP/frontend.tap" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 封存同轮 dist
+        run: |
+          mkdir "$RUNNER_TEMP/source-dist"
+          cp -a foray-ui/dist "$RUNNER_TEMP/source-dist/"
+          { node -v; npm -v; "$BROWSER_CHROME_BIN" --version; } > "$RUNNER_TEMP/node-version.txt"
+          python3 docker/verify/ci/evidence.py seal dist "$RUNNER_TEMP/source-dist" "$RUNNER_TEMP/node-version.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foray-ui-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-dist/
+          retention-days: 3
+          if-no-files-found: error
+
+  source_build:
+    name: 干净检出，默认 Dockerfile 源码构建与双 Compose 模板
+    needs: plan
+    if: ${{ needs.plan.outputs.mode == 'full' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: 不使用同轮制品、不使用外来 BuildKit cache
+        run: |
+          test -z "$(git status --porcelain)"
+          docker build --no-cache -t foray-oa:verify .
+          docker build --no-cache -t foray-oa-ui:verify ./foray-ui
+          docker compose --env-file .env.example config -q
+          docker compose --env-file .env.nas.example -f docker-compose.yml -f docker-compose.nas.yml config -q
+          bash docker/verify/ci/stack.sh source-images | tee -a "$GITHUB_STEP_SUMMARY"
+
+  images:
+    name: 校验 JAR/dist 并仅封装一次当前版本镜像
+    needs: [plan, database, frontend]
+    if: ${{ needs.plan.outputs.mode == 'full' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: foray-server-jar-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-jar
+      - uses: actions/download-artifact@v4
+        with:
+          name: foray-ui-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-dist
+      - name: 拒绝缺失、旧轮或不匹配 artifact，构建同 SHA 镜像
+        run: |
+          python3 docker/verify/ci/evidence.py check jar "$RUNNER_TEMP/source-jar" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 docker/verify/ci/evidence.py check dist "$RUNNER_TEMP/source-dist" | tee -a "$GITHUB_STEP_SUMMARY"
+          UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          docker build --target ci-artifact --build-context "ci_payload=$RUNNER_TEMP/source-jar" \
+            --build-arg BUILD_REVISION="$GITHUB_SHA" --build-arg BUILD_TIME="$UTC" -t foray-oa-server:local .
+          docker build --target ci-artifact --build-context "ci_payload=$RUNNER_TEMP/source-dist" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t foray-oa-ui:local ./foray-ui
+          mkdir "$RUNNER_TEMP/current-images"
+          bash docker/verify/ci/stack.sh image-ids > "$RUNNER_TEMP/current-images/images.json"
+          docker image save foray-oa-server:local foray-oa-ui:local | gzip -1 > "$RUNNER_TEMP/current-images/current-images.tar.gz"
+          { docker version; docker buildx version; } > "$RUNNER_TEMP/image-tools.txt"
+          python3 docker/verify/ci/evidence.py seal images "$RUNNER_TEMP/current-images" "$RUNNER_TEMP/image-tools.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foray-current-images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/current-images/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+
+  qa:
+    name: 独立 Compose QA，API/DB、权限冷热、CSV、六尺寸浏览器和真实打印刷新
+    needs: [plan, images]
+    if: ${{ needs.plan.outputs.mode == 'full' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PROJECT: foray-qa-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_PROJECT_NAME: foray-qa-${{ github.run_id }}-${{ github.run_attempt }}
+      ENV_FILE: ${{ github.workspace }}/.env.qa
+      EVIDENCE_DIR: ${{ github.workspace }}/artifacts/qa
+      FORAY_API_URL: http://127.0.0.1:48080
+      FORAY_UI_URL: http://127.0.0.1:18080
+      OA_QA: 'true'
+      QA_PHASE3: 'true'
+      QA_REFRESH_SLOW: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/download-artifact@v4
+        with:
+          name: foray-current-images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/current-images
+      - name: 同 SHA 镜像核验、浏览器和隔离栈健康
+        run: |
+          bash docker/verify/ci/stack.sh load-images
+          bash docker/verify/ci/stack.sh browser
+          mkdir -p "$EVIDENCE_DIR"
+          printf 'sha=%s\nref=%s\nrun=%s/%s/actions/runs/%s/attempts/%s\n' "$GITHUB_SHA" "$GITHUB_REF" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$EVIDENCE_DIR/revision.log"
+          bash docker/verify/ci/stack.sh start
+      - name: 运行原 QA 及完整 Phase3，不允许缺失/陈旧验收索引
+        run: |
+          bash docker/verify/qa/run.sh
+          test -s "$EVIDENCE_DIR/phase3/report.md"
+          python3 docker/verify/ci/evidence.py acceptance "$EVIDENCE_DIR/phase3/acceptance-index.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: ${{ always() }}
+        name: 清理本轮 Compose 项目/卷，保存脱敏状态
+        run: |
+          mkdir -p "$EVIDENCE_DIR/api"
+          bash docker/verify/ci/stack.sh stack-status > "$EVIDENCE_DIR/api/stack-status.log" 2>&1 || true
+          bash docker/verify/ci/stack.sh stop
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: foray-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/qa/revision.log
+            artifacts/qa/api/*.log
+            artifacts/qa/api/results_*.json
+            artifacts/qa/browser/report.md
+            artifacts/qa/browser/report.json
+            artifacts/qa/browser/console.log
+            artifacts/qa/browser/shots/*.png
+            artifacts/qa/browser/screenshots/*.png
+            artifacts/qa/migration.log
+            artifacts/qa/recovery.log
+            artifacts/qa/phase3/acceptance-index.json
+            artifacts/qa/phase3/report.md
+            artifacts/qa/phase3/**/*.json
+            artifacts/qa/phase3/**/*.log
+            artifacts/qa/phase3/**/*.md
+            artifacts/qa/phase3/**/*.png
+            artifacts/qa/phase3/**/*.pdf
+          retention-days: 30
+          if-no-files-found: warn
+
+  release:
+    name: 独立 Compose 备份恢复、迁移幂等、失败回滚与真实上一版本回退
+    needs: [plan, images]
+    if: ${{ needs.plan.outputs.mode == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       PROJECT: foray-verify-${{ github.run_id }}-${{ github.run_attempt }}
-      ENV_FILE: ${{ github.workspace }}/.env.verify
       COMPOSE_PROJECT_NAME: foray-verify-${{ github.run_id }}-${{ github.run_attempt }}
+      ENV_FILE: ${{ github.workspace }}/.env.verify
       EVIDENCE_DIR: ${{ github.workspace }}/artifacts
-      # t33：Issue 7 的上一版本回滚对象为 #6 发布基线 bc0a7ed；previous 由基线提交
-      # 在 Actions 隔离环境构建，new 为当前提交；两者 revision 标签与 SHA 必须分别一致且镜像 ID 不同。
-      BASELINE_SHA: bc0a7edbf59844dcb1781e8bf564694d18695193
-      CURRENT_SHA: ${{ github.sha }}
-      PREVIOUS_IMAGE_TAG: foray-oa-server:verify-previous
-
     steps:
-      - name: 检出代码（干净工作区）
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          # 需要完整历史定位并 worktree 检出基线提交（真实上一版本镜像构建）
+          ref: ${{ github.sha }}
           fetch-depth: 0
-
-      - name: 清理未跟踪文件（干净构建前提）
-        run: |
-          git status --porcelain
-          git clean -ffdx
-          git rev-parse --abbrev-ref HEAD
-          git rev-parse HEAD
-
-      - name: 安装 JDK 17 / Maven
-        uses: actions/setup-java@v4
+          persist-credentials: false
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
-          cache: maven
-
-      - name: 安装 Maven 3.9.11（与契约固定版本一致）
-        run: |
-          curl -fsSL https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz -o /tmp/apache-maven-3.9.11-bin.tar.gz
-          tar -xzf /tmp/apache-maven-3.9.11-bin.tar.gz -C /opt
-          echo "/opt/apache-maven-3.9.11/bin" >> "$GITHUB_PATH"
-          /opt/apache-maven-3.9.11/bin/mvn -v
-
-      - name: 安装 Node 20
-        uses: actions/setup-node@v4
+          java-version: '17'
+      - uses: actions/download-artifact@v4
         with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: foray-ui/package-lock.json
-
-      - name: 记录工具链版本
+          name: foray-current-images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/current-images
+      - uses: actions/download-artifact@v4
+        with:
+          name: foray-server-jar-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-jar
+      - uses: actions/download-artifact@v4
+        with:
+          name: foray-ui-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-dist
+      - name: 验证同轮制品，再从固定提交构建真实上一版本
         run: |
-          set -o pipefail
-          mkdir -p artifacts
-          UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          echo "BUILD_TIME=$UTC" >> "$GITHUB_ENV"
-          {
-            echo "utc=$UTC"
-            echo "runner=$RUNNER_OS $RUNNER_NAME"
-            echo "commit=$(git rev-parse HEAD)"
-            echo "branch=$(git rev-parse --abbrev-ref HEAD)"
-            echo "node=$(node -v)"
-            echo "npm=$(npm -v)"
-            java -version 2>&1
-            mvn -v
-            docker --version
-            docker compose version
-          } | tee artifacts/toolchain.txt
-
-      - name: SQL 种子副本一致性硬检查（cmp + 权限种子断言）
+          mkdir -p "$EVIDENCE_DIR"
+          bash docker/verify/ci/stack.sh load-images
+          python3 docker/verify/ci/evidence.py check jar "$RUNNER_TEMP/source-jar" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 docker/verify/ci/evidence.py check dist "$RUNNER_TEMP/source-dist" | tee -a "$GITHUB_STEP_SUMMARY"
+          bash docker/verify/ci/stack.sh previous
+      - name: 执行隔离的恢复、迁移、真实镜像回滚及最终健康
         run: |
-          set -o pipefail
-          mkdir -p artifacts
-          {
-            for f in foray_attendance.sql foray_procurement_finance.sql foray_procurement.sql foray_schedule_menu.sql \
-                     foray_schedule_notify.sql foray_schedule.sql foray_single_tenant_cleanup.sql; do
-              if cmp -s "docker/mysql/init/$f" "sql/mysql/$f"; then
-                echo "SAME $f"
-              else
-                echo "DIFF $f"
-                cmp "docker/mysql/init/$f" "sql/mysql/$f" || true
-                exit 1
-              fi
-            done
-            grep -q "foray:procurement:reconcile" sql/mysql/foray_procurement.sql
-            grep -q "25710" sql/mysql/foray_procurement.sql
-            grep -q "foray:attendance:week:team:query" sql/mysql/foray_attendance.sql
-            grep -q "(3043, '全队周结算查看/成员考勤查看', 'foray:attendance:week:team:query'" sql/mysql/foray_attendance.sql
-            if grep -q "'foray:attendance:week:team:query'" sql/mysql/foray_attendance.sql && \
-               grep -q "INSERT INTO \`system_role_menu\`" sql/mysql/foray_attendance.sql; then
-              echo "FAIL 3043 不得自动授予任何角色"; exit 1
-            fi
-            grep -q "foray:procurement:payment:register" sql/mysql/foray_procurement_finance.sql
-            grep -q "25748" sql/mysql/foray_procurement_finance.sql
-            grep -q "25753" sql/mysql/foray_procurement_finance.sql
-            if grep -q 'm.`id` IN (25700, 25701, 25702, 25703, 25704, 25705, 25706' sql/mysql/foray_procurement.sql; then
-              echo "FAIL 维护员角色种子仍含被收回的业务写权限(25706-25709)"
-              exit 1
-            fi
-            echo "PASS 七个 foray_*.sql 副本逐字一致；SQL 含 3043/25710/资金权限种子；3043 无自动角色授权；维护员未持有 submit/cancel/purchase/close"
-          } | tee artifacts/sql-cmp.log
-
-      - name: 启动独立资金 IT MySQL 8 专用实例（临时随机口令）
+          bash docker/verify/ci/stack.sh start
+          bash docker/verify/ci/stack.sh admin
+          bash docker/verify/release-drill.sh | tee "$EVIDENCE_DIR/release-drill-console.log"
+      - name: 验证真实回滚、最终健康及完整同轮 release 证据
         run: |
-          set -euo pipefail
-          NAME="foray-it-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          DB="f6_it_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
-          DB_USER="f6it_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
-          ROOT_PW="$(openssl rand -hex 24)"
-          DB_PASS="$(openssl rand -hex 24)"
-          docker run -d --name "$NAME" \
-            -e MYSQL_ROOT_PASSWORD="$ROOT_PW" \
-            -p 127.0.0.1:33306:3306 \
-            mysql:8.0 \
-            --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/dev/null
-          READY=0
-          for i in $(seq 1 90); do
-            if docker exec -e MYSQL_PWD="$ROOT_PW" "$NAME" mysql -uroot -Nse "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi
-            sleep 2
-          done
-          if [ "$READY" != 1 ]; then docker logs "$NAME" | tail -n 80; exit 1; fi
-          docker exec -e MYSQL_PWD="$ROOT_PW" "$NAME" mysql -uroot -e \
-            "CREATE DATABASE \`$DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER '$DB_USER'@'%' IDENTIFIED BY '$DB_PASS'; GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, CREATE TEMPORARY TABLES, LOCK TABLES ON \`$DB\`.* TO '$DB_USER'@'%'; FLUSH PRIVILEGES;"
-          CNF="$RUNNER_TEMP/fund-it-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.cnf"
-          (
-            umask 077
-            printf 'user=%s\npassword=%s\nhost=%s\nport=%s\n' "$DB_USER" "$DB_PASS" "127.0.0.1" "33306" > "$CNF"
-          )
-          chmod 600 "$CNF"
-          {
-            echo "FORAY_FUND_IT_DB=$DB"
-            echo "FORAY_FUND_IT_CNF=$CNF"
-            echo "FORAY_IT_MYSQL_NAME=$NAME"
-          } >> "$GITHUB_ENV"
-          echo "资金 IT 专用库 $DB 已创建（临时实例 $NAME:33306；凭据仅写入 runner 临时 CNF，不输出）"
-
-      - name: 后端测试 + 打包（显式含 attendance-server / procurement-server，全 reactor）
+          python3 docker/verify/ci/evidence.py capture-stack verify > "$EVIDENCE_DIR/container-health.pending"
+          mv -- "$EVIDENCE_DIR/container-health.pending" "$EVIDENCE_DIR/container-health.json"
+          python3 docker/verify/ci/evidence.py release "$EVIDENCE_DIR" > "$EVIDENCE_DIR/release-index.pending"
+          mv -- "$EVIDENCE_DIR/release-index.pending" "$EVIDENCE_DIR/release-index.json"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$EVIDENCE_DIR/release-index.json"
+      - if: ${{ always() }}
+        name: 保存脱敏失败诊断并清理本轮栈与单独的旧版临时树
         run: |
-          set -o pipefail
-          # t33：显式列出两个业务 server 模块，不依赖聚合 pom 的隐式覆盖；-am 同时带入 foray-server 与 4 个 yudao.server 测试类
-          mvn -B -ntp -pl foray-server,yudao-module-foray-attendance/yudao-module-foray-attendance-server,yudao-module-foray-procurement/yudao-module-foray-procurement-server -am clean test 2>&1 | tee artifacts/backend-test.log
-          mkdir -p artifacts/surefire
-          while IFS= read -r f; do
-            cp "$f" "artifacts/surefire/$(echo "$f" | tr '/' '_')"
-          done < <(find . -path '*/target/surefire-reports/*' \( -name '*.txt' -o -name '*.xml' \) -type f)
-          mvn -B -ntp -pl foray-server -am -DskipTests package 2>&1 | tee artifacts/backend-package.log
-
-      - name: 校验资金 IT/Guard 全执行（从同 SHA 源码索引用例清单，0 skipped）
-        run: |
-          set -euo pipefail
-          python3 docker/verify/qa/phase3/junit_gate.py --reports . --source-root . 2>&1 | tee artifacts/fund-it-counts.log
-
-      - name: QA/索引门禁失败注入自检（缺报告/零执行/必测跳过/六尺寸/重复报告）
-        run: |
-          set -euo pipefail
-          python3 docker/verify/qa/phase3/selftest.py 2>&1 | tee artifacts/qa-gate-selftest.log
-
-      - name: 前端 ci / typecheck / lint / build
-        working-directory: foray-ui
-        run: |
-          set -o pipefail
-          npm ci 2>&1 | tee ../artifacts/frontend-ci.log
-          npm run typecheck 2>&1 | tee ../artifacts/frontend-typecheck.log
-          npm run lint 2>&1 | tee ../artifacts/frontend-lint.log
-          npm run build 2>&1 | tee ../artifacts/frontend-build.log
-
-      - name: 后端镜像干净构建（验收命令）
-        run: |
-          set -o pipefail
-          docker build -t foray-oa:verify . 2>&1 | tee artifacts/docker-build-server.log
-          docker tag foray-oa:verify foray-oa-server:local
-
-      - name: 后端镜像构建（带版本标签，复用缓存）
-        run: |
-          set -o pipefail
-          docker build --build-arg BUILD_REVISION="${GITHUB_SHA}" --build-arg BUILD_TIME="${BUILD_TIME}" \
-            -t foray-oa-server:local . 2>&1 | tee artifacts/docker-build-server-versioned.log
-
-      - name: 构建上一版本（基线 bc0a7ed）server 镜像（真实回滚对象）
-        run: |
-          set -eo pipefail
-          BASELINE_DIR="$RUNNER_TEMP/foray-baseline-src"
-          rm -rf "$BASELINE_DIR"
-          git cat-file -e "${BASELINE_SHA}^{commit}"
-          git merge-base --is-ancestor "$BASELINE_SHA" "$CURRENT_SHA"
-          git worktree add --detach "$BASELINE_DIR" "$BASELINE_SHA"
-          {
-            echo "baseline_sha=$BASELINE_SHA"
-            echo "current_sha=$CURRENT_SHA"
-            echo "baseline_commit=$(git -C "$BASELINE_DIR" rev-parse HEAD)"
-          } | tee artifacts/rollback-baseline-checkout.log
-          docker build --build-arg BUILD_REVISION="${BASELINE_SHA}" --build-arg BUILD_TIME="${BUILD_TIME}" \
-            -t "$PREVIOUS_IMAGE_TAG" "$BASELINE_DIR" 2>&1 | tee artifacts/docker-build-previous.log
-          PREV_REV="$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$PREVIOUS_IMAGE_TAG")"
-          [ "$PREV_REV" = "$BASELINE_SHA" ] || { echo "previous revision=$PREV_REV != baseline=$BASELINE_SHA"; exit 1; }
-          PREV_ID="$(docker image inspect -f '{{.Id}}' "$PREVIOUS_IMAGE_TAG")"
-          NEW_ID="$(docker image inspect -f '{{.Id}}' foray-oa-server:local)"
-          [ "$PREV_ID" != "$NEW_ID" ] || { echo "previous 与 new 镜像 ID 相同，不是真实上一版本"; exit 1; }
-          echo "previous image=$PREVIOUS_IMAGE_TAG id=$PREV_ID revision=$PREV_REV" | tee artifacts/rollback-image-build.log
-
-      - name: 记录上一版本/当前镜像 digest 与 SHA
-        run: |
-          set -eo pipefail
-          PREV_ID="$(docker image inspect -f '{{.Id}}' "$PREVIOUS_IMAGE_TAG")"
-          NEW_ID="$(docker image inspect -f '{{.Id}}' foray-oa-server:local)"
-          PREV_REV="$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$PREVIOUS_IMAGE_TAG")"
-          NEW_REV="$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' foray-oa-server:local)"
-          [ "$PREV_ID" != "$NEW_ID" ] || { echo "previous 与 new 镜像 ID 相同"; exit 1; }
-          [ "$PREV_REV" = "$BASELINE_SHA" ] || { echo "previous revision=$PREV_REV != baseline=$BASELINE_SHA"; exit 1; }
-          [ "$NEW_REV" = "$CURRENT_SHA" ] || { echo "new revision=$NEW_REV != current=$CURRENT_SHA"; exit 1; }
-          {
-            echo "baseline_sha=$BASELINE_SHA"
-            echo "current_sha=$CURRENT_SHA"
-            echo "previous_image_ref=$PREVIOUS_IMAGE_TAG"
-            echo "previous_image_digest=$PREV_ID"
-            echo "previous_image_revision=$PREV_REV"
-            echo "previous_image_created=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.created" }}' "$PREVIOUS_IMAGE_TAG")"
-            echo "previous_image_repo_digest=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$PREVIOUS_IMAGE_TAG" | head -1)"
-            echo "new_image_ref=foray-oa-server:local"
-            echo "new_image_digest=$NEW_ID"
-            echo "new_image_revision=$NEW_REV"
-            echo "new_image_created=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.created" }}' foray-oa-server:local)"
-            echo "new_image_repo_digest=$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' foray-oa-server:local | head -1)"
-          } | tee artifacts/rollback-images.txt
-
-      - name: 前端镜像构建
-        run: |
-          set -o pipefail
-          docker build -t foray-oa-ui:verify ./foray-ui 2>&1 | tee artifacts/docker-build-ui.log
-          docker tag foray-oa-ui:verify foray-oa-ui:local
-
-      - name: 生成版本清单
-        run: |
-          set -eo pipefail
-          JAR=foray-server/target/foray-server.jar
-          [ -s "$JAR" ] || { echo "jar 不存在"; exit 1; }
-          tar -czf artifacts/foray-ui-dist.tgz -C foray-ui dist
-          {
-            echo "# Foray OA 发布版本清单（隔离验证 run $GITHUB_RUN_ID）"
-            echo "commit=${GITHUB_SHA}"
-            echo "ref=${GITHUB_REF}"
-            echo "branch=$(git rev-parse --abbrev-ref HEAD)"
-            echo "build_time=${BUILD_TIME}"
-            echo "jar=$JAR"
-            echo "jar_size=$(wc -c < "$JAR")"
-            echo "jar_sha256=$(sha256sum "$JAR" | awk '{print $1}')"
-            echo "dist_tgz=artifacts/foray-ui-dist.tgz"
-            echo "dist_tgz_sha256=$(sha256sum artifacts/foray-ui-dist.tgz | awk '{print $1}')"
-            echo "dist_files=$(find foray-ui/dist -type f | wc -l)"
-            echo "image_server_id=$(docker image inspect -f '{{.Id}}' foray-oa-server:local)"
-            echo "image_server_labels=$(docker image inspect -f '{{json .Config.Labels}}' foray-oa-server:local)"
-            echo "image_ui_id=$(docker image inspect -f '{{.Id}}' foray-oa-ui:local)"
-            echo "image_digests=$(docker images --digests --no-trunc --format '{{.Repository}}:{{.Tag}} {{.Digest}}' | grep -E 'foray-oa|foray-oa-server|foray-oa-ui' || true)"
-            echo "env_example_sha256=$(sha256sum .env.example | awk '{print $1}')"
-            echo "env_nas_example_sha256=$(sha256sum .env.nas.example | awk '{print $1}')"
-            echo "compose_sha256=$(sha256sum docker-compose.yml | awk '{print $1}')"
-            echo "compose_nas_sha256=$(sha256sum docker-compose.nas.yml | awk '{print $1}')"
-            echo "migrations:"
-            for f in sql/mysql/*.sql; do
-              if grep -q '^-- DOWN' "$f"; then echo "  - $(basename "$f") sha256=$(sha256sum "$f" | awk '{print $1}')"; fi
-            done
-            # #6 分离 up/down 迁移（OA-10/15/18 在 sql/mysql；OA-11a 在 attendance 模块 resources/sql）
-            for f in sql/mysql/oa-10-up.sql sql/mysql/oa-10-down.sql \
-                     sql/mysql/oa-15-up.sql sql/mysql/oa-15-down.sql \
-                     sql/mysql/oa-18-up.sql sql/mysql/oa-18-down.sql \
-                     yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql/oa11a-up.sql \
-                     yudao-module-foray-attendance/yudao-module-foray-attendance-server/src/main/resources/sql/oa11a-down.sql; do
-              echo "  - ${f##*/} path=$f sha256=$(sha256sum "$f" | awk '{print $1}')"
-            done
-          } | tee artifacts/version-manifest.txt
-
-      - name: 校验环境模板（compose config）
-        run: |
-          docker compose --env-file .env.example config -q
-          docker compose --env-file .env.nas.example -f docker-compose.yml -f docker-compose.nas.yml config -q
-          echo "compose config -q 通过（基础模板与 NAS 模板）" | tee artifacts/compose-config.log
-
-      - name: 下载平台表 SQL（固定 commit + SHA256 校验）
-        run: |
-          set -o pipefail
-          python3 docker/verify/qa/api/oa_migrations.py stage
-          bash docker/fetch-platform-schema.sh 2>&1 | tee artifacts/fetch-platform-schema.log
-
-      - name: 生成隔离环境变量（仅合成随机口令，不落证据）
-        run: |
-          {
-            echo "FORAY_CONTAINER_PREFIX=foray-verify-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-"
-            echo "FORAY_DB_NAME=foray_oa"
-            echo "FORAY_DB_USERNAME=foray"
-            echo "FORAY_DB_PASSWORD=$(openssl rand -hex 24)"
-            echo "MYSQL_ROOT_PASSWORD=$(openssl rand -hex 24)"
-            echo "FORAY_REDIS_PASSWORD=$(openssl rand -hex 24)"
-            # 加密口令启动校验要求的 32 位 ASCII 十六进制；同栈恢复/重启复用同一 ENV_FILE，
-            # 不打印、不写日志/证据，清理时随 ENV_FILE 删除
-            echo "FORAY_ENCRYPTOR_PASSWORD=$(openssl rand -hex 16)"
-            echo "FORAY_HTTP_BIND=127.0.0.1"
-            echo "FORAY_HTTP_PORT=18080"
-            echo "FORAY_SERVER_BIND=127.0.0.1"
-            echo "FORAY_SERVER_PORT=48080"
-            echo "FORAY_MYSQL_BIND=127.0.0.1"
-            echo "FORAY_MYSQL_PORT=3307"
-            echo "SPRING_PROFILES_ACTIVE=nas"
-            echo "FORAY_XXL_JOB_ENABLED=false"
-            echo "FORAY_IN_PROCESS_JOB_ENABLED=true"
-            echo "DRILL_ADMIN_USERNAME=admin"
-            # 仅临时隔离栈的一次性管理员口令：随机生成（12 字符，满足登录接口 4-16 位校验）、
-            # 写入测试库后由演练脚本登录，不落日志/证据
-            echo "DRILL_ADMIN_PASSWORD=$(openssl rand -hex 6)"
-          } > "$ENV_FILE"
-          chmod 600 "$ENV_FILE"
-          enc_count="$(grep -cE '^FORAY_ENCRYPTOR_PASSWORD=[0-9a-f]{32}$' "$ENV_FILE" || true)"
-          if [ "$enc_count" != "1" ]; then
-            echo "FORAY_ENCRYPTOR_PASSWORD 必须恰好为一行 32 位 ASCII 十六进制" >&2
-            exit 1
+          mkdir -p "$EVIDENCE_DIR"
+          if [[ ! -s "$EVIDENCE_DIR/release-index.json" ]]; then
+            bash docker/verify/ci/stack.sh stack-status > "$EVIDENCE_DIR/container-status-diagnostic.txt" 2>&1 || true
           fi
-          docker compose -p "$PROJECT" --env-file "$ENV_FILE" config -q
-          echo "隔离 compose config -q 通过（project=$PROJECT）" | tee artifacts/isolated-compose-config.log
-
-      - name: 启动临时 Compose 项目（独立 project/卷/端口）
-        run: |
-          set -o pipefail
-          docker compose -p "$PROJECT" --env-file "$ENV_FILE" up -d --no-build --wait --wait-timeout 600 2>&1 | tee artifacts/compose-up.log
-
-      - name: 随机化隔离演练管理员口令（不落日志/证据）
-        run: |
-          set -eo pipefail
-          DRILL_PASSWORD="$(sed -n 's/^DRILL_ADMIN_PASSWORD=//p' "$ENV_FILE" | head -1)"
-          DB_NAME="$(sed -n 's/^FORAY_DB_NAME=//p' "$ENV_FILE" | head -1)"
-          [ -n "$DRILL_PASSWORD" ] || { echo "缺少 DRILL_ADMIN_PASSWORD"; exit 1; }
-          [ -n "$DB_NAME" ] || DB_NAME=foray_oa
-          CRYPTO_JAR="$(find "$HOME/.m2/repository/org/springframework/security/spring-security-crypto" -name 'spring-security-crypto-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | sort -V | tail -1)"
-          [ -n "$CRYPTO_JAR" ] || { echo "找不到 spring-security-crypto jar"; exit 1; }
-          cat > "$RUNNER_TEMP/Bcrypt.java" <<'JAVA'
-          import org.springframework.security.crypto.bcrypt.BCrypt;
-          public class Bcrypt {
-              public static void main(String[] args) {
-                  System.out.println(BCrypt.hashpw(System.getenv("DRILL_PASSWORD"), BCrypt.gensalt(10)));
-              }
-          }
-          JAVA
-          HASH="$(DRILL_PASSWORD="$DRILL_PASSWORD" java -cp "$CRYPTO_JAR" "$RUNNER_TEMP/Bcrypt.java" | tr -d '\r\n')"
-          case "$HASH" in
-            '$2a$'*) ;;
-            *) echo "bcrypt 生成失败"; exit 1 ;;
-          esac
-          printf "UPDATE system_users SET password='%s' WHERE id=1 AND deleted=0 LIMIT 1;\n" "$HASH" \
-            | docker compose -p "$PROJECT" --env-file "$ENV_FILE" exec -T mysql sh -c \
-              'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot "$1"' sh "$DB_NAME"
-          echo "隔离演练管理员口令已随机化（仅写入临时测试库，不落日志/证据）" | tee artifacts/drill-admin-credential.log
-
-      - name: 运行备份恢复/迁移/失败回滚演练
-        run: |
-          set -o pipefail
-          bash docker/verify/release-drill.sh 2>&1 | tee artifacts/release-drill-console.log
-
-      - name: 采集容器健康与日志
-        if: always()
-        run: |
-          if [ -f "$ENV_FILE" ]; then
-            docker compose -p "$PROJECT" --env-file "$ENV_FILE" ps -a > artifacts/compose-ps.txt 2>&1 || true
-            for svc in mysql redis server ui; do
-              cid="$(docker compose -p "$PROJECT" --env-file "$ENV_FILE" ps -q "$svc" 2>/dev/null || true)"
-              if [ -n "$cid" ]; then
-                docker inspect -f '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} image={{.Config.Image}}' "$cid" >> artifacts/container-health.txt 2>&1 || true
-              fi
-            done
-            # Do not publish raw container logs: they can contain authentication material.
-          fi
-          ls -la artifacts || true
-
-      - name: 上传证据（失败也上传）
-        if: always()
+          bash docker/verify/ci/stack.sh stop
+          bash docker/verify/ci/stack.sh previous-cleanup
+      - if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: release-verify-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts
+          name: foray-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/version-manifest.txt
+            artifacts/rollback-images.txt
+            artifacts/container-health.json
+            artifacts/container-status-diagnostic.txt
+            artifacts/recovery-drill.log
+            artifacts/rollback-drill.log
+            artifacts/release-drill-console.log
+            artifacts/metadata-check.log
+            artifacts/schema.diff
+            artifacts/data.diff
+            artifacts/release-index.json
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
 
-      - name: 清理临时 Compose 项目与基线源码 worktree
-        if: always()
-        run: |
-          if [ -f "$ENV_FILE" ]; then
-            docker compose -p "$PROJECT" --env-file "$ENV_FILE" down -v --remove-orphans || true
-          fi
-          rm -f "$ENV_FILE"
-          if [ -n "${FORAY_IT_MYSQL_NAME:-}" ]; then docker rm -f "$FORAY_IT_MYSQL_NAME" >/dev/null 2>&1 || true; fi
-          if [ -n "${FORAY_FUND_IT_CNF:-}" ]; then rm -f "$FORAY_FUND_IT_CNF" || true; fi
-          rm -rf "${RUNNER_TEMP:?}/foray-baseline-src" "$RUNNER_TEMP/Bcrypt.java"
-          git worktree prune || true
+  backend_required:
+    name: Maven 构建 + 单元测试（Java 17）
+    needs: [plan, backend, database, frontend, source_build, images, qa, release]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 按计划验证真实任务结论，拒绝退出、失败及意外跳过
+        env:
+          CI_PLAN: ${{ needs.plan.outputs.plan }}
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 docker/verify/ci/plan.py gate
+
+  frontend_required:
+    name: 类型检查 + Lint + 构建（Node 20）
+    needs: [plan, backend, database, frontend, source_build, images, qa, release]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 按计划验证真实任务结论，拒绝退出、失败及意外跳过
+        env:
+          CI_PLAN: ${{ needs.plan.outputs.plan }}
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 docker/verify/ci/plan.py gate

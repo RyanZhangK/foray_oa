@@ -1424,7 +1424,7 @@ function heatmapResp(startDate, endDate, overrides = {}) {
     membership: { status: 'ACTIVE', joinedAt: '2026-01-01', leftAt: null, source: 'AUDIT' },
     dataQuality: { degradedWeeks: [], realtimeDiffDates: [] },
     summary: heatmapSummary(),
-    days: [heatmapDay(TODAY, { hasException: true, status: 'EXCEPTION', lastCheckOutAt: null }), heatmapDay(shiftDate(TODAY, -1), { restDay: true, status: 'REST_DAY', effectiveMinutes: 0, effectiveSeconds: 0, level: 0, punchCount: 0, firstCheckInAt: null, lastCheckOutAt: null, actualMinutes: 0 }), heatmapDay(shiftDate(TODAY, -2), { level: 3, effectiveMinutes: 240, effectiveSeconds: 14400 })],
+    days: [heatmapDay(shiftDate(TODAY, -2), { level: 3, effectiveMinutes: 240, effectiveSeconds: 14400 }), heatmapDay(shiftDate(TODAY, -1), { restDay: true, status: 'REST_DAY', effectiveMinutes: 0, effectiveSeconds: 0, level: 0, punchCount: 0, firstCheckInAt: null, lastCheckOutAt: null, actualMinutes: 0 }), heatmapDay(TODAY, { hasException: true, status: 'EXCEPTION', lastCheckOutAt: null })],
     ...overrides,
   }
 }

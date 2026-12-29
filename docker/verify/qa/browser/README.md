@@ -10,22 +10,14 @@
 
 ## 运行
 
-从仓库根无参数即可：
+真实验收仅由 GitHub-hosted QA 在本轮已证明归属的隔离栈运行。Shell 与直接 Node 入口在探测 HTTP 或启动 Chrome 前均验证该栈；不支持真实本地直跑。离线可运行 `python3 -B docker/verify/ci/selftest.py`，其中的入口检查使用合成替身，不连接真实服务。
 
-```bash
-QA_EVIDENCE_DIR=$EVIDENCE_DIR/browser bash docker/verify/qa/browser/run.sh
-```
-
-本地排查可只跑部分场景：`bash docker/verify/qa/browser/run.sh --scenarios=procurement,race`
-（也可用 `BROWSER_SCENARIOS=...`）。
-
-`roles`/`race` 断言 qa9002 的真实采购待办成功，单独跑 browser 前需先由 `docker/verify/qa/api/prepare_browser.py`
-预置（CI 由 `api/run.sh` 自动执行）。未预置时 `total=0` 会被直接判失败——这是有意为之：不再接受「待办未知」的降级分支。
+`roles`/`race` 断言 qa9002 的真实采购待办成功，由 CI 的 `api/run.sh` 自动预置。未预置时 `total=0` 会被直接判失败——不接受「待办未知」的降级分支。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `FORAY_UI_URL` | `http://127.0.0.1:18080` | 真实前端地址（会先等就绪，上限 `BROWSER_READY_TIMEOUT_MS`=120s） |
-| `FORAY_API_URL` | `http://127.0.0.1:48080` | 真实后端地址（oracle 直连 `/admin-api`） |
+| `FORAY_UI_URL` | `http://127.0.0.1:18080` | 本轮固定前端地址，不允许改指其它目标（就绪等待上限 `BROWSER_READY_TIMEOUT_MS`=120s） |
+| `FORAY_API_URL` | `http://127.0.0.1:48080` | 本轮固定后端地址，不允许改指其它目标（oracle 直连 `/admin-api`） |
 | `QA_EVIDENCE_DIR` | `$EVIDENCE_DIR/browser`；都没有则 `/tmp/foray-qa-browser` | 证据输出目录 |
 | `BROWSER_CHROME_BIN` | 自动探测 | Chrome 可执行文件 |
 | `BROWSER_HEADLESS` | `1`（`0` 为有头） | 是否无头 |
