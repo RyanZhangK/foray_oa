@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """t5 independent invoice: upload perms/type/owner/status, page read scope+amounts, download bytes/scope, update/delete."""
-import os, sys, time, json, uuid, urllib.request, urllib.parse, urllib.error
+import os, sys, json, uuid, urllib.request, urllib.parse, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import *
 
 from multipart_qa import mp
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from attachment_db import active_master
+
+# No runtime master switch: once Java starts, the isolated DB backend must remain pinned.
+master_at_entry = active_master()
+if not master_at_entry:
+    sys.exit('qa attachment db: invoice-entry=failed')
 
 def dl(path, token, params):
     return call("GET", path, token=token, params=params, raw=True)
@@ -35,10 +42,6 @@ no5=one(f"SELECT application_no FROM foray_procurement_application WHERE id={A5}
 no5b=one(f"SELECT application_no FROM foray_procurement_application WHERE id={A5b}")
 no3=one(f"SELECT application_no FROM foray_procurement_application WHERE id={A3}")
 check("I01 apps created (9005 dept9001, 9007 dept9002)", no5.startswith('2027-BZJ-'), (no5,no5b,no3))
-
-# switch infra master to DB storage (id=4) for local upload; restore at end
-sql("UPDATE infra_file_config SET master=0 WHERE master=1; UPDATE infra_file_config SET master=1 WHERE id=4")
-time.sleep(11)
 
 PDF=b"%PDF-1.4\nQA-\xe4\xb8\xad\xe6\x96\x87-\xe5\x8f\x91\xe7\xa5\xa8\n%%EOF\n"
 PNG=b"\x89PNG\r\n\x1a\nQA-png-\xe4\xb8\xad\xe6\x96\x87"
@@ -179,7 +182,10 @@ check("I41a 9005 submit own app -> 403 (maintenance has no submit)", r.get("code
 for t in ("foray_procurement_invoice","foray_procurement_reconcile_audit","foray_procurement_item"):
     sql(f"DELETE FROM {t} WHERE application_id>30138")
 sql("DELETE FROM foray_procurement_application WHERE id>30138")
-sql("UPDATE infra_file_config SET master=0 WHERE id=4; UPDATE infra_file_config SET master=1 WHERE id=22")
-check("I42 cleanup: invoices/test apps removed, master file config restored to 22", one("SELECT COUNT(*) FROM foray_procurement_invoice")=='0' and one("SELECT COUNT(*) FROM foray_procurement_application")=='138' and one("SELECT id FROM infra_file_config WHERE master=1+0")=='22', one("SELECT COUNT(*) FROM foray_procurement_application"))
+master_at_exit = active_master()
+check("I42 cleanup: invoices/test apps removed, isolated DB master unchanged",
+      one("SELECT COUNT(*) FROM foray_procurement_invoice")=='0'
+      and one("SELECT COUNT(*) FROM foray_procurement_application")=='138'
+      and master_at_exit and master_at_exit == master_at_entry, {"isolatedDbMasterUnchanged": master_at_exit == master_at_entry})
 
 sys.exit(save_results("results_invoice.json") and 1 or 0)

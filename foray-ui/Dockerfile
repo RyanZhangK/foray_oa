@@ -13,8 +13,15 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-# ---------- 运行阶段 ----------
-FROM nginx:1.27-alpine
-COPY --from=build /ui/dist /usr/share/nginx/html
+# ---------- 公共运行基础阶段 ----------
+FROM nginx:1.27-alpine AS runtime-base
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
+
+# ---------- CI 已校验 artifact 运行阶段 ----------
+FROM runtime-base AS ci-artifact
+COPY --from=ci_payload dist /usr/share/nginx/html
+
+# ---------- 本地源码构建运行阶段（默认构建目标） ----------
+FROM runtime-base AS runtime
+COPY --from=build /ui/dist /usr/share/nginx/html

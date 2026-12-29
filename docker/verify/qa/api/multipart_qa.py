@@ -1,5 +1,5 @@
 import json, uuid, urllib.request, urllib.parse, urllib.error
-from lib import BASE
+from lib import BASE, QARedirectRejected, qa_urlopen
 
 def mp(path, token, fields, filename, content, ctype, timeout=60):
     b='----QA'+uuid.uuid4().hex
@@ -12,8 +12,10 @@ def mp(path, token, fields, filename, content, ctype, timeout=60):
     req=urllib.request.Request(BASE+path, data=body, method='POST',
         headers={"tenant-id":"1","Authorization":"Bearer "+token,"Content-Type":"multipart/form-data; boundary="+b})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with qa_urlopen(req, timeout=timeout) as r:
             raw=r.read(); st=r.status
+    except QARedirectRejected:
+        return {"http": 0, "code": -1, "msg": "QA HTTP target/redirect rejected"}
     except urllib.error.HTTPError as e:
         raw=e.read(); st=e.code
     try: p=json.loads(raw.decode())

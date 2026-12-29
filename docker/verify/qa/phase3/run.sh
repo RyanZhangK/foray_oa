@@ -5,8 +5,8 @@ set -uo pipefail
 # QA dates must be evaluated in the same business timezone as the server (Asia/Shanghai).
 export TZ="Asia/Shanghai"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../../.." && pwd)"
-ROOT_DIR="${ROOT_DIR:-${REPO_ROOT}}"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
+. "$REPO_ROOT/docker/verify/qa/attachment_env.sh" "$REPO_ROOT" || exit 1
 PHASE3_EVIDENCE="${QA_EVIDENCE_DIR:-${EVIDENCE_DIR:-${REPO_ROOT}/artifacts/qa}/phase3}"
 case "${PHASE3_EVIDENCE}" in
   */phase3) ;;

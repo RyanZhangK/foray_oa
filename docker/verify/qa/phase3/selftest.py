@@ -115,8 +115,10 @@ def run_index(evidence, mutate=None, raw=None, entry=False):
         cmd = [sys.executable, INDEX]
         if entry:
             # Exercise the unmodified phase3 entry and its PIPESTATUS propagation.
-            # Only evidence producers are stubbed; no browser/DB or real secrets.
+            # Stub the stack attestation and producers within this fake repo only.
+            # The actual attestation is tested by verify/ci/selftest.py.
             scripts = os.path.join(root, "repo", "docker", "verify", "qa", "phase3")
+            write(os.path.join(os.path.dirname(scripts), "attachment_env.sh"), "return 0\n")
             for name in ("prepare_fixture.py", "auth_cache_qa.py", "finance_api_qa.py",
                          "attendance_api_qa.py", "browser/seed_finance.py", "browser/run.sh"):
                 write(os.path.join(scripts, name), "# use the isolated evidence above\n")
@@ -404,7 +406,10 @@ def redis_compose_cases():
         os.environ["QA_REDIS_DB"] = "2"
         os.environ["FORAY_REDIS_PASSWORD"] = "compose-secret"
         import qa_api
-        out = qa_api.redis_run("--scan", "--pattern", "*menu_role_ids*")
+        from unittest.mock import patch
+        with patch.object(qa_api, 'require_qa_targets') as attested:
+            out = qa_api.redis_run("--scan", "--pattern", "*menu_role_ids*")
+            attested.assert_called_once_with()
         lines = out.splitlines()
         expect("redis compose passes client argv unchanged through POSIX sh",
                len(lines) == 2 and lines[0] == "ARGV|--no-auth-warning|--raw|-n|2|--scan|--pattern|*menu_role_ids*", out)
