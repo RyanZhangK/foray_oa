@@ -842,7 +842,7 @@ else: raise AssertionError(a)
                 for staged in (self.root/'docker/mysql/init').glob('zz-qa-*.sql'):
                     staged.unlink()
 
-    def run_qa_entry(self, rel, **overrides):
+    def run_qa_entry(self, rel, *, fake_browser=False, **overrides):
         for source in ('run.sh', 'api/run.sh', 'browser/run.sh', 'phase3/run.sh', 'phase3/browser/run.sh', 'attachment_env.sh'):
             path = self.root / 'docker/verify/qa' / source
             path.parent.mkdir(exist_ok=True, parents=True)
@@ -851,7 +851,13 @@ else: raise AssertionError(a)
         # Marker stubs guarantee no real HTTP, mysql or browser can be tried.
         for name in ('mysql', 'curl', 'node'):
             shim = self.bin / name
-            shim.write_text('#!/bin/sh\nprintf "%s\\n" "${0##*/}" >> "$GITHUB_WORKSPACE/downstream"\nexit 2\n')
+            if name == 'node' and fake_browser:
+                shim.write_text('#!/bin/sh\n'
+                                'if [ "$1" = -p ]; then echo 20; exit 0; fi\n'
+                                '[ "$1" = "$GITHUB_WORKSPACE/docker/verify/qa/browser/browser.mjs" ] || exit 2\n'
+                                'echo browser >> "$GITHUB_WORKSPACE/downstream"\n')
+            else:
+                shim.write_text('#!/bin/sh\nprintf "%s\\n" "${0##*/}" >> "$GITHUB_WORKSPACE/downstream"\nexit 2\n')
             shim.chmod(0o700)
         return subprocess.run(['/bin/bash', f'docker/verify/qa/{rel}'], cwd=self.root, env=self.env | overrides,
                               capture_output=True, text=True, timeout=20)
@@ -893,6 +899,15 @@ else: raise AssertionError(a)
                 self.assertFalse(self.calls.exists())
                 self.assertFalse((self.root/'downstream').exists())
                 self.assertFalse((self.root/'evidence'/'shots').exists())
+
+    def test_ordinary_browser_shell_reaches_node_with_owned_stack(self):
+        self.assertEqual(self.run_stack('start').returncode, 0)
+        try:
+            result = self.run_qa_entry('browser/run.sh', fake_browser=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.root/'downstream').read_text().splitlines(), ['browser'])
+        finally:
+            self.assertEqual(self.run_stack('stop').returncode, 0)
 
     def test_qa_entry_reads_owned_actual_publications_and_only_db_client(self):
         self.assertEqual(self.run_stack('start').returncode, 0)

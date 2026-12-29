@@ -12,7 +12,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 -B "$SCRIPT_DIR/../attachment_db.py" entry-check >/dev/null || exit 2
+QA_DIR="$(dirname "$SCRIPT_DIR")"
+python3 -B "$QA_DIR/attachment_db.py" entry-check >/dev/null || exit 2
 
 if ! command -v node >/dev/null 2>&1; then
   echo "[browser] 缺少 Node.js（需要 20+）；环境未就绪。" >&2
