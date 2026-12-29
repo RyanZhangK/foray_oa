@@ -15,11 +15,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -42,11 +44,22 @@ import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendanceLeaveMa
 import cn.iocoder.yudao.module.foray.attendance.dal.mysql.ForayAttendancePunchMapper;
 import cn.iocoder.yudao.module.foray.attendance.service.leave.ForayAttendanceLeaveServiceImpl;
 import cn.iocoder.yudao.module.foray.attendance.service.punch.ForayAttendancePunchServiceImpl;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceChangeRecalcServiceImpl;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceUserWeek;
+import cn.iocoder.yudao.module.foray.attendance.service.week.ForayAttendanceWeekService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 打卡 / 请假服务的行为测试（Mockito，不连库）。
@@ -123,6 +136,48 @@ class ForayAttendancePunchServiceTest {
         assertEquals(now, captor.getValue().getPunchTime());
         assertEquals(USER_ID, captor.getValue().getUserId());
         assertEquals(0, captor.getValue().getStatus());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("周日打卡仅在事务提交后触发当周重算；回滚不触发")
+    void sundayPunchRecalculatesOnlyAfterCommit(boolean commit) {
+        LocalDate sunday = LocalDate.of(2026, 12, 6);
+        LocalDateTime now = sunday.atTime(9, 0);
+        ForayAttendanceWeekService weekService = mock(ForayAttendanceWeekService.class);
+        ForayAttendanceChangeRecalcServiceImpl recalcService = new ForayAttendanceChangeRecalcServiceImpl();
+        ReflectionTestUtils.setField(recalcService, "weekService", weekService);
+        ForayAttendancePunchServiceImpl service = punchService(now);
+        ReflectionTestUtils.setField(service, "changeRecalcService", recalcService);
+        when(punchMapper.insert(any(ForayAttendancePunchDO.class))).thenAnswer(invocation -> {
+            ForayAttendancePunchDO punch = invocation.getArgument(0);
+            assertEquals(now, punch.getPunchTime());
+            punch.setId(88L);
+            return 1;
+        });
+
+        EmbeddedDatabase database = new EmbeddedDatabaseBuilder()
+                .generateUniqueName(true).setType(EmbeddedDatabaseType.H2).build();
+        try (MockedStatic<SecurityFrameworkUtils> security = mockStatic(SecurityFrameworkUtils.class)) {
+            security.when(SecurityFrameworkUtils::getLoginUserId).thenReturn(USER_ID);
+            new TransactionTemplate(new DataSourceTransactionManager(database)).executeWithoutResult(status -> {
+                assertEquals(88L, service.createPunch(punchReq("sunday-punch")));
+                verifyNoInteractions(weekService);
+                if (!commit) {
+                    status.setRollbackOnly();
+                }
+            });
+            InOrder order = inOrder(punchMapper, weekService);
+            order.verify(punchMapper).insert(any(ForayAttendancePunchDO.class));
+            if (commit) {
+                order.verify(weekService).recalculateSettledUserWeeks(
+                        List.of(new ForayAttendanceUserWeek(USER_ID, sunday.minusDays(6))));
+            } else {
+                verifyNoInteractions(weekService);
+            }
+        } finally {
+            database.shutdown();
+        }
     }
 
     @Test
